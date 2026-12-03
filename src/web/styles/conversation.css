@@ -1431,3 +1431,46 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
 .chat-task-control { display: inline-grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 6px; color: inherit; background: transparent; }
 .chat-task-control:hover { background: #8899aa1a; }
 .chat-task-title:focus-visible, .chat-task-control:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+.workmate-panel {
+  display: flex;
+  flex: 0 1 43%;
+  flex-direction: column;
+  min-width: 290px;
+  min-height: 0;
+  border-inline-start: 1px solid var(--color-border, #e5e9f1);
+  background: var(--color-background, #fff);
+}
+.workmate-full > .conversation-column { display: none; }
+.workmate-full > .workmate-panel { flex: 1; border-inline-start: 0; }
+.workmate-head, .workmate-actions, .workmate-tabs, .workmate-composer > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+}
+.workmate-head, .workmate-tabs, .workmate-actions { border-bottom: 1px solid var(--color-border, #e5e9f1); }
+.workmate-head strong, .workmate-actions > span { flex: 1; }
+.workmate-tabs button[aria-pressed="true"] { background: var(--color-muted, #edf2fb); font-weight: 600; }
+.workmate-form { display: flex; flex-direction: column; align-items: start; gap: 8px; padding: 10px 14px; }
+.workmate-form textarea, .workmate-composer textarea { width: 100%; }
+.workmate-options { display: flex; flex-wrap: wrap; gap: 7px 12px; max-height: 120px; overflow: auto; font-size: 12px; }
+.workmate-options legend { color: var(--color-muted-foreground, #536580); }
+.workmate-form input[type="number"] { width: 78px; }
+.workmate-flows { padding: 4px 14px; margin: 0; list-style: none; font-size: 11px; }
+.workmate-flows li { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; overflow-wrap: anywhere; }
+.workmate-flows li span:last-child { color: var(--color-muted-foreground, #536580); text-align: end; }
+.workmate-error { padding: 6px 14px; margin: 0; font-size: 12px; color: var(--color-destructive, #bd3434); }
+.workmate-tasks { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 14px; }
+.workmate-tasks button small { color: var(--color-muted-foreground, #536580); }
+.workmate-messages { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; overscroll-behavior: contain; }
+.workmate-messages article { margin: 0 0 14px; overflow-wrap: anywhere; }
+.workmate-messages article > small { color: var(--color-muted-foreground, #536580); }
+.workmate-user { padding: 8px 10px; background: var(--color-muted, #f3f6fb); border-radius: 8px; }
+.workmate-composer { padding: 8px 14px; border-top: 1px solid var(--color-border, #e5e9f1); }
+.workmate-composer > div { padding: 6px 0 0; }
+@media (max-width: 840px) {
+  .has-workmate > .conversation-column { display: none; }
+  .has-workmate > .workmate-panel { flex: 1; min-width: 0; }
+}

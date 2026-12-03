@@ -129,6 +129,46 @@ export class DuolaWorkDatabase {
         attempt_id TEXT NOT NULL, artifact_id TEXT NOT NULL REFERENCES v2_artifacts(id) ON DELETE CASCADE,
         version INTEGER NOT NULL, PRIMARY KEY(attempt_id,artifact_id)
       );
+      CREATE TABLE IF NOT EXISTS v2_workmates (
+        thread_id TEXT PRIMARY KEY REFERENCES v2_threads(id) ON DELETE CASCADE,
+        main_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        is_default INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_workmates_main ON v2_workmates(main_thread_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_workmates_default ON v2_workmates(main_thread_id) WHERE is_default = 1;
+
+      CREATE TABLE IF NOT EXISTS v2_workmate_flows (
+        id TEXT PRIMARY KEY,
+        source_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        target_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        event_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        body TEXT NOT NULL,
+        watch_id TEXT,
+        status TEXT NOT NULL DEFAULT 'queued',
+        stop_message_id TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(source_thread_id, event_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_workmate_flows_target ON v2_workmate_flows(target_thread_id, status);
+
+      CREATE TABLE IF NOT EXISTS v2_workmate_watches (
+        id TEXT PRIMARY KEY,
+        mate_thread_id TEXT NOT NULL REFERENCES v2_workmates(thread_id) ON DELETE CASCADE,
+        target_message_id TEXT REFERENCES v2_thread_messages(id) ON DELETE CASCADE,
+        target_run_id TEXT REFERENCES v2_task_runs(id) ON DELETE CASCADE,
+        interval_seconds INTEGER,
+        review INTEGER NOT NULL,
+        instructions TEXT NOT NULL,
+        next_check_at INTEGER,
+        last_revision TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        CHECK ((target_message_id IS NULL) <> (target_run_id IS NULL)),
+        UNIQUE(mate_thread_id, target_message_id),
+        UNIQUE(mate_thread_id, target_run_id)
+      );
       CREATE TABLE IF NOT EXISTS v2_handoff_cursors (
         thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
         member_id TEXT NOT NULL REFERENCES v2_members(id),

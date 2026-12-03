@@ -231,6 +231,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
 ];
 
 export interface SessionBindingInput {
+  readOnly?: boolean;
   member: MemberRecord;
   scopeKey: string;
   cwd: string;
@@ -270,6 +271,7 @@ export function progressOnOutput(onEvent?: (ev: TurnStreamEvent) => void) {
 }
 
 export interface TurnDispatchInput {
+  readOnly?: boolean;
   attemptId: string;
   member: MemberRecord;
   scopeKey: string;

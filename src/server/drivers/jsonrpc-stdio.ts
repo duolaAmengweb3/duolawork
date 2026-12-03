@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import readline from 'node:readline';
 import { redactSecrets } from './types.js';
+import { stopProcessGroup } from './process-stop.js';
 
 export interface StdioRpcOptions {
   command: string;
@@ -156,5 +157,13 @@ export class JsonRpcStdioClient extends EventEmitter {
       sendSignal('SIGKILL');
     }
     this.failAll(new Error('Stdio client stopped'));
+  }
+
+  public async stopConfirmed(): Promise<boolean> {
+    this.closing = true;
+    this.child.stdin.end();
+    const stopped = await stopProcessGroup(this.child);
+    if (stopped) this.failAll(new Error('Stdio client stopped'));
+    return stopped;
   }
 }

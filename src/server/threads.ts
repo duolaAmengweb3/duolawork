@@ -23,6 +23,7 @@ import {
   type HandoffEngine
 } from './handoff.js';
 import type { SpaceStore } from './space.js';
+import { getWorkMateStage, stageWorkMateWorkspace, workMateFilesNote } from './workmate-workspace.js';
 import {
   isExcludedClaudeVps,
   resolveEffectiveDriverKind,
@@ -71,6 +72,30 @@ const previousRecipientSql = `(
   ORDER BY u.seq DESC LIMIT 1
 )`;
 
+const workMateTools: DynamicToolDefinition[] = [
+  { name: 'workmate_context', description: '读取主会话或同组 Mate 最近的对话与执行状态。', inputSchema: {
+    type: 'object', properties: { threadId: { type: 'string' } }, required: ['threadId']
+  } },
+  { name: 'workmate_send', description: '按用户要求把交接内容排队投递给同组的另一个会话。', inputSchema: {
+    type: 'object', properties: { threadId: { type: 'string' }, body: { type: 'string' } }, required: ['threadId', 'body']
+  } },
+  { name: 'workmate_watch', description: '按用户要求对主会话本次执行设置定时检查和/或完工验收。', inputSchema: {
+    type: 'object', properties: { targetMessageId: { type: 'string' }, targetRunId: { type: 'string' }, mateThreadId: { type: 'string' },
+      intervalSeconds: { type: 'integer', minimum: 15 }, review: { type: 'boolean' }, instructions: { type: 'string' } },
+    description: 'targetMessageId 与 targetRunId 任选其一。'
+  } },
+  { name: 'workmate_file_read', description: '列出共享目录的文本文件，或读取指定文件及其 baseSha256。', inputSchema: {
+    type: 'object', properties: { path: { type: 'string' } }
+  } },
+  { name: 'workmate_material_read', description: '按实际资料 ID 读取主会话的协作产物。', inputSchema: {
+    type: 'object', properties: { kind: { type: 'string', enum: ['file', 'document', 'link'] }, id: { type: 'string' } }, required: ['kind', 'id']
+  } },
+  { name: 'workmate_file_write', description: '按读取时的 baseSha256 更新共享目录文件，版本不符时保留冲突稿。新建文件传 null。', inputSchema: {
+    type: 'object', properties: { path: { type: 'string' }, baseSha256: { type: ['string', 'null'] }, content: { type: 'string' } },
+    required: ['path', 'baseSha256', 'content']
+  } }
+];
+
 function pendingOwnerSwitch(messages: ThreadMessageRecord[], targetMemberId: string) {
   const latest = messages.findLast((m) => m.authorKind === 'switch_notice');
   return latest?.handoffMeta?.status === 'pending' && latest.handoffMeta.toMemberId === targetMemberId
@@ -92,6 +117,9 @@ export class ThreadEngine {
     }>
   >();
   public actionHandler?: StructuredActionHandler;
+  public workMateContext?: (threadId: string) => string;
+  public workMateWorkspace?: (threadId: string) => string | null;
+  public stageWorkMatePath?: (threadId: string, transferred: boolean) => string | null;
 
   constructor(
     private readonly db: DuolaWorkDatabase,
@@ -219,6 +247,7 @@ export class ThreadEngine {
       .prepare(
         `SELECT * FROM v2_threads
          WHERE status = 'active'
+         AND NOT EXISTS (SELECT 1 FROM v2_workmates WHERE thread_id = v2_threads.id)
          ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC, updated_at DESC`
       )
       .all() as Record<string, unknown>[];
@@ -541,6 +570,55 @@ export class ThreadEngine {
     return { aborted, message: null };
   }
 
+  public getRequestMessage(threadId: string, key: string) {
+    const row = this.db.sqlite.prepare('SELECT paired_message_id FROM v2_thread_messages WHERE thread_id = ? AND client_request_id = ?')
+      .get(threadId, key) as { paired_message_id: string | null } | undefined;
+    const message = row?.paired_message_id ? this.getMessage(row.paired_message_id) : null;
+    if (message) message.activity = this.liveTurns.get(message.id)?.activity;
+    return message;
+  }
+
+  public requestHasAttempt(attemptId: string) {
+    return this.registry.getAttempt(attemptId) !== null;
+  }
+
+  public requestHasStarted(attemptId: string) {
+    const attempt = this.registry.getAttempt(attemptId);
+    return attempt?.status === 'running' || attempt?.status === 'succeeded';
+  }
+
+  public isWorkMateStopUncertain(messageId: string) {
+    const message = this.getMessage(messageId);
+    const attempt = message?.attemptId ? this.registry.getAttempt(message.attemptId) : null;
+    return Boolean(message && message.turnStatus !== 'completed' && attempt &&
+      attempt.errorMessage !== 'WorkMate 确认停止旧回合' && attempt.status !== 'succeeded');
+  }
+
+  public async stopForWorkMate(threadId: string, messageId: string) {
+    const message = this.getMessage(messageId);
+    if (!message || message.threadId !== threadId || !['queued', 'running'].includes(message.turnStatus)) return true;
+    const attempt = message.attemptId ? this.registry.getAttempt(message.attemptId) : null;
+    if (attempt && attempt.status !== 'prepared') {
+      const member = this.db.getMember(attempt.memberId);
+      if (!member || !['codex-app-server', 'claude-cli'].includes(member.driverKind)) return false;
+      if (!await this.registry.getDriver(member.driverKind).abortTurn(member, attempt).catch(() => false)) return false;
+    }
+    const timestamp = new Date().toISOString();
+    this.db.inTransaction(() => {
+      this.db.sqlite.prepare(`UPDATE v2_thread_messages SET turn_status = 'canceled', updated_at = ?,
+        body = CASE WHEN trim(body) = '' THEN '已停止本轮生成' ELSE body END
+        WHERE id = ? AND turn_status IN ('running','queued')`).run(timestamp, messageId);
+      if (attempt) this.db.sqlite.prepare(`UPDATE v2_dispatch_attempts SET status = 'failed', slot_held = 0,
+        error_message = 'WorkMate 确认停止旧回合', settled_at = ? WHERE id = ? AND status <> 'succeeded'`).run(timestamp, attempt.id);
+    });
+    if (attempt) {
+      this.registry.cancelDispatchedAttempt(attempt.id, 'ATTEMPT_CANCELED');
+      this.registry.releaseMemberSlot(attempt.memberId, attempt.id);
+    }
+    this.emit({ type: 'thread.message_updated', threadId, payload: this.getMessage(messageId) });
+    return true;
+  }
+
   public async continueInterruptedTurn(threadId: string, messageId: string) {
     const source = this.getMessage(messageId);
     if (!source || source.threadId !== threadId || source.authorKind !== 'agent') throw new Error('找不到这条执行记录');
@@ -628,17 +706,24 @@ export class ThreadEngine {
     timeoutMs?: number;
     continuationContext?: string;
     clarifyReply?: { messageId: string; summary: string };
+    workMate?: 'message' | 'observe';
   }): Promise<{
     userMessage: ThreadMessageRecord;
     agentMessage: ThreadMessageRecord;
     handoffBytes: number;
   }> {
+    if (!input.workMate && this.db.sqlite.prepare(`SELECT 1 FROM v2_workmate_flows
+      WHERE target_thread_id = ? AND status = 'stopping' LIMIT 1`).get(input.threadId)) {
+      throw new Error('正在确认旧回合退出，请稍后再发送');
+    }
     const cleanClientKey =
       typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim()
         ? input.idempotencyKey.trim()
         : null;
 
-    if (cleanClientKey?.startsWith('task-return:')) throw new Error('无效的消息请求标识');
+    if (cleanClientKey?.startsWith('task-return:') || (!input.workMate && cleanClientKey?.startsWith('workmate:'))) {
+      throw new Error('无效的消息请求标识');
+    }
     if (!cleanClientKey) {
       return this.executeSendUserMessage(input, null);
     }
@@ -674,6 +759,7 @@ export class ThreadEngine {
       timeoutMs?: number;
       continuationContext?: string;
       clarifyReply?: { messageId: string; summary: string };
+      workMate?: 'message' | 'observe';
     },
     cleanClientKey: string | null
   ): Promise<{
@@ -688,6 +774,7 @@ export class ThreadEngine {
 
     const cleanBody = input.body.trim();
     if (!cleanBody) throw new Error('消息内容不能为空');
+    const observing = input.workMate === 'observe';
 
     let reusedUserMsg: ThreadMessageRecord | null = null;
     let reusedAgentMsg: ThreadMessageRecord | null = null;
@@ -712,9 +799,12 @@ export class ThreadEngine {
         let curAgent = existingRow.paired_message_id
           ? this.getMessage(existingRow.paired_message_id)
           : null;
+        const recoverUndispatched = Boolean(input.workMate && curAgent?.turnStatus === 'running' &&
+          (!curAgent.attemptId || !this.registry.getAttempt(curAgent.attemptId)));
         if (
           curUser &&
           curAgent &&
+          !recoverUndispatched &&
           (curAgent.turnStatus === 'completed' || curAgent.turnStatus === 'canceled' || curAgent.turnStatus === 'running' ||
             (curAgent.turnStatus === 'failed' && curAgent.attemptId &&
               ['timed_out', 'late_ignored'].includes(this.registry.getAttempt(curAgent.attemptId)?.status ?? '')))
@@ -771,7 +861,7 @@ export class ThreadEngine {
             .run(targetMember.id, targetMember.id, now, curAgent.id);
           reusedUserMsg = curUser;
           reusedAgentMsg = this.getMessage(curAgent.id)!;
-          retryAttemptKeySuffix = `:retry:${Date.now()}`;
+          if (!recoverUndispatched) retryAttemptKeySuffix = `:retry:${Date.now()}`;
         }
       }
     }
@@ -972,16 +1062,23 @@ export class ThreadEngine {
           }可附带 <duolawork_folder path="目录/子目录" />、<duolawork_file name="任意文件.csv" folder="可选目录" encoding="utf8|base64">内容</duolawork_file>、<duolawork_artifact title="标题.md" folder="可选目录">正文</duolawork_artifact>、<duolawork_link title="标题" url="https://..." folder="可选目录">备注</duolawork_link>。普通回答直接输出自然语言，切勿输出内部调试词。${compactBridgeGuard}]`
         : '';
 
+    const stagedRoot = !observing && ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind)
+      ? this.stageWorkMatePath?.(thread.id, input.workMate === 'message') : null;
     const formatPromptForDriver = (packet: BuiltHandoffPacket): string => {
+      if (observing) return cleanBody;
       const parts: string[] = [];
       if (protocolBrief) parts.push(protocolBrief);
       if (spaceMaterialsSummary) parts.push(`[协作空间资料]\n${spaceMaterialsSummary}`);
+      const workMate = this.workMateContext?.(thread.id);
+      if (workMate) parts.push(`[WorkMate] ${workMate}\n用户明确要求巡检或验收主会话这次执行时，使用 workmate_watch，巡检与验收可分别安排。成员工具不可用时可输出 <duolawork_watch>{"targetMessageId":"主会话的执行ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch> 并按实际回执确认。普通回复无需输出这些控制标记。`);
+      if (stagedRoot) parts.push('本轮从独立副本读取、修改和生成文本交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
+      else if (workMate) parts.push('共享文件并行修改使用 workmate_file_read / workmate_file_write 并回传读取的 baseSha256。');
       parts.push(packet.fullPrompt);
       if (driverActionHint) parts.push(driverActionHint);
       return parts.join('\n\n');
     };
 
-    const initialPacket = buildPacket(false);
+    const initialPacket = buildPacket(Boolean(stagedRoot));
     let activePacket: BuiltHandoffPacket = initialPacket;
     let fullFallbackPacket: BuiltHandoffPacket | null = null;
     let didSessionResetInEnsure = false;
@@ -998,14 +1095,16 @@ export class ThreadEngine {
       threadId: thread.id,
       allowedArtifactIds: pinnedArtifactId ? [pinnedArtifactId] : [],
       ttlMs: Math.max(30 * 60_000, input.timeoutMs ?? CHAT_MAX_MS) + 60_000,
-      toolPolicy: 'duolabase_full'
+      toolPolicy: observing ? 'none' : 'duolabase_full'
     });
 
     const cwd =
-      thread.workspacePath ||
+      (!observing && (thread.workspacePath || this.workMateWorkspace?.(thread.id))) ||
       path.join(os.tmpdir(), 'duolawork-v2-workspaces', thread.id);
 
-    const dynamicTools = this.buildThreadOwnerTools();
+    const dynamicTools = observing
+      ? workMateTools.filter(tool => tool.name === 'workmate_file_read' || tool.name === 'workmate_material_read')
+      : this.buildThreadOwnerTools();
     const promptForDriver = formatPromptForDriver(initialPacket);
 
     // Extract any user-attached chat/space images referenced in this message for multimodal delivery
@@ -1067,6 +1166,8 @@ export class ThreadEngine {
       });
     };
     let toolClarificationCard: ClarificationCardData | null = null;
+    let staging: ReturnType<typeof stageWorkMateWorkspace> | null = null;
+    let keepStaging = false;
     try {
       const beforeDispatchMsg = this.getMessage(placeholderAgentMsg.id);
       if (beforeDispatchMsg?.turnStatus === 'canceled') {
@@ -1080,6 +1181,7 @@ export class ThreadEngine {
       const dispatchIdempotencyKey = cleanClientKey
         ? `${cleanClientKey}${retryAttemptKeySuffix}`
         : `thread_msg:${userMsg.id}`;
+      if (stagedRoot) staging = stageWorkMateWorkspace(this.db, attemptId, stagedRoot, thread.title);
       const { attempt, result } = await this.registry.dispatchTurn({
         attemptId,
         idempotencyKey: dispatchIdempotencyKey,
@@ -1088,9 +1190,10 @@ export class ThreadEngine {
         threadId: thread.id,
         member: targetMember,
         scopeKey: `thread:${thread.id}:${targetMember.id}`,
-        cwd,
-        existingNativeSessionId: cursor?.nativeSessionId ?? null,
-        existingBridgeMeta,
+        cwd: staging?.cwd ?? cwd,
+        existingNativeSessionId: observing || staging ? null : cursor?.nativeSessionId ?? null,
+        existingBridgeMeta: observing || staging ? null : existingBridgeMeta,
+        readOnly: observing,
         baseArtifactId: pinnedArtifactId,
         baseArtifactVersion: pinnedArtifactVersion,
         prompt: promptForDriver,
@@ -1098,8 +1201,8 @@ export class ThreadEngine {
         toolPolicy: claims.toolPolicy,
         resolvePrompt: ({ forceFullContext, sessionWasReset }) => {
           didSessionResetInEnsure = sessionWasReset;
-          activePacket = forceFullContext ? buildPacket(true) : initialPacket;
-          fullFallbackPacket = forceFullContext ? activePacket : buildPacket(true);
+          activePacket = forceFullContext || staging ? buildPacket(true) : initialPacket;
+          fullFallbackPacket = forceFullContext || staging ? activePacket : buildPacket(true);
           return {
             prompt: formatPromptForDriver(activePacket),
             fallbackFullPrompt: formatPromptForDriver(fullFallbackPacket),
@@ -1112,6 +1215,7 @@ export class ThreadEngine {
         ...(turnImages.length > 0 ? { images: turnImages } : {}),
         onToolCall: async (toolName, args) => {
           if (!this.actionHandler) throw new Error('Action handler not bound');
+          if (observing && !dynamicTools.some(tool => tool.name === toolName)) throw new Error('巡检与验收回合只允许读取产物');
           if (toolName === 'task_ask_clarification') {
             await this.actionHandler.executeTool(claims, toolName, args);
             const parsedCard = normalizeClarificationCard(args);
@@ -1196,20 +1300,36 @@ export class ThreadEngine {
         };
       }
 
-      const cleanedBody = await this.applyInlineArtifactAndActions(
-        result.text,
+      const responseText = observing ? result.text : await this.applyWorkMateWatchTags(result.text, claims);
+      let cleanedBody = observing ? responseText : await this.applyInlineArtifactAndActions(
+        responseText,
         claims,
         pinnedArtifactId,
         pinnedArtifactVersion,
         placeholderAgentMsg.id,
         toolClarificationCard
       );
+      let published: ReturnType<NonNullable<typeof staging>['publish']> = [];
+      if (staging && this.getMessage(placeholderAgentMsg.id)?.turnStatus !== 'canceled') {
+        try {
+          published = staging.publish();
+        } catch (error) {
+          keepStaging = true;
+          staging.markFailed();
+          throw new Error('共享文件发布失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message);
+        }
+      }
+      if (published.length) {
+        cleanedBody += workMateFilesNote(published);
+        this.emit({ type: 'thread.space_updated', threadId: thread.id });
+      }
 
       const now = new Date().toISOString();
       this.db.sqlite
         .prepare(
           `UPDATE v2_thread_messages
-           SET body = ?, turn_status = 'completed', usage_json = ?, tool_trace_json = ?, updated_at = ?
+           SET body = ?, turn_status = 'completed', usage_json = ?, tool_trace_json = ?, updated_at = ?,
+               inline_actions_applied = CASE WHEN ? THEN 1 ELSE inline_actions_applied END
            WHERE id = ? AND turn_status != 'canceled'`
         )
         .run(
@@ -1217,11 +1337,12 @@ export class ThreadEngine {
           JSON.stringify(attempt.usage),
           settledToolTrace.length > 0 ? JSON.stringify(settledToolTrace) : null,
           now,
+          Number(observing),
           placeholderAgentMsg.id
         );
 
       let finalMsg = this.getMessage(placeholderAgentMsg.id)!;
-      if (finalMsg.turnStatus !== 'canceled') {
+      if (finalMsg.turnStatus !== 'canceled' && !observing && !staging) {
         const deliveredRevisionsPatch: Record<string, string> = {
           ...effectivePacket.coveredMessageRevisions,
           [userMsg.id]: computeMessageRevision(userMsg),
@@ -1276,6 +1397,7 @@ export class ThreadEngine {
 
         this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: finalMsg });
       }
+      if ((observing || staging) && finalMsg.turnStatus !== 'canceled') this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: finalMsg });
 
       return {
         userMessage: userMsg,
@@ -1298,6 +1420,8 @@ export class ThreadEngine {
       }
       if (
         currentMsg?.turnStatus === 'canceled' ||
+        (/interrupted|cancel/i.test(errText) && this.db.sqlite.prepare(`SELECT 1 FROM v2_workmate_flows
+          WHERE stop_message_id = ? AND status = 'stopping' LIMIT 1`).get(placeholderAgentMsg.id)) ||
         /ATTEMPT_CANCELED|已由用户停止|已停止本轮生成|任务已取消|回合已取消/i.test(errText)
       ) {
         const canceledTrace = toolTrace.map((t) =>
@@ -1349,6 +1473,7 @@ export class ThreadEngine {
       }
       throw err;
     } finally {
+      if (!keepStaging) staging?.clear();
       if (this.liveTurns.get(placeholderAgentMsg.id) === live) this.liveTurns.delete(placeholderAgentMsg.id);
       this.sandbox.revokeToken(claims.token);
     }
@@ -1376,9 +1501,10 @@ export class ThreadEngine {
         `SELECT m.id AS msg_id, m.thread_id, m.seq, m.author_id, m.turn_status, m.inline_actions_applied,
                 a.id AS att_id, a.response_text, a.native_session_id, a.usage_json,
                 a.bridge_meta_json, a.dispatched_at,
-                a.base_artifact_id, a.base_artifact_version
+                a.base_artifact_id, a.base_artifact_version, f.kind AS workmate_kind
          FROM v2_thread_messages m
          JOIN v2_dispatch_attempts a ON m.attempt_id = a.id
+         LEFT JOIN v2_workmate_flows f ON a.idempotency_key = 'workmate:' || f.id
          WHERE (
            m.turn_status IN ('running', 'failed')
            OR (
@@ -1407,6 +1533,31 @@ export class ThreadEngine {
       const seqNum = Number(r.seq);
       const dispatchedAt = r.dispatched_at ? String(r.dispatched_at) : '';
       const rawText = String(r.response_text);
+      if (r.workmate_kind === 'review' || r.workmate_kind === 'check') {
+        this.db.sqlite.prepare(`UPDATE v2_thread_messages SET body = ?, turn_status = 'completed', usage_json = ?,
+          inline_actions_applied = 1, updated_at = ? WHERE id = ?`).run(rawText, String(r.usage_json), new Date().toISOString(), msgId);
+        const message = this.getMessage(msgId)!;
+        this.emit({ type: 'thread.message_updated', threadId, payload: message });
+        updated.push(message);
+        continue;
+      }
+      const attemptId = String(r.att_id);
+      const staging = getWorkMateStage(this.db, attemptId);
+      if (staging && (this.liveTurns.has(msgId) || this.db.getSetting('workmate.stage-error:' + attemptId, false))) continue;
+      let stagedNote = '';
+      if (staging) {
+        try {
+          stagedNote = workMateFilesNote(staging.publish());
+        } catch (error) {
+          this.db.inTransaction(() => {
+            staging.markFailed();
+            this.db.sqlite.prepare(`UPDATE v2_thread_messages SET turn_status = 'failed', body = ?, updated_at = ? WHERE id = ?`)
+              .run('共享文件恢复失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message, new Date().toISOString(), msgId);
+          });
+          this.emit({ type: 'thread.message_updated', threadId, payload: this.getMessage(msgId) });
+          continue;
+        }
+      }
       const pinnedArtId = r.base_artifact_id ? String(r.base_artifact_id) : null;
       const pinnedArtVer =
         r.base_artifact_version !== null && r.base_artifact_version !== undefined
@@ -1451,9 +1602,15 @@ export class ThreadEngine {
            SET body = ?, turn_status = 'completed', usage_json = ?, updated_at = ?
            WHERE id = ?`
         )
-        .run(cleanText, String(r.usage_json), now, msgId);
+        .run(cleanText + stagedNote, String(r.usage_json), now, msgId);
 
       const reconciledMsg = this.getMessage(msgId)!;
+      if (staging) {
+        staging.clear();
+        this.emit({ type: 'thread.message_updated', threadId, payload: reconciledMsg });
+        updated.push(reconciledMsg);
+        continue;
+      }
       if ((this.handoff.getCursor(threadId, memberId)?.lastSeenSeq ?? 0) > seqNum) {
         // A newer turn already established the native session and its handoff cursor.
         this.emit({ type: 'thread.message_updated', threadId, payload: reconciledMsg });
@@ -2156,8 +2313,25 @@ export class ThreadEngine {
     return { cleaned, createdCount, errors };
   }
 
+  private async applyWorkMateWatchTags(raw: string, claims: ScopedTurnClaims) {
+    const matches = [...raw.matchAll(/<duolawork_watch>([\s\S]*?)<\/duolawork_watch>/gi)];
+    if (matches.length === 0 || !this.actionHandler) return raw;
+    const receipts: string[] = [];
+    for (const match of matches.slice(0, 5)) {
+      try {
+        const args = JSON.parse(match[1]) as Record<string, unknown>;
+        await this.actionHandler.executeTool(claims, 'workmate_watch', args);
+        receipts.push('已保存 Mate 唤醒安排。');
+      } catch (error) {
+        receipts.push('未能保存 Mate 唤醒安排。' + (error as Error).message);
+      }
+    }
+    return [raw.replace(/<duolawork_watch>[\s\S]*?<\/duolawork_watch>/gi, '').trim(), ...receipts].filter(Boolean).join('\n\n');
+  }
+
   private buildThreadOwnerTools(): DynamicToolDefinition[] {
     return [
+      ...workMateTools,
       {
         name: 'artifact_read',
         description: '读取当前对话关联的右侧文稿内容与最新版本号。',

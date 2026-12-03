@@ -50,6 +50,13 @@ export class DriverRegistry {
   private readonly turnDirectories = new Map<string, string>();
   public localTurnDirectory(attemptId: string) { return this.turnDirectories.get(attemptId); }
 
+  public hasQueuedMemberSlotForRun(runId: string) {
+    for (const queue of this.waitQueues.values()) {
+      if (queue.some(waiter => this.getAttempt(waiter.attemptId)?.runId === runId)) return true;
+    }
+    return false;
+  }
+
   private readonly drivers = new Map<DriverKind, AgentDriver>();
   public readonly webhookDriver: WebhookBotDriver;
   public readonly mockDriver: MockDriver;
@@ -296,6 +303,7 @@ export class DriverRegistry {
    * timeout slot release, and three-tier usage accounting.
    */
   public async dispatchTurn(input: {
+    readOnly?: boolean;
     attemptId?: string;
     idempotencyKey: string;
     targetKind: DispatchAttemptRecord['targetKind'];
@@ -444,6 +452,7 @@ export class DriverRegistry {
           cwd: input.cwd,
           existingNativeSessionId: input.existingNativeSessionId,
           existingBridgeMeta: input.existingBridgeMeta,
+          readOnly: input.readOnly,
           dynamicTools: input.dynamicTools,
           ...(effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {})
         }),
@@ -540,6 +549,7 @@ export class DriverRegistry {
           bridgeMeta: currentBridgeMeta,
           prompt: activePrompt,
           fallbackFullPrompt,
+          readOnly: input.readOnly,
           timeoutMs: timeoutMs + 5000,
           dynamicTools: input.dynamicTools,
           ...(effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {}),

@@ -245,7 +245,7 @@ export class CodexAppServerDriver implements AgentDriver {
           threadId: input.existingNativeSessionId,
           excludeTurns: true,
           approvalPolicy: 'never',
-          sandbox: 'danger-full-access'
+          sandbox: input.readOnly ? 'read-only' : 'danger-full-access'
         });
         const id = String(resumed?.thread?.id || input.existingNativeSessionId);
         this.preparedSessionClients.set(id, rpc);
@@ -260,7 +260,7 @@ export class CodexAppServerDriver implements AgentDriver {
       const created = await rpc.call('thread/start', {
         cwd: input.cwd,
         approvalPolicy: 'never',
-        sandbox: 'danger-full-access',
+        sandbox: input.readOnly ? 'read-only' : 'danger-full-access',
         serviceName: 'duolawork-v2',
         ...(dynamicTools.length > 0 ? { dynamicTools } : {})
       });
@@ -304,13 +304,13 @@ export class CodexAppServerDriver implements AgentDriver {
           threadId: sessionId,
           excludeTurns: true,
           approvalPolicy: 'never',
-          sandbox: 'danger-full-access'
+          sandbox: input.readOnly ? 'read-only' : 'danger-full-access'
         });
       } catch {
         const fresh = await rpc.call('thread/start', {
           cwd: input.cwd,
           approvalPolicy: 'never',
-          sandbox: 'danger-full-access',
+          sandbox: input.readOnly ? 'read-only' : 'danger-full-access',
           serviceName: 'duolawork-v2',
           ...(dynamicTools.length > 0 ? { dynamicTools } : {})
         });
@@ -576,8 +576,7 @@ export class CodexAppServerDriver implements AgentDriver {
           5000
         ).catch(() => {});
       }
-      await active.rpc.stop();
-      return true;
+      return await active.rpc.stopConfirmed();
     } catch {
       return false;
     }

@@ -14,6 +14,7 @@ import { validateCronExpr } from './scheduler.js';
 import type { SpaceStore } from './space.js';
 import type { ThreadEngine } from './threads.js';
 import type { WorktreeManager } from './worktrees.js';
+import { getWorkMateStage, stageWorkMateWorkspace, workMateFilesNote } from './workmate-workspace.js';
 import {
   isExcludedClaudeVps,
   type MemberRecord,
@@ -39,6 +40,7 @@ export class TaskEngine {
   public readonly outcomes: StepOutcomes;
   private readonly checking = new Set<string>();
   public space?: SpaceStore;
+  public stageWorkMatePath?: (threadId: string) => string | null;
   public scopedToolExecutor?: (
     claims: ScopedTurnClaims,
     toolName: string,
@@ -632,6 +634,8 @@ export class TaskEngine {
     let step: TaskStepRecord | null = null;
     let task: TaskRecord | null = null;
     let workerClaimsToken: string | null = null;
+    let staging: ReturnType<typeof stageWorkMateWorkspace> | null = null;
+    let keepStaging = false;
 
     try {
       step = this.getStep(stepId);
@@ -666,6 +670,8 @@ export class TaskEngine {
           .prepare(`UPDATE v2_task_steps SET worktree_path = ?, worktree_branch = ? WHERE id = ?`)
           .run(worktreePath, worktreeBranch, step.id);
       }
+      const stageRoot = !worktreePath && ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(worker.driverKind)
+        ? this.stageWorkMatePath?.(task.sourceThreadId) : null;
 
       // Build clean, isolated Worker prompt
       const upstreamSummaries = this.collectAcceptedUpstreamOutputs(run.id, step.dependsOnStepIds);
@@ -682,6 +688,7 @@ export class TaskEngine {
         '请按实际成果提交。交付文件请先保存到约定目录；总目标明确给出完整文本时，在 step_submit_result 的 material 结果中用 expectedText 保留原文供系统读回核对；外部操作请在 step_submit_result 的 outcome 中声明 external，可提供目标资源只读 GET 和预期字段以便系统核对。外部操作结果未知时勿再次执行。无法调用提交工具时，在正文后另起一行用 <duolawork_outcome> 包含同一份 JSON 结果要求，再以 </duolawork_outcome> 结束。',
         ...(this.outcomes.get(step.id) ? ['本步约定的交付要求：'+JSON.stringify(this.outcomes.get(step.id)!.spec)] : [])
       ];
+      if (stageRoot) promptLines.push('本次步骤使用共享目录的文本文件副本。使用相对路径修改，新产物与冲突稿会在步骤交付后发布到共享目录。');
       const linkedMaterialsDigest =
         this.space?.getTaskLinkedMaterialsDigest(task.id, task.sourceThreadId, {
           includeLocalPaths: worker.location === 'local' || worker.location === 'local-node'
@@ -705,6 +712,10 @@ export class TaskEngine {
       );
 
       const attemptId = 'att_' + randomUUID().slice(0, 12);
+      if (stageRoot) {
+        staging = stageWorkMateWorkspace(this.db, attemptId, stageRoot, worker.name);
+        cwd = staging.cwd;
+      }
       const workerClaims = this.sandbox.issueScopedToken({
         principalKind: 'task_worker',
         memberId: worker.id,
@@ -758,7 +769,7 @@ export class TaskEngine {
         member: worker,
         scopeKey: step.isolatedSessionKey,
         cwd,
-        existingNativeSessionId: step.nativeSessionId ?? this.scopeNativeSession.get(step.isolatedSessionKey) ?? null,
+        existingNativeSessionId: staging ? null : step.nativeSessionId ?? this.scopeNativeSession.get(step.isolatedSessionKey) ?? null,
         existingBridgeMeta: this.scopeBridgeMeta.get(step.isolatedSessionKey) ?? null,
         baseArtifactId: run.finalArtifactId,
         baseArtifactVersion: run.finalArtifactId ? this.artifacts.getArtifact(run.finalArtifactId)?.headVersion ?? null : null,
@@ -805,12 +816,25 @@ export class TaskEngine {
       const blockedMatch = submitted.text.match(/<duolawork_blocked>([\s\S]*?)<\/duolawork_blocked>/);
       const subStatus: 'submitted' | 'blocked' =
         explicitSubmission?.status ?? (blockedMatch ? 'blocked' : 'submitted');
-      const subContent =
+      let subContent =
         explicitSubmission !== null
           ? explicitSubmission.content
           : blockedMatch
             ? blockedMatch[1].trim()
             : submitted.text;
+      if (staging && subStatus === 'submitted') {
+        try {
+          const published = staging.publish();
+          if (published.length) {
+            subContent += workMateFilesNote(published);
+            this.threads.emit({ type: 'thread.space_updated', threadId: task.sourceThreadId });
+          }
+        } catch (error) {
+          keepStaging = true;
+          staging.markFailed();
+          throw new Error('共享文件发布失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message);
+        }
+      }
       const cleanedDeliverable = cleanDeliverableText(subContent);
 
       let commitSha: string | null = null;
@@ -909,6 +933,7 @@ export class TaskEngine {
       if (workerClaimsToken) {
         this.sandbox.revokeToken(workerClaimsToken);
       }
+      if (!keepStaging) staging?.clear();
       this.activeStepRuns.delete(stepId);
     }
   }
@@ -1831,7 +1856,17 @@ export class TaskEngine {
               this.outcomes.declare(step.id,recovered.outcome);
               const blockedMatch = recovered.text.match(/<duolawork_blocked>([\s\S]*?)<\/duolawork_blocked>/);
               const subStatus: 'submitted' | 'blocked' = blockedMatch ? 'blocked' : 'submitted';
-              const subContent = blockedMatch ? blockedMatch[1].trim() : recovered.text;
+              let subContent = blockedMatch ? blockedMatch[1].trim() : recovered.text;
+              const staging = getWorkMateStage(this.db, att.id);
+              if (staging && !existingSub && subStatus === 'submitted') {
+                try { subContent += workMateFilesNote(staging.publish()); }
+                catch (error) {
+                  staging.markFailed();
+                  this.stepFailureReasons.set(step.id, '共享文件恢复失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message);
+                  this.db.sqlite.prepare("UPDATE v2_task_steps SET status='failed', updated_at=? WHERE id=?").run(new Date().toISOString(), step.id);
+                  continue;
+                }
+              }
               const cleaned = cleanDeliverableText(subContent);
 
               let recoveredCommitSha: string | null = existingSub?.commitSha ?? null;
@@ -1867,6 +1902,8 @@ export class TaskEngine {
                   commitSha: recoveredCommitSha,
                   status: subStatus
                 });
+
+              staging?.clear();
 
               if (sub.status === 'blocked') {
                 this.pauseRunWaitingUser(run.id, effectiveTask, `步骤「${step.title}」需要确认：${sub.content}`);

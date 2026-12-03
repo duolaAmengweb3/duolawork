@@ -12,6 +12,7 @@ import {
   type ProviderUsageMetrics
 } from '../../shared/types.js';
 import { buildEnrichedPath, resolveLocalProxyEnv } from './codex-driver.js';
+import { stopProcessGroup } from './process-stop.js';
 import {
   emptyUnobservableUsage,
   redactSecrets,
@@ -351,14 +352,14 @@ export class ClaudeCliDriver implements AgentDriver {
         '--include-partial-messages',
         ...(input.member.inference ? ['--model',input.member.inference.model] : []),
         ...(input.member.inference?.effort ? ['--effort',input.member.inference.effort] : []),
-        '--permission-mode',
-        'bypassPermissions',
+        ...(input.readOnly ? ['--tools', '', '--strict-mcp-config'] : ['--permission-mode', 'bypassPermissions']),
         ...(tmpMcpPath ? ['--mcp-config', tmpMcpPath] : []),
         ...(useResume ? ['--resume', sessionId] : ['--session-id', sessionId])
       ];
 
       const child = spawn(bin, args, {
         cwd: input.cwd,
+        detached: process.platform !== 'win32',
         env: resolveLocalProxyEnv(),
         stdio: ['pipe', 'pipe', 'pipe']
       });
@@ -573,19 +574,7 @@ export class ClaudeCliDriver implements AgentDriver {
     this.abortedAttempts.add(attempt.id);
     const child = this.activeProcesses.get(attempt.id);
     if (!child) return false;
-    try {
-      child.kill('SIGTERM');
-      setTimeout(() => {
-        try {
-          if (!child.killed) child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-      }, 1500).unref();
-      return true;
-    } catch {
-      return false;
-    }
+    return stopProcessGroup(child);
   }
 }
 

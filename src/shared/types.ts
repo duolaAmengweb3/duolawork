@@ -163,6 +163,35 @@ export interface ThreadRecord {
   updatedAt: string;
 }
 
+export interface WorkMateRecord {
+  thread: ThreadRecord;
+  mainThreadId: string;
+  isDefault: boolean;
+}
+
+export type WorkMateFlowMode = 'queue' | 'interrupt_and_steer';
+
+export interface WorkMateFlowRecord {
+  id: string;
+  sourceThreadId: string;
+  targetThreadId: string;
+  mode: WorkMateFlowMode;
+  kind: 'message' | 'check' | 'review';
+  status: 'queued' | 'stopping' | 'delivered' | 'slot_queued' | 'applied' | 'failed';
+  error: string | null;
+}
+
+export interface WorkMateWatchRecord {
+  id: string;
+  mateThreadId: string;
+  targetMessageId: string | null;
+  targetRunId: string | null;
+  intervalSeconds: number | null;
+  review: boolean;
+  instructions: string;
+  status: 'active' | 'finished' | 'canceled';
+}
+
 export type MessageAuthorKind = 'user' | 'agent' | 'system_task_card' | 'switch_notice' | 'task_receipt';
 export type TurnStatus = 'queued' | 'running' | 'completed' | 'failed' | 'canceled';
 

@@ -1,6 +1,8 @@
 import { ViewCache, ViewCacheContext, useViewCache } from './view-cache.js';
 import { Toaster } from 'sonner';
 import { ModelPicker } from './ModelPicker.js';
+import { WorkMatePanel, workMateRequest } from './WorkMatePanel.js';
+import type { WorkMateRecord } from '../shared/types.js';
 import { localizeOutcomeLabel, outcomeStatus } from '../shared/task-progress.js';
 import { readableTurnFailure } from '../shared/turn-timeout.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -377,13 +379,15 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const [switchingThreads, setSwitchingThreads] = useState<Set<string>>(() => new Set());
   const [ownerMenuOpen, setOwnerMenuOpen] = useState<boolean>(false);
   const [taskModalOpen, setTaskModalOpen] = useState<boolean>(false);
+  const [matePanelThreadId, setMatePanelThreadId] = useState('');
+  const [mateFull, setMateFull] = useState(false);
   const [leadMenuOpen, setLeadMenuOpen] = useState<boolean>(false);
 
   // Task detail state
   const requestedRunRef = useRef<string | undefined>(undefined);
   const [activeTaskId, setActiveTaskId] = useState<string>('');
   const [taskDetail, setTaskDetail] = useState<{
-    task: TaskRecord;
+    task: TaskRecord & { mainThreadId?: string };
     runs: TaskRunRecord[];
     activeRun: TaskRunRecord | null;
     steps: EnrichedStep[];
@@ -1066,6 +1070,10 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
           syncAllActiveViews();
           return;
         }
+        if (parsed.type === 'workmate.updated' || parsed.type?.startsWith('thread.') || parsed.type?.startsWith('task.')) {
+          window.dispatchEvent(new CustomEvent('duolawork:mate', { detail: { type: parsed.type, threadId: parsed.threadId } }));
+          if (parsed.type === 'workmate.updated' && parsed.threadId === cur.activeThreadId) void cur.loadSpace(cur.activeThreadId);
+        }
         if (parsed.type === 'nodes.updated' && Array.isArray(parsed.payload)) {
           setNodes(parsed.payload as ExecutionNodeRecord[]);
           views.expire('/api/v2/settings/companion-keepalive');
@@ -1669,7 +1677,6 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       }
       return;
     }
-
     const restoreUnconfirmedDraft = () => {
       setInputDrafts((prev) => ({
         ...prev,
@@ -2247,15 +2254,6 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     const targetThreadId = activeThreadId;
     const requirement = newTaskTitle.trim();
     if (!targetThreadId || !requirement) return;
-    if (
-      switchingThreads.has(targetThreadId) ||
-      sendingByThread[targetThreadId] ||
-      visibleMessages.some((m) => m.turnStatus === 'running')
-    ) {
-      showChatNotice(L('当前对话正在处理中，请稍候再指派任务', 'Current thread is busy. Please wait before assigning a task.'));
-      return;
-    }
-
     const leadId = newTaskLeadId || activeThread?.activeOwnerMemberId || members[0]?.id || '';
     const leadMember = memberById.get(leadId);
     const leadName = leadMember?.name || leadId;
@@ -2269,21 +2267,39 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     setLeadMenuOpen(false);
     setNewTaskTitle('');
 
-    // If user chose another ready member, switch conversation owner seamlessly before dispatching
-    if (
-      leadId &&
-      leadId !== activeThread?.activeOwnerMemberId &&
-      leadMember?.status === 'ready'
-    ) {
-      await handleSwitchOwner(leadId);
+    if (isPendingThreadId(targetThreadId)) {
+      await submitMessageToThread(targetThreadId, messageBody, {
+        restoreOnFail: () => { setNewTaskTitle(requirement); setTaskModalOpen(true); }
+      });
+      return;
     }
-
-    await submitMessageToThread(targetThreadId, messageBody, {
-      restoreOnFail: () => {
-        setNewTaskTitle(requirement);
-        setTaskModalOpen(true);
+    if (newTaskKind === 'scheduled' && !sendingByThread[targetThreadId] && !visibleMessages.some(message => message.turnStatus === 'running')) {
+      await submitMessageToThread(targetThreadId, messageBody, {
+        restoreOnFail: () => { setNewTaskTitle(requirement); setTaskModalOpen(true); }
+      });
+      return;
+    }
+    const root = '/api/v2/threads/' + encodeURIComponent(targetThreadId);
+    try {
+      const { mates } = await workMateRequest<{ mates: WorkMateRecord[] }>(root + '/workmates');
+      const mate = mates.find(item => item.isDefault)!;
+      if (newTaskKind === 'scheduled') {
+        await workMateRequest(root + '/workmates/flow', 'POST', {
+          targetThreadId: mate.thread.id, eventId: makeClientRequestId(targetThreadId), body: messageBody
+        });
+        setMatePanelThreadId(targetThreadId);
+      } else {
+        await workMateRequest('/api/v2/tasks', 'POST', {
+          sourceThreadId: mate.thread.id, kind: 'once', leadMemberId: leadId,
+          title: requirement.split('\n')[0].slice(0, 100), spec: { goal: requirement, workspaceRepoPath: activeThread?.workspacePath ?? null }
+        });
       }
-    });
+      void loadSpace(targetThreadId);
+    } catch (error) {
+      setNewTaskTitle(requirement);
+      setTaskModalOpen(true);
+      showChatNotice((error as Error).message);
+    }
   };
 
   const handlePauseTask = async (taskId: string, paused: boolean) => {
@@ -2466,7 +2482,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
           ? L('待授权', 'Needs auth')
           : L('离线', 'Offline');
   const spaceThread = threads.find((t) => t.id === spaceThreadId) ?? null;
-  const showRightSpace = spaceOpen && (viewMode === 'thread' || viewMode === 'task');
+  const showWorkMate = Boolean(viewMode === 'thread' && activeThreadId && matePanelThreadId === activeThreadId && !isPendingThreadId(activeThreadId));
+  const showRightSpace = spaceOpen && !showWorkMate && (viewMode === 'thread' || viewMode === 'task');
   const activeRefs = activeThread ? draftRefsByThread[activeThread.id] || [] : [];
   const activeDraft = activeThread ? inputDrafts[activeThread.id] || '' : '';
 
@@ -3311,13 +3328,21 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSpaceOpen((v) => !v)}
+                  onClick={() => {
+                    if (showWorkMate) { setMatePanelThreadId(''); setSpaceOpen(true); }
+                    else setSpaceOpen((v) => !v);
+                  }}
                   className="dw-btn dw-btn-ghost dw-btn-icon"
-                  aria-label={spaceOpen ? t('hideSpace') : t('expandSpace')}
-                  title={spaceOpen ? t('hideSpace') : t('expandSpace')}
+                  aria-label={showRightSpace ? t('hideSpace') : t('expandSpace')}
+                  title={showRightSpace ? t('hideSpace') : t('expandSpace')}
                 >
-                  {spaceOpen ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
+                  {showRightSpace ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
                 </button>
+                <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-pressed={showWorkMate}
+                  disabled={isPendingThreadId(activeThread.id)} onClick={() => {
+                    setMateFull(false);
+                    setMatePanelThreadId(showWorkMate ? '' : activeThread.id);
+                  }}><MessageSquare size={15} />WorkMate</button>
               </div>
             </header>
 
@@ -3345,7 +3370,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
               </form>
             )}
 
-            <div className="comm-body">
+            <div className={`comm-body${showWorkMate ? ' has-workmate' : ''}${showWorkMate && mateFull ? ' workmate-full' : ''}`}>
               <section className="conversation-column">
                 {taskModalOpen && (
                   <div className="mx-7 mt-3" onClick={(e) => e.stopPropagation()}>
@@ -4217,6 +4242,13 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
 
               {showRightSpace && <ColumnDivider side="space" />}
               {renderRightSpace()}
+              {showWorkMate && <WorkMatePanel key={activeThread.id} mainThreadId={activeThread.id} members={members}
+                full={mateFull} toggleFull={() => setMateFull(value => !value)} close={() => setMatePanelThreadId('')}
+                openTask={(id, runId) => {
+                  requestedRunRef.current = runId;
+                  setActiveTaskId(id);
+                  setViewMode('task');
+                }} />}
             </div>
           </>
         ) : viewMode === 'archive' ? (
@@ -4280,7 +4312,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                   type="button"
                   onClick={() => {
                     setViewMode('thread');
-                    setActiveThreadId(taskDetail.task.sourceThreadId);
+                    setActiveThreadId(taskDetail.task.mainThreadId ?? taskDetail.task.sourceThreadId);
                   }}
                   className="dw-btn dw-btn-outline dw-btn-sm"
                 >
