@@ -132,10 +132,6 @@ export class DuolaWorkNodeRunner {
 
   public async start(): Promise<void> {
     this.stopped = false;
-    if (this.stopped) {
-      this.stop();
-      throw new Error('NODE_STOPPED');
-    }
     return new Promise<void>((resolve, reject) => {
       this.rejectPendingStart = reject;
       let settled = false;
@@ -375,7 +371,6 @@ export class DuolaWorkNodeRunner {
       this.reconnectTimer = null;
       this.connect(onFirstWelcome);
     }, delay);
-    this.reconnectTimer.unref?.();
   }
 
   private async handleServerFrame(msg: any): Promise<void> {

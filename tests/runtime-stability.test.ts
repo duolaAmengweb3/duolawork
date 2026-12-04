@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
 import { DuolaWorkDatabase } from '../src/server/db.js';
 import { AcpStdioDriver, parseAcpUsage } from '../src/server/drivers/acp-driver.js';
 import { CodexAppServerDriver } from '../src/server/drivers/codex-driver.js';
@@ -188,6 +193,47 @@ test('A paired execution node retains the Gemini member and chats across legacy 
   } finally {
     await runner?.close();
     await app.close();
+    await fs.rm(root, { force: true, recursive: true });
+  }
+});
+
+test('An idle node runner stays alive and reconnects when the desktop tunnel drops', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-node-reconnect-'));
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const config = path.join(root, 'node.json');
+  await fs.writeFile(config, JSON.stringify({
+    serverUrl: 'http://127.0.0.1:' + address.port,
+    nodeToken: 'test-node', name: 'reconnect fixture', kind: 'cloud', members: []
+  }));
+  let connections = 0;
+  const reconnected = new Promise<string>(resolve => {
+    server.on('connection', socket => {
+      socket.once('message', raw => {
+        connections++;
+        socket.send(JSON.stringify({ type: 'node.welcome' }), () => {
+          if (connections === 1) socket.close();
+          else resolve(JSON.parse(String(raw)).type);
+        });
+      });
+    });
+  });
+  const runner = fileURLToPath(new URL('../src/node-runner/index.ts', import.meta.url));
+  const child = spawn(process.execPath, ['--import', 'tsx', runner, '--config', config], { stdio: 'ignore' });
+  const exited = once(child, 'exit');
+  try {
+    const outcome = await Promise.race([
+      reconnected, exited.then(([code]) => 'exit ' + code), delay(6000, 'timeout', { ref: false })
+    ]);
+    assert.equal(outcome, 'node.hello');
+    assert.equal(connections, 2);
+  } finally {
+    child.kill();
+    await exited;
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
     await fs.rm(root, { force: true, recursive: true });
   }
 });
