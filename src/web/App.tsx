@@ -3177,7 +3177,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
             return (
               <React.Fragment key={t.id}>
               <div className={`channel-row ${selected ? 'selected' : ''}`}>
-                <button type="button" className="thread-mate-disclosure" aria-expanded={expanded}
+                <button type="button" className="thread-mate-disclosure" aria-expanded={expanded} data-connected={expanded && mates.length > 0 || undefined}
                   aria-label={expanded ? L('折叠搭档', 'Collapse mates') : L('展开搭档', 'Expand mates')}
                   onClick={() => setCollapsedMateGroups(previous => {
                     const next = new Set(previous);
@@ -3224,16 +3224,18 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 </button>
               </div>
               {expanded && <div className="thread-mate-list" role="group" aria-label={L('对话搭档', 'Conversation mates')}>
-                {mates.map(mate => <button key={mate.thread.id} type="button"
-                  aria-label={mate.thread.title}
-                  aria-description={mate.activity === 'running' ? L('执行中', 'Running') : mate.activity === 'queued' ? L('排队中', 'Queued')
-                    : mate.activity === 'watching' ? L('已设唤醒', 'Watching') : undefined}
-                  aria-current={viewMode === 'thread' && activeThreadId === mate.thread.id ? 'true' : undefined}
-                  onClick={() => handleSelectExistingThread(mate.thread.id)}>
-                  <MessageSquare size={13} /><span>{mate.thread.title}</span>
-                  {mate.activity && <small className="thread-mate-badge">{mate.activity === 'running' ? L('执行中', 'Running')
-                    : mate.activity === 'queued' ? L('排队中', 'Queued') : L('已设唤醒', 'Watching')}</small>}
-                </button>)}
+                {mates.length > 0 && <div className="thread-mate-children">
+                  {mates.map(mate => <button key={mate.thread.id} type="button" className="thread-mate-item"
+                    aria-label={mate.thread.title}
+                    aria-description={mate.activity === 'running' ? L('执行中', 'Running') : mate.activity === 'queued' ? L('排队中', 'Queued')
+                      : mate.activity === 'watching' ? L('已设唤醒', 'Watching') : undefined}
+                    aria-current={viewMode === 'thread' && activeThreadId === mate.thread.id ? 'true' : undefined}
+                    onClick={() => handleSelectExistingThread(mate.thread.id)}>
+                    <MessageSquare size={13} /><span>{mate.thread.title}</span>
+                    {mate.activity && <small className="thread-mate-badge">{mate.activity === 'running' ? L('执行中', 'Running')
+                      : mate.activity === 'queued' ? L('排队中', 'Queued') : L('已设唤醒', 'Watching')}</small>}
+                  </button>)}
+                </div>}
                 {creatingMateFor === t.id ? (
                   <form className="thread-mate-create" onSubmit={event => void handleCreateMate(event, t.id)}>
                     <input className="dw-input" required maxLength={100} value={mateName} onChange={event => setMateName(event.target.value)}

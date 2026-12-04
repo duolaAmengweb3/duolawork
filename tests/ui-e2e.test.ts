@@ -56,6 +56,14 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     await page.goto(url);
     const sidebarMate = page.locator('.thread-mate-list').getByRole('button', { name: '我的复核 Mate' });
+    const treeToggle = page.getByRole('button', { name: '折叠搭档', exact: true });
+    assert.equal(await treeToggle.getAttribute('data-connected'), 'true');
+    assert.equal(await sidebarMate.evaluate(element => getComputedStyle(element, '::before').borderBottomWidth), '1px');
+    await treeToggle.click();
+    assert.equal(await sidebarMate.count(), 0);
+    const expandTree = page.getByRole('button', { name: '展开搭档', exact: true });
+    assert.equal(await expandTree.getAttribute('data-connected'), null);
+    await expandTree.click();
     await sidebarMate.click();
     await page.getByRole('heading', { name: '我的复核 Mate' }).waitFor();
     assert.equal(await page.getByRole('heading', { name: '双唤醒测试' }).count(), 0);
