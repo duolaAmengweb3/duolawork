@@ -1432,29 +1432,19 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
 .chat-task-control:hover { background: #8899aa1a; }
 .chat-task-title:focus-visible, .chat-task-control:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
-.workmate-panel {
-  display: flex;
-  flex: 0 1 43%;
-  flex-direction: column;
-  min-width: 290px;
-  min-height: 0;
-  border-inline-start: 1px solid var(--color-border, #e5e9f1);
-  background: var(--color-background, #fff);
-}
-.workmate-full > .conversation-column { display: none; }
-.workmate-full > .workmate-panel { flex: 1; border-inline-start: 0; }
-.workmate-head, .workmate-actions, .workmate-tabs, .workmate-composer > div {
+.workmate-controls { flex: 0 0 auto; max-height: 45%; overflow: auto; }
+.workmate-head, .workmate-actions, .workmate-tabs {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
   padding: 8px 14px;
 }
-.workmate-head, .workmate-tabs, .workmate-actions { border-bottom: 1px solid var(--color-border, #e5e9f1); }
+.workmate-head, .workmate-actions { border-bottom: 1px solid var(--color-border, #e5e9f1); }
 .workmate-head strong, .workmate-actions > span { flex: 1; }
 .workmate-tabs button[aria-pressed="true"] { background: var(--color-muted, #edf2fb); font-weight: 600; }
 .workmate-form { display: flex; flex-direction: column; align-items: start; gap: 8px; padding: 10px 14px; }
-.workmate-form textarea, .workmate-composer textarea { width: 100%; }
+.workmate-form textarea { width: 100%; }
 .workmate-options { display: flex; flex-wrap: wrap; gap: 7px 12px; max-height: 120px; overflow: auto; font-size: 12px; }
 .workmate-options legend { color: var(--color-muted-foreground, #536580); }
 .workmate-form input[type="number"] { width: 78px; }
@@ -1466,24 +1456,17 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
 .workmate-watch-list small { display: block; color: var(--color-muted-foreground, #536580); }
 .workmate-watch-status { margin: 0; padding: 4px 12px; color: var(--color-muted-foreground, #536580); font-size: 0.8rem; }
 .workmate-error { padding: 6px 14px; margin: 0; font-size: 12px; color: var(--color-destructive, #bd3434); }
-.workmate-tasks { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 14px; }
-.workmate-tasks button small { color: var(--color-muted-foreground, #536580); }
-.workmate-messages { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; overscroll-behavior: contain; }
-.workmate-messages article { margin: 0 0 14px; overflow-wrap: anywhere; }
-.workmate-messages article > small { color: var(--color-muted-foreground, #536580); }
-.workmate-user { padding: 8px 10px; background: var(--color-muted, #f3f6fb); border-radius: 8px; }
-.workmate-composer { padding: 8px 14px; border-top: 1px solid var(--color-border, #e5e9f1); }
-.workmate-composer > div { padding: 6px 0 0; }
-@media (max-width: 840px) {
-  .has-workmate > .conversation-column { display: none; }
-  .has-workmate > .workmate-panel { flex: 1; min-width: 0; }
-}
+.chat-task-detached { padding: 5px 16px; }
+.chat-task-details { width: 100%; margin-top: 6px; border: 1px solid var(--color-border, #e5e9f1); border-radius: 8px; }
+.workmate-task-content { padding: 8px 14px; overflow-wrap: anywhere; }
 
 .thread-mate-disclosure { flex: 0 0 24px; display: grid; place-items: center; padding: 3px; border: 0; background: transparent; color: var(--color-muted-foreground, #607087); }
 .thread-mate-list { display: flex; flex-direction: column; gap: 2px; padding: 1px 5px 5px 39px; }
 .thread-mate-list button { display: flex; align-items: center; gap: 7px; padding: 5px 7px; border: 0; border-radius: 6px; background: transparent; color: var(--color-muted-foreground, #536580); font-size: 12px; text-align: start; }
 .thread-mate-list button:hover, .thread-mate-list button[aria-current="true"] { background: var(--color-muted, #e8effb); color: var(--color-foreground, #2d4879); }
 .thread-mate-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.thread-mate-create { display: grid; gap: 5px; padding: 4px 0; min-width: 0; }
+.thread-mate-create .dw-input { min-width: 0; width: 100%; font-size: 12px; }
 .sidebar-collapse-toggle { position: absolute; z-index: 8; top: 6px; left: calc(var(--dw-sidebar-width) - 30px); }
 .sidebar-collapsed .sidebar-collapse-toggle { left: 3px; }
 @media (min-width: 769px) {

@@ -25,7 +25,8 @@ export class SpaceStore {
   constructor(
     private readonly db: DuolaWorkDatabase,
     private readonly artifacts: ArtifactStore,
-    filesRootOverride?: string
+    filesRootOverride?: string,
+    private readonly familyThreadIds: (threadId: string) => string[] = id => [id]
   ) {
     this.filesRoot =
       filesRootOverride ||
@@ -36,19 +37,28 @@ export class SpaceStore {
     fs.mkdirSync(this.filesRoot, { recursive: true, mode: 0o700 });
   }
 
+  private familyScope(threadId: string): string {
+    return JSON.stringify(this.familyThreadIds(threadId));
+  }
+
+  private sameSpace(left: string, right: string): boolean {
+    return left === right || this.familyThreadIds(left).includes(right);
+  }
+
   public listSpace(threadId: string): {
     folders: SpaceFolderRecord[];
     items: SpaceItemView[];
     trash: SpaceItemView[];
   } {
+    const scope = this.familyScope(threadId);
     const folderRows = this.db.sqlite
-      .prepare(`SELECT * FROM v2_space_folders WHERE thread_id = ? ORDER BY title COLLATE NOCASE ASC`)
-      .all(threadId) as Record<string, unknown>[];
+      .prepare(`SELECT * FROM v2_space_folders WHERE thread_id IN (SELECT value FROM json_each(?)) ORDER BY title COLLATE NOCASE ASC`)
+      .all(scope) as Record<string, unknown>[];
     const folders = folderRows.map(mapFolderRow);
 
     const metaRows = this.db.sqlite
-      .prepare(`SELECT * FROM v2_space_item_meta WHERE thread_id = ?`)
-      .all(threadId) as Record<string, unknown>[];
+      .prepare(`SELECT * FROM v2_space_item_meta WHERE thread_id IN (SELECT value FROM json_each(?))`)
+      .all(scope) as Record<string, unknown>[];
     const metaByKey = new Map<string, { folderId: string | null; pinnedAt: string | null; deletedAt: string | null }>();
     for (const r of metaRows) {
       metaByKey.set(`${r.object_kind}:${r.object_id}`, {
@@ -59,14 +69,14 @@ export class SpaceStore {
     }
 
     const docRows = this.db.sqlite
-      .prepare(`SELECT * FROM v2_artifacts WHERE source_thread_id = ?`)
-      .all(threadId) as Record<string, unknown>[];
+      .prepare(`SELECT * FROM v2_artifacts WHERE source_thread_id IN (SELECT value FROM json_each(?))`)
+      .all(scope) as Record<string, unknown>[];
     const fileRows = this.db.sqlite
-      .prepare(`SELECT * FROM v2_space_files WHERE thread_id = ?`)
-      .all(threadId) as Record<string, unknown>[];
+      .prepare(`SELECT * FROM v2_space_files WHERE thread_id IN (SELECT value FROM json_each(?))`)
+      .all(scope) as Record<string, unknown>[];
     const linkRows = this.db.sqlite
-      .prepare(`SELECT * FROM v2_space_links WHERE thread_id = ?`)
-      .all(threadId) as Record<string, unknown>[];
+      .prepare(`SELECT * FROM v2_space_links WHERE thread_id IN (SELECT value FROM json_each(?))`)
+      .all(scope) as Record<string, unknown>[];
 
     const all: SpaceItemView[] = [];
 
@@ -77,7 +87,7 @@ export class SpaceStore {
       all.push({
         kind: 'document',
         id,
-        threadId,
+        threadId: String(r.source_thread_id),
         title: String(r.title),
         folderId: m?.folderId ?? null,
         pinnedAt: m?.pinnedAt ?? null,
@@ -98,7 +108,7 @@ export class SpaceStore {
       all.push({
         kind: 'file',
         id: file.id,
-        threadId,
+        threadId: file.threadId,
         title: file.name,
         folderId: m?.folderId ?? null,
         pinnedAt: m?.pinnedAt ?? null,
@@ -118,7 +128,7 @@ export class SpaceStore {
       all.push({
         kind: 'link',
         id: link.id,
-        threadId,
+        threadId: link.threadId,
         title: link.title,
         folderId: m?.folderId ?? null,
         pinnedAt: m?.pinnedAt ?? null,
@@ -160,7 +170,7 @@ export class SpaceStore {
     const parentId = input.parentFolderId || null;
     if (parentId) {
       const parent = this.getFolder(parentId);
-      if (!parent || parent.threadId !== input.threadId) {
+      if (!parent || !this.sameSpace(parent.threadId, input.threadId)) {
         throw new Error('父文件夹不存在');
       }
     }
@@ -169,7 +179,7 @@ export class SpaceStore {
         `INSERT INTO v2_space_folders (id, thread_id, parent_folder_id, title, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .run(id, input.threadId, parentId, cleanTitle.slice(0, 80), now, now);
+      .run(id, this.familyThreadIds(input.threadId)[0], parentId, cleanTitle.slice(0, 80), now, now);
     return this.getFolder(id)!;
   }
 
@@ -183,8 +193,8 @@ export class SpaceStore {
   public getFolderPath(threadId: string, folderId: string | null): string {
     if (!folderId) return '';
     const rows = this.db.sqlite
-      .prepare(`SELECT id, parent_folder_id, title FROM v2_space_folders WHERE thread_id = ?`)
-      .all(threadId) as Array<{ id: string; parent_folder_id: string | null; title: string }>;
+      .prepare(`SELECT id, parent_folder_id, title FROM v2_space_folders WHERE thread_id IN (SELECT value FROM json_each(?))`)
+      .all(this.familyScope(threadId)) as Array<{ id: string; parent_folder_id: string | null; title: string }>;
     const byId = new Map(rows.map((r) => [String(r.id), r]));
     const parts: string[] = [];
     const seen = new Set<string>();
@@ -218,10 +228,11 @@ export class SpaceStore {
     let currentParent: string | null = parentFolderId || null;
     if (currentParent) {
       const parent = this.getFolder(currentParent);
-      if (!parent || parent.threadId !== threadId) {
+      if (!parent || !this.sameSpace(parent.threadId, threadId)) {
         throw new Error('父文件夹不存在');
       }
     }
+    const scope = this.familyScope(threadId);
     let leaf: SpaceFolderRecord | null = null;
     for (const seg of segments) {
       const cleanSeg = seg.slice(0, 80);
@@ -230,17 +241,17 @@ export class SpaceStore {
           ? this.db.sqlite
               .prepare(
                 `SELECT * FROM v2_space_folders
-                 WHERE thread_id = ? AND parent_folder_id = ? AND title = ? COLLATE NOCASE
+                 WHERE thread_id IN (SELECT value FROM json_each(?)) AND parent_folder_id = ? AND title = ? COLLATE NOCASE
                  LIMIT 1`
               )
-              .get(threadId, currentParent, cleanSeg)
+              .get(scope, currentParent, cleanSeg)
           : this.db.sqlite
               .prepare(
                 `SELECT * FROM v2_space_folders
-                 WHERE thread_id = ? AND parent_folder_id IS NULL AND title = ? COLLATE NOCASE
+                 WHERE thread_id IN (SELECT value FROM json_each(?)) AND parent_folder_id IS NULL AND title = ? COLLATE NOCASE
                  LIMIT 1`
               )
-              .get(threadId, cleanSeg)
+              .get(scope, cleanSeg)
       ) as Record<string, unknown> | undefined;
       if (existingRow) {
         leaf = mapFolderRow(existingRow);
@@ -258,7 +269,7 @@ export class SpaceStore {
   ): string | null {
     if (typeof input.folderId === 'string' && input.folderId.trim()) {
       const fld = this.getFolder(input.folderId.trim());
-      if (!fld || fld.threadId !== threadId) {
+      if (!fld || !this.sameSpace(fld.threadId, threadId)) {
         throw new Error(`目标文件夹不存在: ${input.folderId}`);
       }
       return fld.id;
@@ -308,7 +319,7 @@ export class SpaceStore {
     let existingId = typeof input.documentId === 'string' && input.documentId.trim() ? input.documentId.trim() : null;
     if (existingId) {
       const found = this.artifacts.getArtifact(existingId);
-      if (!found || found.sourceThreadId !== input.threadId) {
+      if (!found || !this.sameSpace(found.sourceThreadId, input.threadId)) {
         throw new Error(`文档不存在或不属于当前对话: ${existingId}`);
       }
     } else {
@@ -339,7 +350,7 @@ export class SpaceStore {
       });
       if (input.attemptId) this.observeDocument(input.attemptId, existing.id, written.artifact.headVersion);
       if (targetFolderId !== undefined) {
-        this.upsertItemMeta('document', written.artifact.id, input.threadId, { folderId: targetFolderId });
+        this.upsertItemMeta('document', written.artifact.id, existing.sourceThreadId, { folderId: targetFolderId });
       }
       const finalFolderId =
         targetFolderId !== undefined
@@ -415,7 +426,7 @@ export class SpaceStore {
     if (replaceExisting) {
       const existing = this.listSpace(input.threadId).items.find(
         (it) =>
-          it.kind === 'file' &&
+          it.kind === 'file' && it.threadId === input.threadId &&
           it.title.toLowerCase() === rawName.toLowerCase() &&
           (it.folderId ?? null) === folderId
       );
@@ -488,15 +499,15 @@ export class SpaceStore {
       this.db.sqlite
         .prepare(
           `UPDATE v2_space_folders SET parent_folder_id = ?, updated_at = ?
-           WHERE thread_id = ? AND parent_folder_id = ?`
+           WHERE parent_folder_id = ?`
         )
-        .run(fallbackParent, now, existing.threadId, folderId);
+        .run(fallbackParent, now, folderId);
       this.db.sqlite
         .prepare(
           `UPDATE v2_space_item_meta SET folder_id = ?, updated_at = ?
-           WHERE thread_id = ? AND folder_id = ?`
+           WHERE folder_id = ?`
         )
-        .run(fallbackParent, now, existing.threadId, folderId);
+        .run(fallbackParent, now, folderId);
       this.db.sqlite.prepare(`DELETE FROM v2_space_folders WHERE id = ?`).run(folderId);
     });
     return { threadId: existing.threadId, movedToFolderId: fallbackParent };
@@ -509,6 +520,7 @@ export class SpaceStore {
     folderId?: string | null;
   }) {
     const cleanTitle = input.title.trim() || '未命名文档.md';
+    const folderId = this.resolveTargetFolderId(input.threadId, input);
     const art = this.artifacts.createArtifact({
       sourceThreadId: input.threadId,
       title: cleanTitle,
@@ -517,7 +529,7 @@ export class SpaceStore {
       writerId: 'owner'
     });
     this.upsertItemMeta('document', art.id, input.threadId, {
-      folderId: input.folderId ?? null
+      folderId
     });
     this.db.sqlite
       .prepare(`UPDATE v2_threads SET bound_artifact_id = COALESCE(bound_artifact_id, ?) WHERE id = ?`)
@@ -552,6 +564,7 @@ export class SpaceStore {
     folderId?: string | null;
     uploaderId?: string;
   }): SpaceFileRecord {
+    const folderId = this.resolveTargetFolderId(input.threadId, input);
     const rawName = path.basename(String(input.name || 'file.bin')).trim() || 'file.bin';
     const safeBase = rawName.replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, '_').slice(0, 120);
     const buf = input.buffer;
@@ -597,7 +610,7 @@ export class SpaceStore {
           now
         );
       this.upsertItemMeta('file', id, input.threadId, {
-        folderId: input.folderId ?? null
+        folderId
       });
     });
 
@@ -739,6 +752,7 @@ export class SpaceStore {
     note?: string;
     folderId?: string | null;
   }): SpaceLinkRecord {
+    const folderId = this.resolveTargetFolderId(input.threadId, input);
     const cleanUrl = input.url.trim();
     let parsed: URL;
     try {
@@ -761,7 +775,7 @@ export class SpaceStore {
         )
         .run(id, input.threadId, cleanTitle.slice(0, 160), cleanUrl, String(input.note || '').slice(0, 1000), now, now);
       this.upsertItemMeta('link', id, input.threadId, {
-        folderId: input.folderId ?? null
+        folderId
       });
     });
 
@@ -794,7 +808,7 @@ export class SpaceStore {
       const targetFolder = input.folderId || null;
       if (targetFolder) {
         const fld = this.getFolder(targetFolder);
-        if (!fld || fld.threadId !== threadId) throw new Error('目标文件夹不存在');
+        if (!fld || !this.sameSpace(fld.threadId, threadId)) throw new Error('目标文件夹不存在');
       }
       this.upsertItemMeta(input.kind, input.id, threadId, { folderId: targetFolder });
     } else if (input.action === 'delete') {
@@ -1090,13 +1104,13 @@ export class SpaceStore {
     resourceVersion?: number;
   }): MaterialTaskLinkRecord {
     const ownerThreadId = this.resolveItemThreadId(input.kind, input.id);
-    if (!ownerThreadId || ownerThreadId !== input.threadId) {
+    if (!ownerThreadId || !this.sameSpace(ownerThreadId, input.threadId)) {
       throw new Error('资料不存在或不属于当前对话');
     }
     const taskRow = this.db.sqlite
-      .prepare(`SELECT id, title, status FROM v2_tasks WHERE id = ?`)
-      .get(input.taskId) as { id: string; title: string; status: string } | undefined;
-    if (!taskRow) throw new Error('关联的任务不存在');
+      .prepare(`SELECT id, title, status, source_thread_id FROM v2_tasks WHERE id = ?`)
+      .get(input.taskId) as { id: string; title: string; status: string; source_thread_id: string } | undefined;
+    if (!taskRow || !this.sameSpace(taskRow.source_thread_id, input.threadId)) throw new Error('关联的任务不存在');
 
     const currentVer = this.getItemCurrentVersion(input.kind, input.id);
     const ver = input.resourceVersion ?? currentVer;
@@ -1151,7 +1165,7 @@ export class SpaceStore {
 
   public getMaterialContext(threadId: string, kind: SpaceItemKind, id: string): MaterialContextResult {
     const ownerThreadId = this.resolveItemThreadId(kind, id);
-    if (!ownerThreadId || ownerThreadId !== threadId) {
+    if (!ownerThreadId || !this.sameSpace(ownerThreadId, threadId)) {
       throw new Error('资料不存在');
     }
 
@@ -1238,7 +1252,7 @@ export class SpaceStore {
            AND body != ''
          ORDER BY seq DESC LIMIT 80`
       )
-      .all(threadId) as Record<string, unknown>[];
+      .all(ownerThreadId) as Record<string, unknown>[];
 
     const lowerTitle = title.toLowerCase();
     const baseTitle = lowerTitle.replace(/\.[a-z0-9]{1,8}$/, '');

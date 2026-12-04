@@ -25,6 +25,7 @@ import { formatCronHuman } from './lib/format.js';
 import { useI18n, type Locale } from './lib/i18n.js';
 
 export interface TaskWithLatestRun extends TaskRecord {
+  executionThreadId?: string;
   latestRun: TaskRunRecord | null;
 }
 
@@ -100,7 +101,7 @@ export function SchedulesPage({
             t.kind === 'once' &&
             t.latestRun &&
             ['completed', 'failed', 'timed_out', 'canceled'].includes(t.latestRun.status) &&
-            !activeThreads.has(t.sourceThreadId)
+            !activeThreads.has(t.executionThreadId ?? t.sourceThreadId)
         )
         .map((t) => t.id)
     );
@@ -127,7 +128,7 @@ export function SchedulesPage({
   const renderTaskRow = (task: TaskWithLatestRun) => {
     const leadMember = members.find((m) => m.id === task.leadMemberId);
     const leadName = leadMember?.name || task.leadMemberId;
-    const originThread = threads.find((t) => t.id === task.sourceThreadId);
+    const executionThread = threads.find((t) => t.id === (task.executionThreadId ?? task.sourceThreadId));
     const latest = task.latestRun;
 
     const statusText =
@@ -204,13 +205,13 @@ export function SchedulesPage({
             </button>
             <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-muted-foreground">
               <span>{L(`负责人：${leadName}`, `Lead: ${leadName}`)}</span>
-              {originThread && (
+              {executionThread && (
                 <button
                   type="button"
-                  onClick={() => onOpenThread(originThread.id)}
+                  onClick={() => onOpenThread(executionThread.id)}
                   className="inline-flex items-center gap-0.5 text-info-foreground hover:underline"
                 >
-                  <span>{L(`来自：${originThread.title}`, `Thread: ${originThread.title}`)}</span>
+                  <span>{L(`执行会话 · ${executionThread.title}`, `Runs in ${executionThread.title}`)}</span>
                   <ArrowUpRight size={11} />
                 </button>
               )}

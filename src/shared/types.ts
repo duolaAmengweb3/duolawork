@@ -188,7 +188,7 @@ export interface WorkMateFlowRecord {
   sourceThreadId: string;
   targetThreadId: string;
   mode: WorkMateFlowMode;
-  kind: 'message' | 'check' | 'review' | 'rework';
+  kind: 'message' | 'task' | 'check' | 'review' | 'rework';
   status: 'queued' | 'stopping' | 'delivered' | 'slot_queued' | 'applied' | 'failed';
   completed?: boolean;
   error: string | null;
@@ -267,6 +267,7 @@ export interface ClarificationCardData {
   questions: ClarificationQuestionItem[];
   answered?: boolean;
   answeredSummary?: string;
+  answeredByMessageId?: string;
   answeredAt?: string;
 }
 
@@ -288,7 +289,7 @@ export interface ThreadMessageRecord {
   taskCard: {
     taskId: string;
     runId?: string;
-    kind: 'created' | 'started' | 'waiting_user' | 'delivered' | 'failed';
+    kind: 'created' | 'started' | 'waiting_user' | 'delivered' | 'failed' | 'handoff';
     outcomeLabel?: string;
     material?: StepProgress['material'];
   } | null;

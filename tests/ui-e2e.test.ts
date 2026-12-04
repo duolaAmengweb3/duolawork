@@ -42,6 +42,7 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
   fs.mkdirSync(workspace);
   const root = app.threads.createThread({ title: '双唤醒测试', activeOwnerMemberId: '主流程成员', workspacePath: workspace });
   app.workmates.create(root.id, { title: '我的复核 Mate', memberId: '复核成员' });
+  const doc = app.space.createDocument({ threadId: root.id, title: '共享文档.md', content: '共享初稿' });
   app.workmates.workspaceWrite(root.id, 'report.md', null, '当前报告正文');
   const preserved = app.workmates.workspaceWrite(root.id, 'report.md', null, '冲突保留正文');
   const { initialRun } = app.tasks.createOrUpdateTask({ sourceThreadId: root.id, leadMemberId: '主流程成员',
@@ -56,10 +57,12 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await page.goto(url);
     const sidebarMate = page.locator('.thread-mate-list').getByRole('button', { name: '我的复核 Mate' });
     await sidebarMate.click();
-    const panel = page.getByRole('complementary', { name: 'WorkMate' });
-    await page.getByRole('heading', { name: '双唤醒测试' }).waitFor();
-    await panel.getByRole('button', { name: '全宽显示' }).click();
-    await panel.getByRole('button', { name: '并排显示' }).click();
+    await page.getByRole('heading', { name: '我的复核 Mate' }).waitFor();
+    assert.equal(await page.getByRole('heading', { name: '双唤醒测试' }).count(), 0);
+    assert.equal(await page.locator('.chat-composer').count(), 1);
+    assert.equal(await sidebarMate.getAttribute('aria-current'), 'true');
+    await page.getByRole('button', { name: '唤醒', exact: true }).click();
+    const panel = page.getByRole('region', { name: '唤醒与投递' });
 
     const schedule = panel.getByRole('button', { name: '安排唤醒' });
     const save = panel.getByRole('button', { name: '保存本次唤醒' });
@@ -90,25 +93,56 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await main;
     const results = panel.getByRole('list', { name: '协作投递状态' });
     await results.getByRole('listitem').filter({ hasText: '完工验收' }).getByText('已完成', { exact: true }).waitFor();
-    await panel.getByText('确认交付正文符合要求。', { exact: true }).waitFor();
+    await page.locator('.conversation-column').getByText('确认交付正文符合要求。', { exact: true }).waitFor();
 
-    const conflicts = panel.getByRole('region', { name: '共享文件冲突' });
+    const conflicts = page.getByRole('region', { name: '共享文件冲突' });
     await conflicts.getByRole('button', { name: '对比 report.md' }).click();
     await conflicts.getByText('当前报告正文', { exact: true }).waitFor();
     await conflicts.getByText('冲突保留正文', { exact: true }).waitFor();
     await conflicts.getByRole('button', { name: '编辑并合并' }).click();
     await conflicts.getByRole('textbox', { name: '合并内容' }).fill('人工确认合并正文');
     await conflicts.getByRole('button', { name: '保存合并结果' }).click();
-    await panel.getByText('已保存合并结果', { exact: true }).waitFor();
+    await page.getByText('已保存合并结果', { exact: true }).waitFor();
     await conflicts.waitFor({ state: 'detached' });
     assert.equal(fs.readFileSync(path.join(workspace, 'report.md'), 'utf8'), '人工确认合并正文');
     assert.equal(fs.readFileSync(path.join(workspace, preserved.path), 'utf8'), '冲突保留正文');
 
+    await page.locator('.channel-open-btn').filter({ hasText: '双唤醒测试' }).click();
+    await page.getByRole('heading', { name: '双唤醒测试' }).waitFor();
+    assert.equal(await page.getByText('确认交付正文符合要求。', { exact: true }).count(), 0);
     const forwarded = page.locator('.chat-message').filter({ hasText: '第一条执行' }).getByRole('button', { name: '转发', exact: true });
     await forwarded.click();
     await page.getByRole('radio', { name: '我的复核 Mate', exact: true }).check();
     await page.getByRole('button', { name: '排队投递' }).click();
+    await sidebarMate.click();
+    await page.getByRole('button', { name: '唤醒', exact: true }).click();
     await results.getByRole('listitem').filter({ hasText: '协作转发' }).getByText('已完成', { exact: true }).waitFor();
+
+    const sharedSpace = page.getByRole('complementary', { name: '协作空间' });
+    await sharedSpace.getByTestId('space-recent-section').getByText('共享文档.md', { exact: true }).click();
+    await sharedSpace.getByText('共享初稿', { exact: true }).waitFor();
+    await sharedSpace.getByRole('button', { name: '编辑', exact: true }).click();
+    const editor = sharedSpace.getByRole('textbox', { name: '文稿编辑器' });
+    await editor.fill('从 Mate 修改的共享文档');
+    await page.locator('.channel-open-btn').filter({ hasText: '双唤醒测试' }).click();
+    assert.equal(await editor.inputValue(), '从 Mate 修改的共享文档');
+    await sharedSpace.getByRole('button', { name: '保存修改' }).click();
+    await sharedSpace.getByText('从 Mate 修改的共享文档', { exact: true }).waitFor();
+    assert.equal(app.artifacts.getArtifact(doc.id)?.headVersion, 2);
+    await sidebarMate.click();
+    await sharedSpace.getByText('从 Mate 修改的共享文档', { exact: true }).waitFor();
+
+    await page.getByRole('button', { name: '新建 Mate', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Mate 名称' }).fill('资料搭档');
+    await page.getByRole('radio', { name: '复核成员', exact: true }).check();
+    await page.getByRole('button', { name: '创建 Mate', exact: true }).click();
+    await page.getByRole('heading', { name: '资料搭档', exact: true, level: 1 }).waitFor();
+    assert.equal(await page.locator('.chat-composer').count(), 1);
+    await sharedSpace.getByText('从 Mate 修改的共享文档', { exact: true }).waitFor();
+    await sharedSpace.getByRole('button', { name: '返回列表' }).click();
+    await sharedSpace.locator('.space-tabs').getByRole('button', { name: /任务/ }).click();
+    await sharedSpace.getByRole('button', { name: '指派任务', exact: true }).click();
+    assert.equal(await page.getByRole('radio', { name: '资料搭档', exact: true }).isChecked(), true);
   } finally {
     release();
     await Promise.allSettled([main, run]);
@@ -830,21 +864,25 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await page.locator('.dw-inline-panel').getByRole('button', { name: '循环定时', exact: true }).click();
     await page.locator('.dw-inline-panel textarea').fill('追踪链上新项目动态');
     await page.getByRole('button', { name: '交给 Agent 立项' }).click();
-    const matePanel = page.getByRole('complementary', { name: 'WorkMate' });
-    await matePanel.getByText('请问希望多久自动执行一次？', { exact: true }).waitFor();
+    const taskConversation = page.locator('.conversation-column');
+    await taskConversation.getByTestId('clarification-card').getByText(/请问希望多久自动执行一次？/).waitFor();
 
     await page.getByRole('button', { name: '指派任务' }).first().click();
     await page.locator('.dw-inline-panel').getByRole('button', { name: '一次性', exact: true }).click();
     await page.locator('.dw-inline-panel textarea').fill('HOLD_STEP 测试派单校验');
+    await page.getByRole('radio', { name: '主 Mate', exact: true }).check();
     await page.getByRole('button', { name: '交给 Agent 立项' }).click();
-    await matePanel.getByRole('button', { name: /测试派单校验/ }).click();
-    const card = matePanel.getByRole('region', { name: '测试派单校验' });
-    await page.getByRole('heading', { name: '已重命名对话' }).waitFor();
+    await page.getByRole('heading', { name: '主 Mate', exact: true }).waitFor();
+    await taskConversation.getByRole('button', { name: '测试派单校验', exact: true }).waitFor();
+    await page.locator('.channel-open-btn').filter({ hasText: '已重命名对话' }).click();
+    await taskConversation.getByRole('button', { name: '已派出任务 · 测试派单校验', exact: true }).click();
+    const card = taskConversation.getByRole('region', { name: '测试派单校验' });
+    await page.getByRole('heading', { name: '主 Mate', exact: true }).waitFor();
     await card.getByRole('button', { name: '停止执行' }).click();
     await card.locator('.delivery-badge:has-text("已取消")').waitFor();
     await card.getByRole('button', { name: '删除任务' }).click();
     await card.getByRole('button', { name: '确认删除？' }).click();
-    await matePanel.getByRole('button', { name: /测试派单校验/ }).waitFor({ state: 'detached' });
+    await taskConversation.getByRole('button', { name: /测试派单校验/ }).waitFor({ state: 'detached' });
 
     // 7. Schedules Page: filter, delete card
     await page.getByRole('button', { name: '定时任务' }).first().click();

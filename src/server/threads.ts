@@ -775,7 +775,10 @@ export class ThreadEngine {
   }> {
     const thread = this.getThread(input.threadId);
     if (!thread) throw new Error(`对话不存在: ${input.threadId}`);
-    const targetMember = this.db.getMember(input.receiptMemberId ?? thread.activeOwnerMemberId);
+    const clarification = input.clarifyReply?.messageId ? this.getMessage(input.clarifyReply.messageId) : null;
+    const clarifyingMemberId = clarification?.threadId === thread.id && clarification.clarificationCard
+      ? clarification.authorId : undefined;
+    const targetMember = this.db.getMember(input.receiptMemberId ?? clarifyingMemberId ?? thread.activeOwnerMemberId);
     if (!targetMember) throw new Error(`负责人不存在: ${thread.activeOwnerMemberId}`);
 
     const cleanBody = input.body.trim();
@@ -933,7 +936,7 @@ export class ThreadEngine {
 
     let clarifiedUpdatedMsg: ThreadMessageRecord | null = null;
     if (input.clarifyReply?.messageId) {
-      const targetClarifyMsg = this.getMessage(input.clarifyReply.messageId);
+      const targetClarifyMsg = clarification;
       if (
         targetClarifyMsg &&
         targetClarifyMsg.threadId === thread.id &&
@@ -944,6 +947,7 @@ export class ThreadEngine {
         const settledCard: ClarificationCardData = {
           ...targetClarifyMsg.clarificationCard,
           answered: true,
+          answeredByMessageId: userMsg.id,
           answeredSummary: input.clarifyReply.summary || cleanBody.slice(0, 120),
           answeredAt: nowAns
         };
@@ -1080,7 +1084,7 @@ export class ThreadEngine {
       if (protocolBrief) parts.push(protocolBrief);
       if (spaceMaterialsSummary) parts.push(`[协作空间资料]\n${spaceMaterialsSummary}`);
       const workMate = this.workMateContext?.(thread.id);
-      if (workMate) parts.push(`[WorkMate] ${workMate}\n用户明确要求巡检或验收主会话这次执行时，使用 workmate_watch，巡检与验收可分别安排。成员工具不可用时可输出 <duolawork_watch>{"targetMessageId":"主会话的执行ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch> 并按实际回执确认。派单时使用 task_create_or_update 或 <duolawork_task>。用户明确指定同组 Mate 时在任务参数里填 mateThreadId。主会话派出的任务默认展示在主 Mate。普通回复无需输出这些控制标记。`);
+      if (workMate) parts.push(`[WorkMate] ${workMate}\n用户明确要求巡检或验收主会话这次执行时，使用 workmate_watch，巡检与验收可分别安排。成员工具不可用时可输出 <duolawork_watch>{"targetMessageId":"主会话的执行ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch> 并按实际回执确认。派单时使用 task_create_or_update 或 <duolawork_task>。默认在当前会话执行。只有用户明确要求另一个同组会话执行时，才在任务参数里填 targetThreadId。普通回复无需输出这些控制标记。`);
       if (input.isTaskReceipt) parts.push('这是系统返回的任务交付。请向用户汇总结果，本轮无新派单授权。');
       if (stagedRoot) parts.push('本轮从独立副本读取、修改和生成交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
       else if (workMate) parts.push('共享文件并行修改使用 workmate_file_read / workmate_file_write 并回传读取的 baseSha256。');
@@ -2442,7 +2446,7 @@ export class ThreadEngine {
       },
       {
         name: 'task_create_or_update',
-        description: '按用户需要声明 outcome。外部动作必须用 external，生成资料用 material，纯文字回复用 reply。在需求已明确或用户确认后，创建单次任务或定时任务。主会话创建的任务默认展示在主 Mate；用户明确指定同组 Mate 时填 mateThreadId。可指派一个或多个步骤给指定执行成员；省略 steps 时默认由负责人独立执行。',
+        description: '按用户需要声明 outcome。外部动作必须用 external，生成资料用 material，纯文字回复用 reply。在需求已明确或用户确认后，创建单次任务或定时任务。任务在当前会话执行。用户明确指定其他同组会话时填 targetThreadId。可指派一个或多个步骤给指定执行成员；省略 steps 时默认由负责人独立执行。',
         inputSchema: {
           type: 'object',
           properties: {
@@ -2452,7 +2456,7 @@ export class ThreadEngine {
             cronExpr: { type: 'string' },
             timezone: { type: 'string' },
             leadMemberId: { type: 'string' },
-            mateThreadId: { type: 'string', description: '用户指定的本组 Mate 的 ID 或准确名称' },
+            targetThreadId: { type: 'string', description: '用户明确指定的执行会话（同组主会话或 Mate 的 ID 或准确名称）' },
             goal: { type: 'string' },
             acceptanceCriteria: { type: 'string' },
             startImmediately: { type: 'boolean' },

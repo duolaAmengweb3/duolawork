@@ -147,7 +147,7 @@ export class DuolaWorkApp {
       this.worktrees
     );
     this.scheduler = new TaskScheduler(this.db, this.tasks);
-    this.space = new SpaceStore(this.db, this.artifacts, options.filesDir);
+    this.space = new SpaceStore(this.db, this.artifacts, options.filesDir, threadId => this.workmates.familyThreadIds(threadId));
     this.workmates = new WorkMateEngine(this.db, this.threads, this.space, this.tasks);
     this.staticWebDir = options.staticWebDir ?? null;
     this.agentHubDir = options.agentHubDir ?? path.join(os.homedir(), '.config', 'agent-hub');
@@ -590,23 +590,27 @@ export class DuolaWorkApp {
     if (existing && this.workmates.mainThreadId(existing.sourceThreadId) !== this.workmates.mainThreadId(claims.threadId)) {
       throw new SandboxForbiddenError('forbidden_task', '该任务不属于本组对话');
     }
-    const requestedMate = typeof args.mateThreadId === 'string' ? args.mateThreadId.trim() : '';
-    const mate = requestedMate ? this.workmates.resolveTaskMate(claims.threadId, requestedMate) : null;
+    const assignment = this.workmates.taskAssignment(claims.threadId, claims.attemptId);
+    const requested = typeof args.targetThreadId === 'string' ? args.targetThreadId.trim()
+      : typeof args.mateThreadId === 'string' ? args.mateThreadId.trim() : '';
+    const target = !existing && requested && !assignment ? this.workmates.resolveTaskThread(claims.threadId, requested) : null;
+    const executionThreadId = existing?.sourceThreadId ?? assignment?.target_thread_id ?? target?.id ?? claims.threadId;
+    const originThreadId = assignment?.source_thread_id ?? claims.threadId;
     const rawLead = typeof args.leadMemberId === 'string' ? args.leadMemberId.trim() : '';
     const kind = args.kind === 'scheduled' ? 'scheduled' : 'once';
     const startImmediately = kind === 'once' || args.startImmediately === true;
     const created = this.db.inTransaction(() => {
       const result = this.tasks.createOrUpdateTask({
         ...(typeof args.taskId === 'string' && args.taskId.trim() ? { taskId: args.taskId.trim() } : {}),
-        sourceThreadId: claims.threadId,
-        requesterMemberId: claims.memberId,
+        sourceThreadId: executionThreadId,
+        requesterMemberId: target?.activeOwnerMemberId || claims.memberId,
         title: String(args.title || '未命名任务'),
         kind,
         cronExpr: typeof args.cronExpr === 'string' ? args.cronExpr : null,
         intervalSeconds: typeof args.intervalSeconds === 'number' ? args.intervalSeconds : null,
         timezone:
           typeof args.timezone === 'string' && args.timezone.trim() ? args.timezone.trim() : 'Asia/Shanghai',
-        leadMemberId: rawLead === 'self' ? claims.memberId : rawLead || mate?.activeOwnerMemberId || existing?.leadMemberId || claims.memberId,
+        leadMemberId: rawLead === 'self' ? claims.memberId : rawLead || target?.activeOwnerMemberId || existing?.leadMemberId || claims.memberId,
         spec: {
           outcome: parseOutcome(args.outcome),
           goal: String(args.goal || args.title || ''),
@@ -616,13 +620,21 @@ export class DuolaWorkApp {
         },
         startImmediately
       });
-      if (mate) this.workmates.assignTaskMate(result.task.id, mate.id);
+      if (!existing && originThreadId !== executionThreadId) {
+        this.threads.appendSystemMessage({
+          threadId: originThreadId,
+          authorKind: 'system_task_card',
+          authorId: claims.memberId,
+          body: `已派出任务《${result.task.title}》`,
+          taskCard: { taskId: result.task.id, kind: 'handoff' }
+        });
+      }
       return result;
     });
     if (created.initialRun) {
       void this.tasks.driveRun(created.initialRun.id).catch(() => {});
     }
-    return created;
+    return { ...created, executionThreadId: this.workmates.taskThreadId(created.task) };
   }
 
   private readScopedTurnExport(attemptId: string, localPath: string, cwd: string) {
@@ -673,10 +685,9 @@ export class DuolaWorkApp {
       if (toolName === 'workmate_file_read') return this.workmates.workspaceRead(claims.threadId, typeof args.path === 'string' ? args.path : undefined);
       if (toolName === 'workmate_material_read' && (args.kind === 'document' || args.kind === 'file' || args.kind === 'link')) {
         const id = String(args.id || '');
-        const owner = this.workmates.familyThreadIds(claims.threadId).find(threadId =>
-          this.space.listSpace(threadId).items.some(item => item.kind === args.kind && item.id === id));
-        if (!owner) throw new Error('同组的协作产物中未找到该资料');
-        return this.space.readMaterialForAgent(owner, args.kind, id);
+        const material = this.space.readMaterialForAgent(claims.threadId, args.kind, id);
+        if (args.kind === 'document') this.space.observeDocument(claims.attemptId, id, Number(material.headVersion));
+        return material;
       }
       if (toolName === 'workmate_file_write' && (args.baseSha256 === null || typeof args.baseSha256 === 'string') && typeof args.content === 'string') {
         return this.workmates.workspaceWrite(claims.threadId, String(args.path || ''), args.baseSha256, args.content);
@@ -828,7 +839,7 @@ export class DuolaWorkApp {
       }
       const active = this.space.listSpace(claims.threadId).items.some(it => it.kind === 'file' && it.id === fileId);
       const found = active && this.space.getFileWithPath(fileId);
-      if (!found || found.file.threadId !== claims.threadId) throw new Error('当前对话中没有这个可用文件');
+      if (!found) throw new Error('当前协作空间中没有这个可用文件');
       // DuolaBase MCP accepts a 2 MiB JSON request, including the Base64 and envelope.
       const maxBody = 2 * 1024 * 1024;
       if (4 * Math.ceil(found.file.sizeBytes / 3) > maxBody) throw new Error('文件超过连接器单次内联上传大小');
@@ -1568,10 +1579,13 @@ export class DuolaWorkApp {
             })
           ];
         }
-        const tasks = this.tasks.listTasks().map((t) => ({
-          ...t,
-          latestRun: this.tasks.listRuns(t.id, true)[0] ?? null
-        }));
+        const tasks = this.tasks.listTasks().map(t => {
+          const latestRun = this.tasks.listRuns(t.id, true)[0] ?? null;
+          return {
+            ...t, executionThreadId: this.workmates.taskThreadId(t), latestRun,
+            slotQueued: Boolean(latestRun && this.registry.hasQueuedMemberSlotForRun(latestRun.id))
+          };
+        });
         const duolabase = this.duolabase.getPublicStatus();
         const archives = this.db.sqlite
           .prepare(`SELECT * FROM v2_legacy_archives ORDER BY imported_at DESC LIMIT 30`)
@@ -1997,7 +2011,7 @@ export class DuolaWorkApp {
               execution: this.workmates.execution(mainId), canReworkMain: this.workmates.canRework(mainId), tasks: this.workmates.familyThreadIds(mainId)
                 .flatMap(id => this.tasks.listTasks({ sourceThreadId: id }).map(task => {
                   const latestRun = this.tasks.listRuns(task.id, true)[0] ?? null;
-                  return { ...task, mateThreadId: this.workmates.taskMate(task), latestRun, canRework: this.workmates.canRework(id),
+                  return { ...task, executionThreadId: this.workmates.taskThreadId(task), latestRun, canRework: this.workmates.canRework(id),
                     slotQueued: Boolean(latestRun && this.registry.hasQueuedMemberSlotForRun(latestRun.id)) };
                 }))
             });
@@ -2021,7 +2035,7 @@ export class DuolaWorkApp {
               return sendJson(res, 202, typeof body.messageId === 'string'
                 ? this.workmates.forwardMessage({ ...transfer, messageId: body.messageId, note: String(body.body || '').slice(0, 5000) })
                 : this.workmates.send({ ...transfer, body: String(body.body || ''),
-                    mateInput: body.mateInput === true,
+                    mateInput: body.mateInput === true, kind: body.assignTask === true ? 'task' : 'message',
                     memberId: typeof body.memberId === 'string' ? body.memberId : undefined }));
             }
             if (action === 'watch' && method === 'POST') {
@@ -2064,22 +2078,22 @@ export class DuolaWorkApp {
       if (threadMatch && method === 'PATCH') {
         const threadId = decodeURIComponent(threadMatch[1]);
         const body = await readJsonBody(req);
-        const updated = this.threads.updateThread(threadId, {
+        const mainThreadId = this.workmates.mainThreadId(threadId);
+        const workspacePatch = {
+          workspacePath: body.workspacePath === undefined ? undefined : body.workspacePath === null ? null : String(body.workspacePath),
+          workspaceNodeId: body.workspaceNodeId === undefined ? undefined : body.workspaceNodeId === null ? null : String(body.workspaceNodeId)
+        };
+        const conversationPatch = {
           title: typeof body.title === 'string' ? body.title : undefined,
-          workspacePath:
-            body.workspacePath === undefined
-              ? undefined
-              : body.workspacePath === null
-                ? null
-                : String(body.workspacePath),
-          workspaceNodeId:
-            body.workspaceNodeId === undefined
-              ? undefined
-              : body.workspaceNodeId === null
-                ? null
-                : String(body.workspaceNodeId),
           status: body.status === 'active' || body.status === 'archived' ? body.status : undefined,
           pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined
+        } as const;
+        const updated = this.db.inTransaction(() => {
+          if (mainThreadId === threadId) return this.threads.updateThread(threadId, { ...conversationPatch, ...workspacePatch });
+          const mate = this.threads.updateThread(threadId, conversationPatch);
+          const main = workspacePatch.workspacePath !== undefined || workspacePatch.workspaceNodeId !== undefined
+            ? this.threads.updateThread(mainThreadId, workspacePatch) : this.threads.getThread(mainThreadId);
+          return { ...mate, workspacePath: main?.workspacePath ?? null, workspaceNodeId: main?.workspaceNodeId ?? null };
         });
         sendJson(res, 200, { thread: updated });
         return;
@@ -2177,15 +2191,14 @@ export class DuolaWorkApp {
         const thread = this.threads.getThread(threadId);
         if (!thread) return sendJson(res, 404, { error: '对话不存在' });
         const family = this.workmates.familyThreadIds(threadId);
-        const spaces = family.map(id => this.space.listSpace(id));
-        const space = {
-          items: spaces.flatMap(space => space.items), folders: spaces.flatMap(space => space.folders), trash: spaces.flatMap(space => space.trash)
-        };
+        const space = this.space.listSpace(threadId);
         const tasks = family.flatMap(id => this.tasks.listTasks({ sourceThreadId: id }))
           .map((t) => {
             const latestRun = this.tasks.listRuns(t.id, true)[0] ?? null;
             const steps = latestRun ? this.tasks.listSteps(latestRun.id) : [];
-            return { ...t, latestRun, steps };
+            const executionThreadId = this.workmates.taskThreadId(t);
+            const executionTitle = this.threads.getThread(executionThreadId)?.title;
+            return { ...t, executionThreadId, executionTitle, latestRun, steps };
           });
         sendJson(res, 200, { ...space, tasks, workMateConflicts: this.workmates.workspaceConflicts(threadId) });
         return;
@@ -2731,7 +2744,7 @@ export class DuolaWorkApp {
           ? this.artifacts.getArtifact(activeRun.finalArtifactId)
           : null;
         const versions = artifact ? this.artifacts.listVersions(artifact.id) : [];
-        sendJson(res, 200, { task: { ...task, mainThreadId: this.workmates.mainThreadId(task.sourceThreadId), mateThreadId: this.workmates.taskMate(task) }, runs, activeRun, steps, artifact, versions });
+        sendJson(res, 200, { task: { ...task, mainThreadId: this.workmates.mainThreadId(task.sourceThreadId), executionThreadId: this.workmates.taskThreadId(task) }, runs, activeRun, steps, artifact, versions });
         return;
       }
 
@@ -2808,9 +2821,7 @@ export class DuolaWorkApp {
         const runId = decodeURIComponent(mateStepMatch[1]);
         const run = this.tasks.getRun(runId);
         const task = run && this.tasks.getTask(run.taskId);
-        if (!task || this.workmates.mainThreadId(task.sourceThreadId) === task.sourceThreadId) {
-          return sendJson(res, 404, { error: 'Mate 任务不存在' });
-        }
+        if (!task) return sendJson(res, 404, { error: '任务不存在' });
         return sendJson(res, 202, this.tasks.queueMateStepUpdate(runId, String(body.stepId || ''), String(body.note || ''),
           typeof body.memberId === 'string' ? body.memberId : undefined));
       }

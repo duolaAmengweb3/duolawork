@@ -76,6 +76,7 @@ import { openMaterialPopout } from './lib/popout.js';
 import { WorkMateConflicts, type WorkMateConflict } from './WorkMateConflicts.js';
 
 export interface SpaceTaskSummary extends TaskRecord {
+  executionTitle?: string;
   latestRun: TaskRunRecord | null;
   steps?: TaskStepRecord[];
 }
@@ -2235,7 +2236,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   <EmptyMedia variant="icon">
                     <ListTodo />
                   </EmptyMedia>
-                  <EmptyTitle className="text-sm">{L('暂无匹配的本对话任务', 'No tasks in this thread')}</EmptyTitle>
+                  <EmptyTitle className="text-sm">{L('暂无匹配的任务', 'No matching tasks')}</EmptyTitle>
                   <EmptyDescription className="text-xs">
                     {L('点击「指派任务」或在对话里和负责人约定分工即可立项执行。', 'Click "Assign Task" or ask a team member in chat to kick off work.')}
                   </EmptyDescription>
@@ -2298,6 +2299,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                               <span className="line-clamp-2">{t.title}</span>
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                              {t.executionTitle && <span>{t.executionTitle}</span>}
                               <span>{L(`${leadName} 负责`, `Lead: ${leadName}`)}</span>
                               {t.kind === 'scheduled' && t.cronExpr && (
                                 <Badge variant="outline" size="sm" className="font-mono text-[10px]">
@@ -2315,61 +2317,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                           </Badge>
                         </div>
 
-                        {t.steps && t.steps.length > 0 && (
-                          <div className="max-h-[168px] space-y-1.5 overflow-y-auto border-t border-border/60 pt-2 pr-1 coss-scroll">
-                            {t.steps.map((st) => (
-                              <div key={st.id} className="flex items-start gap-2 text-xs">
-                                <span
-                                  className={`mt-1.5 size-1.5 shrink-0 rounded-full ${
-                                    st.status === 'accepted'
-                                      ? 'bg-emerald-500'
-                                      : st.status === 'running'
-                                        ? 'bg-blue-500'
-                                        : st.status === 'blocked' ||
-                                            st.status === 'failed' ||
-                                            st.status === 'timed_out'
-                                          ? 'bg-amber-500'
-                                          : 'bg-foreground/25'
-                                  }`}
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <div className="truncate font-medium text-foreground/90">
-                                    {st.stepOrder}. {st.title}
-                                  </div>
-                                  <div className="text-[10.5px] text-muted-foreground">
-                                    {memberById.get(st.assigneeMemberId)?.name || st.assigneeMemberId}
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
 
-                        <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2">
-                          {t.latestRun?.finalArtifactId && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDocEditing(false);
-                                onSelectItem({ kind: 'document', id: t.latestRun!.finalArtifactId! });
-                              }}
-                              className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-muted"
-                            >
-                              <FileText size={13} className="shrink-0 text-muted-foreground" />
-                              <span className="min-w-0 flex-1 truncate font-medium">{L('查看交付产物', 'Open Deliverable')}</span>
-                              <Badge variant="secondary" size="sm" className="text-[10px]">
-                                {L('正文', 'Doc')}
-                              </Badge>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onOpenTask(t.id)}
-                            className="inline-flex items-center gap-1 self-start text-[11.5px] font-medium text-info-foreground hover:underline"
-                          >
-                            <span>{L('查看步骤详情 →', 'View step details →')}</span>
-                          </button>
-                        </div>
                       </FramePanel>
                     </Frame>
                   );

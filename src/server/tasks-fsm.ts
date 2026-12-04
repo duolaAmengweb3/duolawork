@@ -199,7 +199,9 @@ export class TaskEngine {
       acceptanceCriteria: rawAcceptance,
       maxReviewRounds: input.spec?.maxReviewRounds ?? existing?.spec.maxReviewRounds ?? 3,
       stepTimeoutMs: input.spec?.stepTimeoutMs ?? existing?.spec.stepTimeoutMs ?? 900_000,
-      workspaceRepoPath: input.spec?.workspaceRepoPath === undefined ? existing?.spec.workspaceRepoPath ?? thread.workspacePath ?? null : input.spec.workspaceRepoPath,
+      workspaceRepoPath: input.spec?.workspaceRepoPath === undefined
+        ? existing?.spec.workspaceRepoPath ?? this.stageWorkMatePath?.(thread.id) ?? thread.workspacePath ?? null
+        : input.spec.workspaceRepoPath,
       integrationTestCommand: input.spec?.integrationTestCommand === undefined ? existing?.spec.integrationTestCommand ?? null : input.spec.integrationTestCommand,
       steps: normalizedSteps
     };

@@ -367,13 +367,12 @@ test('Main and Mate stage complete file trees and preserve binary, large, and co
   }
 });
 
-test('Natural assignments appear in the default or named Mate and a blocked card does not delay another', async () => {
+test('Natural assignments appear in the current or explicitly selected conversation and a blocked card does not delay another', async () => {
   const { app, temp, workspace } = setup();
   try {
     const { url } = await app.listen(0);
     const main = app.threads.createThread({ title: 'Main', activeOwnerMemberId: 'writer', workspacePath: workspace });
     const custom = app.workmates.create(main.id, { title: '调研', memberId: 'reviewer' }).thread;
-    const mate = app.workmates.list(main.id).find(item => item.isDefault)!.thread;
     const scopes: string[] = [];
     app.registry.mockDriver.handlers.set('writer', async input => {
       if (input.scopeKey.startsWith('step:')) {
@@ -391,16 +390,104 @@ test('Natural assignments appear in the default or named Mate and a blocked card
     app.registry.mockDriver.handlers.set('reviewer', async () => ({ text: '调研交付' }));
     await app.threads.sendUserMessage({ threadId: main.id, body: '请异步派三个任务，其中第三个交给调研 Mate' });
     await until(() => {
-      const byTitle = Object.fromEntries(app.tasks.listTasks({ sourceThreadId: main.id }).map(task => [task.title, task]));
+      const byTitle = Object.fromEntries(app.tasks.listTasks().map(task => [task.title, task]));
       assert.equal(app.tasks.listRuns(byTitle['甲任务'].id)[0]?.status, 'waiting_user');
       assert.equal(app.tasks.listRuns(byTitle['乙任务'].id)[0]?.status, 'completed');
       assert.equal(app.tasks.listRuns(byTitle['调研任务'].id)[0]?.status, 'completed');
     });
     const family = await (await fetch(url + '/api/v2/threads/' + main.id + '/workmates')).json();
-    assert.equal(family.tasks.find((task: any) => task.title === '甲任务').mateThreadId, mate.id);
-    assert.equal(family.tasks.find((task: any) => task.title === '乙任务').mateThreadId, mate.id);
-    assert.equal(family.tasks.find((task: any) => task.title === '调研任务').mateThreadId, custom.id);
+    assert.equal(family.tasks.find((task: any) => task.title === '甲任务').executionThreadId, main.id);
+    assert.equal(family.tasks.find((task: any) => task.title === '乙任务').executionThreadId, main.id);
+    assert.equal(family.tasks.find((task: any) => task.title === '调研任务').executionThreadId, custom.id);
+    const cross = family.tasks.find((task: any) => task.title === '调研任务');
+    assert.equal(cross.sourceThreadId, custom.id);
+    assert.deepEqual(app.threads.listMessages(main.id).filter(message => message.taskCard?.taskId === cross.id)
+      .map(message => message.taskCard!.kind), ['handoff']);
+    assert.ok(app.threads.listMessages(custom.id).some(message => message.taskCard?.taskId === cross.id && message.taskCard?.kind === 'delivered'));
     assert.equal(new Set(scopes).size, 2);
+  } finally {
+    await app.close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('Task assignment stays in the selected main or Mate through clarification', async () => {
+  const { app, temp, workspace } = setup();
+  try {
+    const { url } = await app.listen(0);
+    const main = app.threads.createThread({ title: 'Main', activeOwnerMemberId: 'writer', workspacePath: workspace });
+    const mate = app.workmates.create(main.id, { title: '调研', memberId: 'reviewer' }).thread;
+    app.registry.mockDriver.handlers.set('reviewer', async input => {
+      if (input.scopeKey.startsWith('step:')) return { text: '调研完成' };
+      if (input.prompt.includes('确认范围为市场')) {
+        return { text: '<duolawork_task>{"title":"调研交付","targetThreadId":"主会话","goal":"整理市场资料"}</duolawork_task>' };
+      }
+      return { text: '<duolawork_ask>{"title":"确认范围","questions":[{"question":"范围？","options":["市场","产品"]}]}</duolawork_ask>' };
+    });
+    app.registry.mockDriver.handlers.set('writer', async input => input.scopeKey.startsWith('step:')
+      ? { text: '主会话交付完成' }
+      : { text: '<duolawork_task>{"title":"主会话交付","goal":"完成方案"}</duolawork_task>' });
+    const assign = (source: string, targetThreadId: string, memberId: string) => fetch(url + '/api/v2/threads/' + source + '/workmates/flow', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetThreadId, memberId, eventId: source, body: '请立项', assignTask: true })
+    });
+    assert.equal((await assign(main.id, mate.id, 'reviewer')).status, 202);
+    let questionId = '';
+    await until(() => {
+      questionId = app.threads.listMessages(mate.id).find(message => message.clarificationCard)?.id ?? '';
+      assert.ok(questionId);
+    });
+    await app.threads.sendUserMessage({ threadId: mate.id, body: '确认范围为市场', clarifyReply: { messageId: questionId, summary: '市场' } });
+    assert.equal((await assign(mate.id, main.id, 'writer')).status, 202);
+    await until(() => {
+      const tasks = app.tasks.listTasks();
+      for (const [title, origin, destination] of [['调研交付', main.id, mate.id], ['主会话交付', mate.id, main.id]]) {
+        const task = tasks.find(item => item.title === title);
+        assert.equal(task?.sourceThreadId, destination);
+        assert.ok(app.threads.listMessages(origin).some(message => message.taskCard?.taskId === task!.id && message.taskCard.kind === 'handoff'));
+        assert.ok(app.threads.listMessages(destination).some(message => message.taskCard?.taskId === task!.id && message.taskCard.kind === 'delivered'));
+      }
+    });
+  } finally {
+    await app.close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('Main and Mate share folders, versioned documents and material links within their group', async () => {
+  const { app, temp, workspace } = setup();
+  try {
+    const { url } = await app.listen(0);
+    const main = app.threads.createThread({ title: 'Main', activeOwnerMemberId: 'writer', workspacePath: workspace });
+    const mate = app.workmates.create(main.id, { title: '编辑', memberId: 'reviewer' }).thread;
+    const unrelated = app.threads.createThread({ title: 'Other', activeOwnerMemberId: 'writer' });
+    const folder = app.space.createFolder({ threadId: mate.id, title: '共享文档' });
+    const doc = app.space.createDocument({ threadId: mate.id, folderId: folder.id, title: '说明.md', content: '第一版' });
+    assert.equal(app.space.getFolderPath(main.id, folder.id), '共享文档');
+    assert.equal(app.space.readMaterialForAgent(main.id, 'document', doc.id).content, '第一版');
+    assert.throws(() => app.space.readMaterialForAgent(unrelated.id, 'document', doc.id), /资料不存在/);
+    const write = (base: number, content: string) => app.space.saveOrUpdateDocumentForAgent({
+      threadId: main.id, documentId: doc.id, title: doc.title, content, folderId: folder.id, expectedBaseVersion: base, writerId: 'writer'
+    });
+    assert.equal(write(1, '第二版').artifact.headVersion, 2);
+    assert.throws(() => write(1, '过期写入'), /文档已更新/);
+    const { task } = app.tasks.createOrUpdateTask({
+      sourceThreadId: main.id, leadMemberId: 'writer', title: '审阅文档', startImmediately: false, spec: { goal: '审阅' }
+    });
+    app.space.associateMaterialWithTask({ threadId: mate.id, kind: 'document', id: doc.id, taskId: task.id, role: 'input' });
+    assert.match(app.space.getTaskLinkedMaterialsDigest(task.id, main.id), /说明.md/);
+    const readSpace = async (threadId: string) => (await fetch(url + '/api/v2/threads/' + threadId + '/space')).json();
+    const [mainSpace, mateSpace] = await Promise.all([readSpace(main.id), readSpace(mate.id)]);
+    assert.deepEqual(mainSpace, mateSpace);
+    assert.equal(mainSpace.items.filter((item: any) => item.id === doc.id).length, 1);
+    assert.equal(mainSpace.items.find((item: any) => item.id === doc.id).version, 2);
+    assert.equal(mainSpace.tasks.find((item: any) => item.id === task.id).executionThreadId, main.id);
+    const { task: mateTask } = app.tasks.createOrUpdateTask({
+      sourceThreadId: mate.id, leadMemberId: 'reviewer', title: '更新共享目录', startImmediately: false, spec: { goal: '修改内容' }
+    });
+    assert.equal(mateTask.spec.workspaceRepoPath, workspace);
+    app.space.deleteFolder(folder.id);
+    assert.equal(app.space.listSpace(mate.id).items.find(item => item.id === doc.id)?.folderId, null);
   } finally {
     await app.close();
     fs.rmSync(temp, { recursive: true, force: true });

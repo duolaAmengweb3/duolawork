@@ -78,28 +78,41 @@ export class WorkMateEngine {
     return this.threads.getThread(this.mainThreadId(threadId))?.workspacePath ?? null;
   }
 
-  public taskMate(task: TaskRecord) {
+  public taskThreadId(task: TaskRecord): string {
     const assigned = this.db.sqlite.prepare('SELECT mate_thread_id FROM v2_workmate_task_mates WHERE task_id = ?')
       .get(task.id) as { mate_thread_id: string } | undefined;
-    const source = this.threads.getThread(assigned?.mate_thread_id ?? task.sourceThreadId);
-    if (source?.status === 'active' && this.membership(source.id)) return source.id;
-    const mainId = this.mainThreadId(task.sourceThreadId);
-    return this.threads.getThread(mainId)?.status === 'active' ? this.create(mainId, { isDefault: true }).thread.id : null;
+    if (assigned && this.threads.getThread(assigned.mate_thread_id)?.status === 'active') return assigned.mate_thread_id;
+    return task.sourceThreadId;
   }
 
-  public resolveTaskMate(threadId: string, requested: string) {
-    const candidates = this.list(threadId);
-    const matches = candidates.filter(mate => mate.thread.id === requested || mate.thread.title === requested);
-    if (matches.length !== 1) throw Object.assign(new Error('请选择本对话下唯一的 Mate'), { statusCode: 400 });
-    return matches[0].thread;
+  public resolveTaskThread(threadId: string, requested: string) {
+    const main = this.threads.getThread(this.mainThreadId(threadId));
+    const candidates = [main, ...this.list(threadId).map(mate => mate.thread)];
+    const exact = candidates.find(thread => thread?.id === requested && thread.status === 'active');
+    if (exact) return exact;
+    if ((requested === '主会话' || requested === 'Main conversation') && main?.status === 'active') return main;
+    const matches = candidates.filter(thread => thread?.title === requested && thread.status === 'active');
+    if (matches.length !== 1) throw Object.assign(new Error('请选择本组唯一的执行会话'), { statusCode: 400 });
+    return matches[0]!;
   }
 
-  public assignTaskMate(taskId: string, mateThreadId: string) {
-    this.db.sqlite.prepare(`
-      INSERT INTO v2_workmate_task_mates VALUES (?, ?)
-      ON CONFLICT(task_id) DO UPDATE SET mate_thread_id = excluded.mate_thread_id
-    `).run(taskId, mateThreadId);
-    this.changed(mateThreadId);
+  public taskAssignment(threadId: string, attemptId: string) {
+    return this.db.sqlite.prepare(`
+      WITH RECURSIVE turns(id) AS (
+        SELECT id FROM v2_thread_messages WHERE thread_id = ? AND attempt_id = ?
+        UNION
+        SELECT previous.id
+        FROM turns JOIN v2_thread_messages AS request ON request.paired_message_id = turns.id
+        JOIN v2_thread_messages AS previous
+          ON previous.thread_id = request.thread_id AND
+             json_extract(previous.clarification_card_json, '$.answeredByMessageId') = request.id
+      )
+      SELECT flow.source_thread_id, flow.target_thread_id
+      FROM turns JOIN v2_thread_messages AS request ON request.paired_message_id = turns.id
+      JOIN v2_workmate_flows AS flow
+        ON request.client_request_id = 'workmate:' || flow.id AND flow.target_thread_id = request.thread_id
+      WHERE flow.kind = 'task' LIMIT 1
+    `).get(threadId, attemptId) as { source_thread_id: string; target_thread_id: string } | undefined;
   }
 
   private membership(threadId: string) {
@@ -121,14 +134,13 @@ export class WorkMateEngine {
     const runningTask = this.db.sqlite.prepare(`
       SELECT 1 FROM v2_task_runs r JOIN v2_tasks t ON r.task_id = t.id
       LEFT JOIN v2_workmate_task_mates m ON m.task_id = t.id
-      WHERE r.status = 'running' AND (COALESCE(m.mate_thread_id, t.source_thread_id) = ?
-        OR (? = 1 AND m.mate_thread_id IS NULL AND t.source_thread_id = ?)) LIMIT 1
+      WHERE r.status = 'running' AND COALESCE(m.mate_thread_id, t.source_thread_id) = ? LIMIT 1
     `);
     const watch = this.db.sqlite.prepare("SELECT 1 FROM v2_workmate_watches WHERE mate_thread_id = ? AND status = 'active' LIMIT 1");
     return rows.map(row => {
       const thread = this.threads.getThread(row.thread_id)!;
       const turn = activeTurn.get(thread.id) as { turn_status: 'running' | 'queued' } | undefined;
-      const activity = runningTask.get(thread.id, row.is_default, mainThreadId) ? 'running'
+      const activity = runningTask.get(thread.id) ? 'running'
         : turn?.turn_status ?? (watch.get(thread.id) ? 'watching' : undefined);
       return { thread, mainThreadId, isDefault: Boolean(row.is_default), canObserve: canObserve(this.db.getMember(thread.activeOwnerMemberId)), activity };
     });
@@ -225,7 +237,7 @@ export class WorkMateEngine {
     kind?: WorkMateFlowRecord['kind']; watchId?: string; memberId?: string; mateInput?: boolean;
   }) {
     this.assertFamily(input.sourceThreadId, input.targetThreadId);
-    if (input.sourceThreadId === input.targetThreadId && (!input.mateInput || !this.membership(input.sourceThreadId))) {
+    if (input.sourceThreadId === input.targetThreadId && input.kind !== 'task' && (!input.mateInput || !this.membership(input.sourceThreadId))) {
       throw new Error('请选择另一个协作窗口');
     }
     if (!input.eventId.trim() || input.eventId.length > 200) throw new Error('无效的投递标识');
@@ -669,7 +681,7 @@ export class WorkMateEngine {
     void this.threads.sendUserMessage({
       threadId: target.id, body: row.body, idempotencyKey: key,
       receiptMemberId: assigned?.member_id,
-      workMate: row.kind === 'message' || row.kind === 'rework' ? row.kind : 'observe'
+      workMate: row.kind === 'task' ? 'message' : row.kind === 'message' || row.kind === 'rework' ? row.kind : 'observe'
     }).then(sent => {
       if (this.closed) return;
       if (sent.agentMessage.turnStatus === 'completed') this.setFlow(row, 'applied');

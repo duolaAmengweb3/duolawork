@@ -1,7 +1,7 @@
 import { ViewCache, ViewCacheContext, useViewCache } from './view-cache.js';
 import { Toaster } from 'sonner';
 import { ModelPicker } from './ModelPicker.js';
-import { WorkMatePanel, workMateRequest } from './WorkMatePanel.js';
+import { WorkMateControls, WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
 import { WorkMateForward } from './WorkMateForward.js';
 import type { WorkMateConflict } from './WorkMateConflicts.js';
 import type { WorkMateFlowRecord, WorkMateRecord } from '../shared/types.js';
@@ -103,6 +103,8 @@ const VaultPage = React.lazy(() =>
 );
 
 interface TaskWithLatestRun extends TaskRecord {
+  executionThreadId: string;
+  slotQueued?: boolean;
   latestRun: TaskRunRecord | null;
 }
 
@@ -382,24 +384,27 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const [switchingThreads, setSwitchingThreads] = useState<Set<string>>(() => new Set());
   const [ownerMenuOpen, setOwnerMenuOpen] = useState<boolean>(false);
   const [taskModalOpen, setTaskModalOpen] = useState<boolean>(false);
-  const [matePanelThreadId, setMatePanelThreadId] = useState('');
+  const [wakeControlsOpen, setWakeControlsOpen] = useState(false);
   const [sidebarMates, setSidebarMates] = useState<WorkMateRecord[]>([]);
-  const [selectedMateId, setSelectedMateId] = useState('');
-  const [mateTask, setMateTask] = useState<{ id: string; runId?: string } | null>(null);
+  const [creatingMateFor, setCreatingMateFor] = useState('');
+  const [mateName, setMateName] = useState('');
+  const [mateOwnerId, setMateOwnerId] = useState('');
+  const [creatingMate, setCreatingMate] = useState(false);
+  const [openChatTask, setOpenChatTask] = useState<{ id: string; runId?: string } | null>(null);
+  const chatTaskDetailRef = useRef<HTMLDivElement>(null);
   const taskNavigation = useRef(0);
   const [collapsedMateGroups, setCollapsedMateGroups] = useState<Set<string>>(() => new Set());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [mateSpaceOpen, setMateSpaceOpen] = useState(false);
   const [mateInbox, setMateInbox] = useState<{ threadId: string; flows: WorkMateFlowRecord[] } | null>(null);
-  const [newTaskMateId, setNewTaskMateId] = useState('');
-  const [mateFull, setMateFull] = useState(false);
+  const [newTaskThreadId, setNewTaskThreadId] = useState('');
+  const taskDispatchRequest = useRef<{ signature: string; id: string } | null>(null);
   const [leadMenuOpen, setLeadMenuOpen] = useState<boolean>(false);
 
   // Task detail state
   const requestedRunRef = useRef<string | undefined>(undefined);
   const [activeTaskId, setActiveTaskId] = useState<string>('');
   const [taskDetail, setTaskDetail] = useState<{
-    task: TaskRecord & { mainThreadId?: string };
+    task: TaskRecord & { mainThreadId?: string; executionThreadId?: string };
     runs: TaskRunRecord[];
     activeRun: TaskRunRecord | null;
     steps: EnrichedStep[];
@@ -415,7 +420,11 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const [threadLoadError, setThreadLoadError] = useState('');
   const spaceRequest = useRef(0);
   const threadRequest = useRef(0);
-  const spaceThreadId = (viewMode === 'task' ? taskDetail?.task.sourceThreadId : activeThreadId) || '';
+  const activeMate = sidebarMates.find(mate => mate.thread.id === activeThreadId);
+  const mainThreadId = activeMate?.mainThreadId ?? activeThreadId;
+  const mainThread = threads.find(thread => thread.id === mainThreadId);
+  const familyMates = sidebarMates.filter(mate => mate.mainThreadId === mainThreadId);
+  const spaceThreadId = (viewMode === 'task' ? taskDetail?.task.mainThreadId ?? taskDetail?.task.sourceThreadId : mainThreadId) || '';
   const requestedSpaceThread = useRef(spaceThreadId);
   useLayoutEffect(() => {
     requestedSpaceThread.current = spaceThreadId;
@@ -494,7 +503,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const deletingTaskIdRef = useRef<string | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const chatNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingClientReqByThreadRef = useRef<Record<string, { key: string; text: string }>>({});
+  const pendingClientReqByThreadRef = useRef<Record<string, { key: string; text: string; queuedMate?: boolean }>>({});
   const lastSseEventIdRef = useRef<string>('');
   const sseBootIdRef = useRef<string | null>(null);
   const sseBuildIdRef = useRef<string | null>(null);
@@ -598,17 +607,19 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         updatedAt: new Date().toISOString()
       } satisfies ThreadRecord;
     }
-    return threads.find((t) => t.id === activeThreadId) ?? null;
-  }, [threads, activeThreadId, pendingNewThread]);
+    if (!activeMate) return mainThread ?? null;
+    return { ...activeMate.thread, workspacePath: mainThread?.workspacePath ?? null, workspaceNodeId: mainThread?.workspaceNodeId };
+  }, [activeThreadId, activeMate, mainThread, pendingNewThread]);
 
   const visibleThreads = useMemo(() => {
     const q = threadSearch.trim().toLowerCase();
     if (!q) return threads;
     return threads.filter((t) => {
       const owner = memberById.get(t.activeOwnerMemberId)?.name || '';
-      return t.title.toLowerCase().includes(q) || owner.toLowerCase().includes(q);
+      return t.title.toLowerCase().includes(q) || owner.toLowerCase().includes(q) ||
+        sidebarMates.some(mate => mate.mainThreadId === t.id && mate.thread.title.toLowerCase().includes(q));
     });
-  }, [threads, threadSearch, memberById]);
+  }, [threads, threadSearch, memberById, sidebarMates]);
 
   const serviceScope = (status: DuolaBasePublicStatus) =>
     JSON.stringify([status.endpoint, status.enabled, status.hasToken, status.tokenSource]);
@@ -654,8 +665,12 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     const activeThreads: ThreadRecord[] = data.threads || [];
     let savedId: string | null = null;
     try { savedId = sessionStorage.getItem('dw2-thread'); } catch { /* Fall back to the first conversation. */ }
-    const initialId = activeThreads.find(thread => thread.id === savedId)?.id || activeThreads[0]?.id || '';
-    setActiveThreadId(prev => preserveSelection && prev ? prev : initialId);
+    const activeIds = new Set([
+      ...activeThreads.map(thread => thread.id),
+      ...(data.mates as WorkMateRecord[] | undefined ?? []).map(mate => mate.thread.id)
+    ]);
+    const initialId = savedId && activeIds.has(savedId) ? savedId : activeThreads[0]?.id || '';
+    setActiveThreadId(prev => preserveSelection && (activeIds.has(prev) || isPendingThreadId(prev)) ? prev : initialId);
     if (data.members?.length > 0 && !newTaskLeadId) {
       setNewTaskLeadId(data.members[0].id);
     }
@@ -763,12 +778,15 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       if (messagesThreadId !== activeThreadId) return [];
       const anchors = new Map<string, number>();
       const timeline: ThreadMessageRecord[] = [];
-      const scheduled = new Set(tasks.filter(t => t.kind === 'scheduled').map(t => t.id));
+      const taskById = new Map(tasks.map(task => [task.id, task]));
       for (const message of messages) {
         if (message.authorKind==='task_receipt') continue;
         const card=message.taskCard;
         if (!card) { timeline.push(message); continue; }
-        const key=scheduled.has(card.taskId) ? card.taskId+'/'+(card.runId ?? 'schedule') : card.taskId;
+        const task = taskById.get(card.taskId);
+        const isDispatch = card.kind === 'handoff' || (task && task.executionThreadId !== activeThreadId);
+        const key = isDispatch ? card.taskId + '/handoff'
+          : task?.kind === 'scheduled' ? card.taskId + '/' + (card.runId ?? 'schedule') : card.taskId;
         const index=anchors.get(key);
         if (index===undefined) { anchors.set(key,timeline.length); timeline.push(message); }
         else {
@@ -979,6 +997,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const liveViewRef = useRef({
     viewMode,
     activeThreadId,
+    spaceThreadId,
     activeTaskId,
     activeRunId: taskDetail?.activeRun?.id,
     spaceSelection,
@@ -993,6 +1012,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     liveViewRef.current = {
       viewMode,
       activeThreadId,
+      spaceThreadId,
       activeTaskId,
       activeRunId: taskDetail?.activeRun?.id,
       spaceSelection,
@@ -1005,6 +1025,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   }, [
     viewMode,
     activeThreadId,
+    spaceThreadId,
     activeTaskId,
     taskDetail?.activeRun?.id,
     spaceSelection,
@@ -1024,7 +1045,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       void cur.loadBootstrap(true);
       if (cur.viewMode === 'thread' && cur.activeThreadId) {
         void cur.loadThread(cur.activeThreadId);
-        void cur.loadSpace(cur.activeThreadId);
+        void cur.loadSpace(cur.spaceThreadId);
       } else if (cur.viewMode === 'task' && cur.activeTaskId) {
         void cur.loadTaskDetail(cur.activeTaskId, cur.activeRunId);
       }
@@ -1087,7 +1108,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         if (parsed.type === 'workmate.list_updated' || parsed.type === 'workmate.updated') void cur.loadBootstrap(true);
         if (parsed.type?.startsWith('workmate.') || parsed.type?.startsWith('thread.') || parsed.type?.startsWith('task.')) {
           window.dispatchEvent(new CustomEvent('duolawork:mate', { detail: { type: parsed.type, threadId: parsed.threadId } }));
-          if (parsed.type === 'workmate.updated' && parsed.threadId === cur.activeThreadId) void cur.loadSpace(cur.activeThreadId);
+          if (parsed.type === 'workmate.updated' && parsed.threadId === cur.spaceThreadId) void cur.loadSpace(cur.spaceThreadId);
         }
         if (parsed.type === 'nodes.updated' && Array.isArray(parsed.payload)) {
           setNodes(parsed.payload as ExecutionNodeRecord[]);
@@ -1144,8 +1165,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         }
         if (parsed.taskId && parsed.type?.startsWith('task.')) views.expire('/api/v2/tasks/'+encodeURIComponent(parsed.taskId));
         if (parsed.type === 'thread.space_updated') {
-          if (parsed.threadId === cur.activeThreadId) {
-            void cur.loadSpace(cur.activeThreadId);
+          if (parsed.threadId === cur.spaceThreadId) {
+            void cur.loadSpace(cur.spaceThreadId);
             if (cur.spaceSelection?.kind === 'document') void cur.loadArtifactDetail(cur.spaceSelection.id, true);
           }
           return;
@@ -1429,7 +1450,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     void executePendingThreadCreate(retried);
   };
 
-  const handleSelectExistingThread = (threadId: string) => {
+  const handleSelectExistingThread = (threadId: string, rootId?: string) => {
     taskNavigation.current += 1;
     const p = pendingNewThreadRef.current;
     if (p) {
@@ -1442,20 +1463,31 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     }
     resetTransientMenus();
     setViewMode('thread');
-    setSpaceSelection(null);
+    setWakeControlsOpen(false);
+    setOpenChatTask(null);
+    const nextGroup = rootId ?? sidebarMates.find(mate => mate.thread.id === threadId)?.mainThreadId ?? threadId;
+    if (nextGroup !== spaceThreadId) setSpaceSelection(null);
     activeThreadIdRef.current = threadId;
     setActiveThreadId(threadId);
     setMobileSidebarOpen(false);
   };
 
-  const openSidebarMate = (threadId: string, mateId: string) => {
-    taskNavigation.current += 1;
-    setMateTask(null);
-    if (activeThreadId !== threadId || viewMode !== 'thread') handleSelectExistingThread(threadId);
-    setSelectedMateId(mateId);
-    setMateFull(false);
-    setMateSpaceOpen(false);
-    setMatePanelThreadId(threadId);
+  const handleCreateMate = async (event: React.FormEvent, rootId: string) => {
+    event.preventDefault();
+    if (creatingMate || !mateName.trim()) return;
+    setCreatingMate(true);
+    try {
+      const mate = await workMateRequest<WorkMateRecord>(threadUrl(rootId) + '/workmates', 'POST', {
+        title: mateName.trim(), memberId: mateOwnerId || undefined
+      });
+      setSidebarMates(current => current.some(item => item.thread.id === mate.thread.id) ? current : [...current, mate]);
+      setCreatingMateFor('');
+      handleSelectExistingThread(mate.thread.id, rootId);
+    } catch (error) {
+      showChatNotice((error as Error).message);
+    } finally {
+      setCreatingMate(false);
+    }
   };
 
   const openFullTask = (taskId: string, runId?: string) => {
@@ -1464,39 +1496,42 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     setViewMode('task');
   };
 
-  const openTaskInMate = async (taskId: string, runId?: string) => {
+  const openTaskInConversation = async (taskId: string, runId?: string) => {
+    const known = tasks.find(task => task.id === taskId);
     const request = ++taskNavigation.current;
     try {
-      const url = '/api/v2/tasks/' + encodeURIComponent(taskId);
-      const detail = await workMateRequest<{ task: { mainThreadId?: string; mateThreadId?: string | null } }>(url);
+      const task = known ?? (await workMateRequest<{ task: TaskWithLatestRun }>('/api/v2/tasks/' + encodeURIComponent(taskId))).task;
       if (request !== taskNavigation.current) return;
-      const { mainThreadId, mateThreadId } = detail.task;
-      if (mainThreadId && mateThreadId) {
-        openSidebarMate(mainThreadId, mateThreadId);
-        setMateTask({ id: taskId, runId });
+      const threadId = task.executionThreadId ?? task.sourceThreadId;
+      if (threads.some(thread => thread.id === threadId) || sidebarMates.some(mate => mate.thread.id === threadId)) {
+        if (viewMode !== 'thread' || activeThreadId !== threadId) handleSelectExistingThread(threadId);
+        setOpenChatTask({ id: taskId, runId });
         return;
       }
+      openFullTask(taskId, runId);
     } catch (error) {
-      if (request !== taskNavigation.current) return;
-      showChatNotice((error as Error).message);
-      return;
+      if (request === taskNavigation.current) showChatNotice((error as Error).message);
     }
-    openFullTask(taskId, runId);
   };
+
+  useEffect(() => {
+    if (!openChatTask || messagesThreadId !== activeThreadId) return;
+    chatTaskDetailRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [openChatTask, messagesThreadId, activeThreadId]);
 
   useEffect(() => {
     if (!activeThreadId || isPendingThreadId(activeThreadId)) return;
     let active = true;
     const refresh = (event?: Event) => {
       const source = (event as CustomEvent<{ threadId?: string; type: string }> | undefined)?.detail;
-      if (source && (source.threadId !== activeThreadId || source.type !== 'workmate.updated')) return;
+      if (source && (source.threadId !== mainThreadId || source.type !== 'workmate.updated')) return;
       void workMateRequest<{ flows: WorkMateFlowRecord[] }>(threadUrl(activeThreadId) + '/workmates/flow')
         .then(result => { if (active) setMateInbox({ threadId: activeThreadId, flows: result.flows }); }).catch(() => {});
     };
     refresh();
     window.addEventListener('duolawork:mate', refresh);
     return () => { active = false; window.removeEventListener('duolawork:mate', refresh); };
-  }, [activeThreadId]);
+  }, [activeThreadId, mainThreadId]);
 
   const handleCreateThread = async (preferredMemberId?: string) => {
     const curPending = pendingNewThreadRef.current;
@@ -1572,12 +1607,11 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       showChatNotice(err.message || L('归档对话失败', 'Failed to archive thread'));
       return;
     }
-    if (activeThreadId === thread.id) {
-      const remaining = threads.filter((x) => x.id !== thread.id);
-      setActiveThreadId(remaining[0]?.id || '');
-      resetTransientMenus();
+    if (mainThreadId === thread.id) {
+      const remaining = threads.find(item => item.id !== thread.id);
+      handleSelectExistingThread(remaining?.id || '');
     }
-    await loadBootstrap(false);
+    await loadBootstrap(true);
     showChatNotice(L(`已归档对话「${thread.title}」`, `Archived thread "${thread.title}"`), { id: thread.id, title: thread.title });
   };
 
@@ -1705,7 +1739,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const handleSendMessage = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const targetThreadId = activeThreadId;
-    if (!targetThreadId || switchingThreads.has(targetThreadId) || sendingByThread[targetThreadId] || visibleMessages.some(m => m.turnStatus === 'running')) return;
+    if (!targetThreadId || switchingThreads.has(targetThreadId) || sendingByThread[targetThreadId] || (waitingForTurn && !activeMate)) return;
     const rawDraftValue = inputDrafts[targetThreadId] || '';
     const rawText = rawDraftValue.trim();
     const savedRefs = draftRefsByThread[targetThreadId] || [];
@@ -1763,6 +1797,25 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     setInputDrafts((prev) => ({ ...prev, [targetThreadId]: '' }));
     setDraftRefsByThread((prev) => ({ ...prev, [targetThreadId]: [] }));
     setDraftImagesByThread((prev) => ({ ...prev, [targetThreadId]: [] }));
+    const prior = pendingClientReqByThreadRef.current[targetThreadId];
+    const retry = prior?.text === text ? prior : undefined;
+    if (activeMate && (retry ? retry.queuedMate : waitingForTurn)) {
+      const key = retry?.key ?? makeClientRequestId(targetThreadId);
+      pendingClientReqByThreadRef.current[targetThreadId] = { key, text, queuedMate: true };
+      setSendingByThread(previous => ({ ...previous, [targetThreadId]: true }));
+      try {
+        await workMateRequest(threadUrl(targetThreadId) + '/workmates/flow', 'POST', {
+          targetThreadId, body: text, eventId: key, mateInput: true
+        });
+        delete pendingClientReqByThreadRef.current[targetThreadId];
+      } catch (error) {
+        restoreUnconfirmedDraft();
+        showChatNotice((error as Error).message);
+      } finally {
+        setSendingByThread(previous => ({ ...previous, [targetThreadId]: false }));
+      }
+      return;
+    }
     await submitMessageToThread(targetThreadId, text, {
       restoreOnFail: restoreUnconfirmedDraft
     });
@@ -2026,7 +2079,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     setDocDraft(data.artifact.content);
     setDocEditing(false);
     if (activeThreadId) {
-      void loadSpace(activeThreadId);
+      void loadSpace(spaceThreadId);
     }
     setDocNotice(
       data.conflict
@@ -2037,10 +2090,9 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   };
 
   const handleQuoteToChat = (ref: SpaceReferenceChip) => {
-    const targetId = activeThreadId || taskDetail?.task.sourceThreadId || '';
+    const targetId = spaceChatThread?.id;
     if (!targetId) return;
-    setViewMode('thread');
-    setActiveThreadId(targetId);
+    if (viewMode !== 'thread' || targetId !== activeThreadId) handleSelectExistingThread(targetId);
     if (isMobileViewport()) {
       setSpaceOpen(false);
     }
@@ -2138,7 +2190,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
             return 'error';
           }
           const data = await res.json();
-          await loadSpace(activeThreadId);
+          await loadSpace(spaceThreadId);
           setSpaceOpen(true);
           setSpaceTab('documents');
           showChatNotice(
@@ -2257,7 +2309,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     if (uploaded > 0) {
       setSpaceOpen(true);
       setSpaceTab('documents');
-      await loadSpace(activeThreadId);
+      await loadSpace(spaceThreadId);
     }
     if (failedNames.length > 0 && uploaded === 0) {
       showChatNotice(L(`上传失败：${failedNames.join('、')}`, `Upload failed: ${failedNames.join(', ')}`));
@@ -2303,8 +2355,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     }
     const originThreadId = latestArt.sourceThreadId;
     setDocEditing(false);
-    setViewMode('thread');
-    setActiveThreadId(originThreadId);
+    handleSelectExistingThread(originThreadId);
     setInputDrafts((prev) => ({
       ...prev,
       [originThreadId]: L(
@@ -2317,7 +2368,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
 
   const handleSubmitNewTask = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    const targetThreadId = activeThreadId;
+    const targetThreadId = newTaskThreadId || activeThreadId;
     const requirement = newTaskTitle.trim();
     if (!targetThreadId || !requirement) return;
     const leadId = newTaskLeadId || activeThread?.activeOwnerMemberId || members[0]?.id || '';
@@ -2339,16 +2390,19 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       });
       return;
     }
-    const root = '/api/v2/threads/' + encodeURIComponent(targetThreadId);
+    const signature = JSON.stringify([activeThreadId, targetThreadId, messageBody, leadId]);
+    if (taskDispatchRequest.current?.signature !== signature) {
+      taskDispatchRequest.current = { signature, id: makeClientRequestId(activeThreadId) };
+    }
+    const dispatch = taskDispatchRequest.current;
     try {
-      const { mates } = await workMateRequest<{ mates: WorkMateRecord[] }>(root + '/workmates');
-      const mate = mates.find(item => item.thread.id === newTaskMateId) ?? mates.find(item => item.isDefault);
-      if (!mate) throw new Error(L('未找到可接单的 Mate', 'No Mate available'));
-      await workMateRequest(root + '/workmates/flow', 'POST', {
-        targetThreadId: mate.thread.id, eventId: makeClientRequestId(targetThreadId), body: messageBody, memberId: leadId
+      await workMateRequest(threadUrl(activeThreadId) + '/workmates/flow', 'POST', {
+        targetThreadId, eventId: dispatch.id, body: messageBody, memberId: leadId, assignTask: true
       });
-      openSidebarMate(targetThreadId, mate.thread.id);
-      void loadSpace(targetThreadId);
+      if (taskDispatchRequest.current === dispatch) taskDispatchRequest.current = null;
+      if (activeThreadIdRef.current === activeThreadId && targetThreadId !== activeThreadId) {
+        handleSelectExistingThread(targetThreadId);
+      }
     } catch (error) {
       setNewTaskTitle(requirement);
       setTaskModalOpen(true);
@@ -2442,7 +2496,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       }
       await loadBootstrap(true);
       if (activeThreadId) {
-        await loadSpace(activeThreadId);
+        await loadSpace(spaceThreadId);
       }
       showChatNotice(L('已删除任务', 'Task deleted'));
     } finally {
@@ -2536,10 +2590,26 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
           ? L('待授权', 'Needs auth')
           : L('离线', 'Offline');
   const spaceThread = threads.find((t) => t.id === spaceThreadId) ?? null;
-  const showWorkMate = Boolean(viewMode === 'thread' && activeThreadId && matePanelThreadId === activeThreadId && !isPendingThreadId(activeThreadId));
-  const showRightSpace = (showWorkMate ? mateSpaceOpen : spaceOpen) && (viewMode === 'thread' || viewMode === 'task');
+  const taskThreadId = taskDetail?.task.executionThreadId ?? taskDetail?.task.sourceThreadId;
+  const spaceChatThread = viewMode === 'thread' ? activeThread
+    : threads.find(thread => thread.id === taskThreadId) ?? sidebarMates.find(mate => mate.thread.id === taskThreadId)?.thread ?? spaceThread;
+  const showRightSpace = spaceOpen && (viewMode === 'thread' || viewMode === 'task');
   const activeRefs = activeThread ? draftRefsByThread[activeThread.id] || [] : [];
   const activeDraft = activeThread ? inputDrafts[activeThread.id] || '' : '';
+
+  const renderChatTaskDetails = (task: TaskWithLatestRun, runId?: string) => {
+    if (openChatTask?.id !== task.id ||
+      ((openChatTask.runId || task.kind === 'scheduled') && openChatTask.runId !== runId)) return null;
+    return <div ref={chatTaskDetailRef} className="chat-task-details">
+      <WorkMateTaskCard key={task.id + ':' + (openChatTask.runId ?? '')} task={task} members={members}
+        initialRunId={openChatTask.runId} refreshKey={task.latestRun?.updatedAt || task.updatedAt}
+        close={() => setOpenChatTask(null)} openFull={openFullTask} />
+    </div>;
+  };
+
+  const taskAnchors = new Set(visibleMessages.flatMap(message => message.taskCard && message.taskCard.kind !== 'handoff'
+    ? [message.taskCard.taskId] : []));
+  const detachedTasks = tasks.filter(task => task.executionThreadId === activeThreadId && !taskAnchors.has(task.id));
 
   const renderRightSpace = () =>
     showRightSpace ? (
@@ -2578,14 +2648,13 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         onSelectVersion={(content) => setDocDraft(content)}
         onRefreshSpace={() => loadSpace(spaceThread?.id || activeThreadId)}
         onQuoteToChat={handleQuoteToChat}
-        onOpenTask={(tid) => void openTaskInMate(tid)}
+        onOpenTask={(tid) => void openTaskInConversation(tid)}
         onOpenCreateTask={() => {
-          if (spaceThread) {
-            setActiveThreadId(spaceThread.id);
-            setViewMode('thread');
-            setNewTaskLeadId(spaceThread.activeOwnerMemberId);
-            setTaskModalOpen(true);
-          }
+          if (!spaceChatThread) return;
+          if (viewMode !== 'thread' || spaceChatThread.id !== activeThreadId) handleSelectExistingThread(spaceChatThread.id);
+          setNewTaskThreadId('');
+          setNewTaskLeadId(spaceChatThread.activeOwnerMemberId);
+          setTaskModalOpen(true);
         }}
         onChooseWorkspace={handleChooseThreadWorkspace}
         onSaveWorkspacePath={handleSaveWorkspacePath}
@@ -2593,10 +2662,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         onToggleDuolabase={handleToggleDuolabase}
         onNavigatePage={(page) => setViewMode(page)}
         onFocusChat={() => {
-          if (spaceThread) {
-            setActiveThreadId(spaceThread.id);
-          }
-          setViewMode('thread');
+          if (!spaceChatThread) return;
+          if (viewMode !== 'thread' || spaceChatThread.id !== activeThreadId) handleSelectExistingThread(spaceChatThread.id);
           setTimeout(() => inputRef.current?.focus(), 40);
         }}
         onNotify={(msg) => {
@@ -3077,6 +3144,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                     setMobileSidebarOpen(false);
                   }}
                   className="channel-open-btn"
+                  aria-current={pSelected ? 'true' : undefined}
                 >
                   <AgentAvatar
                     small
@@ -3115,6 +3183,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                   type="button"
                   onClick={() => handleSelectExistingThread(t.id)}
                   className="channel-open-btn"
+                  aria-current={selected ? 'true' : undefined}
                 >
                   <AgentAvatar
                     small
@@ -3149,18 +3218,38 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 </button>
               </div>
               {expanded && <div className="thread-mate-list" role="group" aria-label={L('对话搭档', 'Conversation mates')}>
-                {!mates.length && <button type="button" onClick={() => openSidebarMate(t.id, '')}><MessageSquare size={13} />{L('主 Mate', 'Main Mate')}</button>}
                 {mates.map(mate => <button key={mate.thread.id} type="button"
                   aria-label={mate.isDefault ? L('主 Mate', 'Main Mate') : mate.thread.title}
                   aria-description={mate.activity === 'running' ? L('执行中', 'Running') : mate.activity === 'queued' ? L('排队中', 'Queued')
                     : mate.activity === 'watching' ? L('已设唤醒', 'Watching') : undefined}
-                  aria-current={showWorkMate && selected && (selectedMateId ? mate.thread.id === selectedMateId : mate.isDefault) ? 'true' : undefined}
-                  onClick={() => openSidebarMate(t.id, mate.thread.id)}>
+                  aria-current={viewMode === 'thread' && activeThreadId === mate.thread.id ? 'true' : undefined}
+                  onClick={() => handleSelectExistingThread(mate.thread.id)}>
                   <MessageSquare size={13} /><span>{mate.isDefault ? L('主 Mate', 'Main Mate') : mate.thread.title}</span>
-                  {mate.isDefault && <small className="thread-mate-badge">{L('默认', 'Default')}</small>}
                   {mate.activity && <small className="thread-mate-badge">{mate.activity === 'running' ? L('执行中', 'Running')
                     : mate.activity === 'queued' ? L('排队中', 'Queued') : L('已设唤醒', 'Watching')}</small>}
                 </button>)}
+                {creatingMateFor === t.id ? (
+                  <form className="thread-mate-create" onSubmit={event => void handleCreateMate(event, t.id)}>
+                    <input className="dw-input" required maxLength={100} value={mateName} onChange={event => setMateName(event.target.value)}
+                      aria-label={L('Mate 名称', 'Mate name')} placeholder={L('Mate 名称', 'Mate name')} />
+                    <fieldset className="workmate-options">
+                      <legend>{L('承接成员', 'Agent')}</legend>
+                      {[{ id: '', name: L('使用主会话成员', 'Use the main agent') }, ...members].map(member =>
+                        <label key={member.id}>
+                          <input type="radio" name="new-mate-agent" checked={member.id === mateOwnerId}
+                            onChange={() => setMateOwnerId(member.id)} /> {member.name}
+                        </label>)}
+                    </fieldset>
+                    <div className="flex gap-2">
+                      <button type="submit" disabled={creatingMate}>{L('创建 Mate', 'Create Mate')}</button>
+                      <button type="button" disabled={creatingMate} onClick={() => setCreatingMateFor('')}>{L('取消', 'Cancel')}</button>
+                    </div>
+                  </form>
+                ) : (
+                  <button type="button" onClick={() => { setMateName(''); setMateOwnerId(''); setCreatingMateFor(t.id); }}>
+                    <Plus size={13} />{L('新建 Mate', 'New Mate')}
+                  </button>
+                )}
               </div>}
               </React.Fragment>
             );
@@ -3315,8 +3404,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
               <SchedulesPage
                 tasks={tasks}
                 members={members}
-                threads={threads}
-                onOpenTask={(tid) => void openTaskInMate(tid)}
+                threads={[...threads, ...sidebarMates.map(mate => mate.thread)]}
+                onOpenTask={(tid) => void openTaskInConversation(tid)}
                 onOpenThread={(tid) => handleSelectExistingThread(tid)}
                 onToggleSchedule={(tid, enabled) => handleToggleScheduleById(tid, enabled)}
                 onRunTaskNow={handleRunTaskNowById}
@@ -3398,7 +3487,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                   onClick={(e) => {
                     e.stopPropagation();
                     setNewTaskLeadId(activeThread.activeOwnerMemberId);
-                    setNewTaskMateId('');
+                    setNewTaskThreadId('');
                     setTaskModalOpen((v) => !v);
                   }}
                   className="dw-btn dw-btn-ghost dw-btn-sm"
@@ -3408,24 +3497,15 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (showWorkMate) setMateSpaceOpen(value => !value);
-                    else setSpaceOpen((v) => !v);
-                  }}
+                  onClick={() => setSpaceOpen(value => !value)}
                   className="dw-btn dw-btn-ghost dw-btn-icon"
                   aria-label={showRightSpace ? t('hideSpace') : t('expandSpace')}
                   title={showRightSpace ? t('hideSpace') : t('expandSpace')}
                 >
                   {showRightSpace ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
-                  {showWorkMate && <small>{L('协作空间', 'Collaboration Space')} · {spaceItems.length}</small>}
                 </button>
-                <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-pressed={showWorkMate}
-                  disabled={isPendingThreadId(activeThread.id)} onClick={() => {
-                    setMateFull(false);
-                    setMateSpaceOpen(false);
-                    setSelectedMateId('');
-                    setMatePanelThreadId(showWorkMate ? '' : activeThread.id);
-                  }}><MessageSquare size={15} />WorkMate</button>
+                {activeMate && <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-expanded={wakeControlsOpen}
+                  onClick={() => setWakeControlsOpen(value => !value)}><Clock size={15} />{L('唤醒', 'Wake-ups')}</button>}
               </div>
             </header>
 
@@ -3453,8 +3533,10 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
               </form>
             )}
 
-            <div className={`comm-body${showWorkMate ? ' has-workmate' : ''}${showWorkMate && mateFull ? ' workmate-full' : ''}`}>
+            <div className="comm-body">
               <section className="conversation-column">
+                {wakeControlsOpen && activeMate && <WorkMateControls key={activeThreadId}
+                  mainThreadId={mainThreadId} mateId={activeThreadId} members={members} />}
                 {taskModalOpen && (
                   <div className="mx-7 mt-3" onClick={(e) => e.stopPropagation()}>
                     <Frame className="dw-inline-panel rounded-xl">
@@ -3543,12 +3625,12 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                           />
 
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <fieldset className="workmate-options"><legend>{L('在哪个 Mate 继续', 'Mate to use')}</legend>
-                              {sidebarMates.filter(item => item.mainThreadId === activeThread.id).map(item =>
-                                <label key={item.thread.id}><input type="radio" name="task-mate"
-                                  checked={newTaskMateId ? newTaskMateId === item.thread.id : item.isDefault}
-                                  onChange={() => { setNewTaskMateId(item.thread.id); setNewTaskLeadId(item.thread.activeOwnerMemberId); }} />
-                                  {item.isDefault ? L('主 Mate', 'Main Mate') : item.thread.title}</label>)}
+                            <fieldset className="workmate-options"><legend>{L('执行会话', 'Conversation to run in')}</legend>
+                              {(mainThread ? [mainThread, ...familyMates.map(mate => mate.thread)] : [activeThread]).map(thread =>
+                                <label key={thread.id}><input type="radio" name="task-thread"
+                                  checked={(newTaskThreadId || activeThreadId) === thread.id}
+                                  onChange={() => { setNewTaskThreadId(thread.id); setNewTaskLeadId(thread.activeOwnerMemberId); }} />
+                                  {thread.id === mainThreadId ? L('主会话', 'Main conversation') : thread.title}</label>)}
                             </fieldset>
                             <div className="relative flex items-center gap-2">
                               <span className="text-[11px] text-muted-foreground">{L('交给', 'Assign to')}</span>
@@ -3629,15 +3711,21 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
 
                 <div ref={messagesScrollRef} className="messages-scroll">
                   {mateInbox?.threadId === activeThread.id && mateInbox.flows.some(flow => ['queued', 'stopping', 'delivered', 'slot_queued'].includes(flow.status)) && (
-                    <p className="workmate-inbox" role="status">{L('有来自 Mate 的交接正在排队或等待执行', 'A Mate handoff is waiting to run')}</p>
+                    <p className="workmate-inbox" role="status">{L('有协作消息正在排队或等待执行', 'A handoff is waiting to run')}</p>
                   )}
+                  {messagesThreadId === activeThread.id && detachedTasks.map(task => (
+                    <div key={task.id} className="chat-task-detached">
+                      <button type="button" className="chat-task-title" onClick={() => void openTaskInConversation(task.id)}>{task.title}</button>
+                      {renderChatTaskDetails(task)}
+                    </div>
+                  ))}
                   {messagesThreadId !== activeThread.id ? (
                     <div className="channel-intro" role="status">
                       {threadLoadError === activeThread.id ? (
                         <><p>{L('对话加载失败', 'Failed to load thread')}</p><button className="dw-btn" onClick={() => void loadThread(activeThread.id)}>{L('重新加载对话', 'Reload thread')}</button></>
                       ) : <p>{L('正在加载对话…', 'Loading thread…')}</p>}
                     </div>
-                  ) : visibleMessages.length === 0 ? (
+                  ) : visibleMessages.length === 0 && detachedTasks.length === 0 ? (
                     <EmptyThreadWelcome
                       threadTitle={activeThread.title}
                       owner={currentOwner ?? null}
@@ -3656,6 +3744,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                       }}
                       onPickScheduleScenario={() => {
                         setNewTaskLeadId(activeThread.activeOwnerMemberId);
+                        setNewTaskThreadId('');
                         setNewTaskKind('scheduled');
                         setNewTaskTitle(t('presetTrackPrompt'));
                         setTaskModalOpen(true);
@@ -3709,6 +3798,13 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                       if (m.authorKind === 'system_task_card' && m.taskCard) {
                         const task = tasks.find(task => task.id === m.taskCard!.taskId);
                         if (!task) return null;
+                        if (m.taskCard.kind === 'handoff' || task.executionThreadId !== activeThread.id) {
+                          return <div key={m.id} className="chat-task-detached">
+                            <button type="button" className="chat-task-title" onClick={() => void openTaskInConversation(task.id)}>
+                              {L('已派出任务', 'Task assigned')} · {task.title}
+                            </button>
+                          </div>;
+                        }
                         const run = task.latestRun;
                         const paused = task.status === 'paused';
                         const canPause = task.kind === 'scheduled' || run?.status === 'running' || run?.status === 'paused';
@@ -3728,6 +3824,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                         const status=pastRun ? localizeOutcomeLabel(event.outcomeLabel, locale) || (event.kind==='delivered'?L('本期已交付', 'Run delivered'):event.kind==='failed'?L('执行中断', 'Run interrupted'):L('查看本期记录', 'View run log'))
                           : paused && (!current || current.status!=='completed') ? (current?.status==='running'?L('当前步骤结束后暂停', 'Pausing after current step'):L('已暂停', 'Paused'))
                           : scheduleEntry ? L('按计划执行', 'Scheduled')
+                          : task.slotQueued && current ? L('等待成员槽位', 'Waiting for an agent slot')
                           : outcomeStatus(current, locale) ?? (current?.status==='running' ? (active.length ? workers + L(' 正在执行', ' running'):L('执行中', 'Running'))
                           : current?.status==='waiting_user'?L('等你回复', 'Needs your reply'):current?.status==='waiting_node_online'?L('等待成员上线', 'Waiting for node'):current?.status==='failed'||current?.status==='timed_out'?L('执行中断', 'Interrupted'):current?.status==='canceled'?L('已停止', 'Stopped'):L('待启动', 'Pending'));
                         const selection=event.material || (m.artifactRefs[0] ? {kind:'document' as const,id:m.artifactRefs[0]} : null);
@@ -3735,7 +3832,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                           <div key={m.id} className="chat-message chat-task-row">
                             <span aria-hidden="true" className="chat-face agent-avatar chat-card-spacer" />
                             <div className="message-content chat-task-status">
-                              <button type="button" className="chat-task-title" onClick={() => void openTaskInMate(task.id, event.runId)}>{event.runId && task.kind === 'scheduled' ? m.body : task.title}</button>
+                              <button type="button" className="chat-task-title" onClick={() => void openTaskInConversation(task.id, event.runId)}>{event.runId && task.kind === 'scheduled' ? m.body : task.title}</button>
                               {canPause && !pastRun && (!event.runId || run?.status === 'running' || paused) && <button type="button" className="chat-task-control"
                                 aria-label={paused ? L('继续任务', 'Resume task') : L('暂停任务', 'Pause task')} title={paused ? L('继续任务', 'Resume task') : L('暂停任务', 'Pause task')}
                                 onClick={() => void handlePauseTask(task.id, !paused)}>
@@ -3759,6 +3856,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                               ) : <span className="chat-task-state" role="status">{status}</span>}
                               {back && <span className="chat-task-state" role="status">{back}</span>}
                               </div>
+                              {renderChatTaskDetails(task, event.runId)}
 
                             </div>
                           </div>
@@ -3786,9 +3884,12 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                             : phase === 'executing'
                               ? executionLabel(activeTool, locale)
                               : (locale === 'en' ? phaseLabels[phase].en : phaseLabels[phase].zh);
-                      const displayBody = running
+                      const rawBody = running
                         ? streamingDeltas[m.id] || (waitingReceipt || reconnecting || m.body === '正在处理…' ? '' : m.body)
                         : m.turnStatus === 'failed' ? readableTurnFailure(m.body) : m.body;
+                      const displayBody = activeMate && !isUser
+                        ? rawBody.replace(/<duolawork_verdict>[\s\S]*?(<\/duolawork_verdict>|$)/gi, '').trim()
+                        : rawBody;
 
                       return (
                         <React.Fragment key={m.id}>
@@ -3813,8 +3914,10 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                                   hour: '2-digit', minute: '2-digit'
                                 })}</time>
                               )}
-                              <WorkMateForward message={m} targets={sidebarMates.filter(item => item.mainThreadId === activeThread.id)
-                                .map(item => ({ id: item.thread.id, title: item.isDefault ? L('主 Mate', 'Main Mate') : item.thread.title }))} />
+                              <WorkMateForward message={m} targets={[
+                                { id: mainThreadId, title: L('主会话', 'Main conversation') },
+                                ...familyMates.map(item => ({ id: item.thread.id, title: item.isDefault ? L('主 Mate', 'Main Mate') : item.thread.title }))
+                              ]} />
                             </header>
                             {!isUser &&
                               (() => {
@@ -4308,10 +4411,10 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                       )}
                       <button
                         type="submit"
-                        aria-label={L('发送消息', 'Send message')}
+                        aria-label={activeMate && waitingForTurn ? L('排队发送', 'Queue message') : L('发送消息', 'Send message')}
                         disabled={
                           switchingThreads.has(activeThread.id) ||
-                          hasRunningTurn ||
+                          sending || (waitingForTurn && !activeMate) ||
                           queuedPendingSendTempId === activeThread.id ||
                           (!activeDraft.trim() &&
                             activeRefs.length === 0 &&
@@ -4331,10 +4434,6 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 </footer>
               </section>
 
-              {showWorkMate && <WorkMatePanel key={activeThread.id} mainThreadId={activeThread.id} members={members}
-                selectedId={selectedMateId} onSelectMate={id => { setSelectedMateId(id); setMateTask(null); }}
-                selection={mateTask} onSelectTask={setMateTask} onOpenFullTask={openFullTask}
-                full={mateFull} toggleFull={() => setMateFull(value => !value)} close={() => setMatePanelThreadId('')} />}
               {showRightSpace && <ColumnDivider side="space" />}
               {renderRightSpace()}
             </div>
@@ -4399,8 +4498,9 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 <button
                   type="button"
                   onClick={() => {
-                    setViewMode('thread');
-                    setActiveThreadId(taskDetail.task.mainThreadId ?? taskDetail.task.sourceThreadId);
+                    const id = taskDetail.task.executionThreadId ?? taskDetail.task.sourceThreadId;
+                    handleSelectExistingThread(id);
+                    setOpenChatTask({ id: taskDetail.task.id, runId: taskDetail.activeRun?.id });
                   }}
                   className="dw-btn dw-btn-outline dw-btn-sm"
                 >
