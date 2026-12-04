@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RemoteObservation, remoteObservationSshHost } from './remote-observation.js';
+import { RemoteObservation, remoteObservationConfig } from './remote-observation.js';
 import {
   isExcludedClaudeVps,
   type DispatchAttemptRecord,
@@ -237,8 +237,8 @@ export class RemoteBridgeDriver implements AgentDriver {
     if (isExcludedClaudeVps(input.member)) {
       throw new Error('禁止连接被排除的 VPS Claude Code 实例');
     }
-    if (input.readOnly) {
-      if (!remoteObservationSshHost(input.member)) throw new Error('远端成员尚未配置只读巡检连接');
+    if (input.readOnly || input.workspaceOnly) {
+      if (!remoteObservationConfig(input.member)) throw new Error('远端成员尚未配置只读巡检连接');
       // The observer creates its own fresh native session for the prompt.
       return { nativeSessionId: `remote-observation:${randomUUID()}`, resumed: false };
     }
@@ -399,7 +399,7 @@ export class RemoteBridgeDriver implements AgentDriver {
     if (isExcludedClaudeVps(input.member)) {
       throw new Error('禁止连接被排除的 VPS Claude Code 实例');
     }
-    if (input.readOnly) return this.observer.run(input, onEvent);
+    if (input.readOnly || input.workspaceOnly) return this.observer.run(input, onEvent);
     const creds = this.loadHubCredentials(input.member);
     const bridgeChannelId = String(input.bridgeMeta?.bridgeChannelId || '');
     if (!bridgeChannelId) {

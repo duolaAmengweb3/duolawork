@@ -1,3 +1,6 @@
+import { getWorkMateStage } from './workmate-workspace.js';
+import { parseRemoteObserver } from './drivers/remote-observation.js';
+import { acceptsRemoteObserver } from '../shared/types.js';
 import { parseOutcome } from './task-outcomes.js';
 import dns from 'node:dns/promises';
 import net from 'node:net';
@@ -149,6 +152,7 @@ export class DuolaWorkApp {
     this.staticWebDir = options.staticWebDir ?? null;
     this.agentHubDir = options.agentHubDir ?? path.join(os.homedir(), '.config', 'agent-hub');
     this.autoImportAgentHub = options.autoImportAgentHub !== false;
+    if (this.autoImportAgentHub) this.db.importRemoteObservers();
     this.refreshRegisteredHubHealth = options.refreshRegisteredHubHealth ?? this.autoImportAgentHub;
     this.duolabase = new DuolaBaseClient(this.db, this.autoImportAgentHub, options.externalMcpCaller);
     this.buildInfo = options.buildInfo ?? loadBuildInfoFromDisk(this.staticWebDir);
@@ -269,8 +273,8 @@ export class DuolaWorkApp {
     this.threads.space = this.space;
     this.threads.workMateContext = threadId => this.workmates.scopeTools(threadId);
     this.threads.workMateWorkspace = threadId => this.workmates.workspacePath(threadId);
-    this.threads.stageWorkMatePath = (threadId, transferred) => this.workmates.stagePath(threadId, transferred);
-    this.tasks.stageWorkMatePath = threadId => this.workmates.stagePath(threadId);
+    this.threads.stageWorkMatePath = threadId => this.workmates.workspacePath(threadId);
+    this.tasks.stageWorkMatePath = threadId => this.workmates.workspacePath(threadId);
     this.tasks.scopedToolExecutor = (claims, toolName, args) =>
       this.executeScopedAgentTool(claims, toolName, args);
 
@@ -580,34 +584,57 @@ export class DuolaWorkApp {
     claims: ScopedTurnClaims,
     args: Record<string, unknown>
   ) {
-    this.sandbox.assertLeadPermission(claims);
+    const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+    this.sandbox.assertLeadPermission(claims, taskId || undefined);
+    const existing = taskId ? this.tasks.getTask(taskId) : null;
+    if (existing && this.workmates.mainThreadId(existing.sourceThreadId) !== this.workmates.mainThreadId(claims.threadId)) {
+      throw new SandboxForbiddenError('forbidden_task', '该任务不属于本组对话');
+    }
+    const requestedMate = typeof args.mateThreadId === 'string' ? args.mateThreadId.trim() : '';
+    const mate = requestedMate ? this.workmates.resolveTaskMate(claims.threadId, requestedMate) : null;
     const rawLead = typeof args.leadMemberId === 'string' ? args.leadMemberId.trim() : '';
     const kind = args.kind === 'scheduled' ? 'scheduled' : 'once';
     const startImmediately = kind === 'once' || args.startImmediately === true;
-    const created = this.tasks.createOrUpdateTask({
-      ...(typeof args.taskId === 'string' && args.taskId.trim() ? { taskId: args.taskId.trim() } : {}),
-      sourceThreadId: claims.threadId,
-      requesterMemberId: claims.memberId,
-      title: String(args.title || '未命名任务'),
-      kind,
-      cronExpr: typeof args.cronExpr === 'string' ? args.cronExpr : null,
-      intervalSeconds: typeof args.intervalSeconds === 'number' ? args.intervalSeconds : null,
-      timezone:
-        typeof args.timezone === 'string' && args.timezone.trim() ? args.timezone.trim() : 'Asia/Shanghai',
-      leadMemberId: !rawLead || rawLead === 'self' ? claims.memberId : rawLead,
-      spec: {
-        outcome: parseOutcome(args.outcome),
-        goal: String(args.goal || args.title || ''),
-        acceptanceCriteria:
-          typeof args.acceptanceCriteria === 'string' ? args.acceptanceCriteria : undefined,
-        steps: Array.isArray(args.steps) ? (args.steps as any[]) : []
-      },
-      startImmediately
+    const created = this.db.inTransaction(() => {
+      const result = this.tasks.createOrUpdateTask({
+        ...(typeof args.taskId === 'string' && args.taskId.trim() ? { taskId: args.taskId.trim() } : {}),
+        sourceThreadId: claims.threadId,
+        requesterMemberId: claims.memberId,
+        title: String(args.title || '未命名任务'),
+        kind,
+        cronExpr: typeof args.cronExpr === 'string' ? args.cronExpr : null,
+        intervalSeconds: typeof args.intervalSeconds === 'number' ? args.intervalSeconds : null,
+        timezone:
+          typeof args.timezone === 'string' && args.timezone.trim() ? args.timezone.trim() : 'Asia/Shanghai',
+        leadMemberId: rawLead === 'self' ? claims.memberId : rawLead || mate?.activeOwnerMemberId || existing?.leadMemberId || claims.memberId,
+        spec: {
+          outcome: parseOutcome(args.outcome),
+          goal: String(args.goal || args.title || ''),
+          acceptanceCriteria:
+            typeof args.acceptanceCriteria === 'string' ? args.acceptanceCriteria : undefined,
+          steps: Array.isArray(args.steps) ? (args.steps as any[]) : []
+        },
+        startImmediately
+      });
+      if (mate) this.workmates.assignTaskMate(result.task.id, mate.id);
+      return result;
     });
     if (created.initialRun) {
       void this.tasks.driveRun(created.initialRun.id).catch(() => {});
     }
     return created;
+  }
+
+  private readScopedTurnExport(attemptId: string, localPath: string, cwd: string) {
+    const stage = path.isAbsolute(localPath) ? getWorkMateStage(this.db, attemptId) : null;
+    if (stage) {
+      const canonical = fs.existsSync(localPath) ? fs.realpathSync(localPath) : localPath;
+      const bound = path.relative(stage.root, canonical);
+      if (bound && !path.isAbsolute(bound) && bound !== '..' && !bound.startsWith('..' + path.sep)) {
+        return readTurnExport(bound, cwd);
+      }
+    }
+    return readTurnExport(localPath, cwd);
   }
 
   /**
@@ -830,7 +857,7 @@ export class DuolaWorkApp {
         if (member?.driverKind === 'remote-node') throw new Error('请由执行节点读取本回合文件再上传');
         const cwd = this.registry.localTurnDirectory(claims.attemptId);
         if (!cwd) throw new Error('本回合工作目录已关闭');
-        dataBase64 = readTurnExport(localPath, cwd).toString('base64');
+        dataBase64 = this.readScopedTurnExport(claims.attemptId, localPath, cwd).toString('base64');
         if (!name) name = path.basename(localPath);
       }
 
@@ -889,7 +916,7 @@ export class DuolaWorkApp {
         if (member?.driverKind === 'remote-node') throw new Error('请由执行节点读取本回合文件再上传');
         const cwd = this.registry.localTurnDirectory(claims.attemptId);
         if (!cwd) throw new Error('本回合工作目录已关闭');
-        dataBase64 = readTurnExport(localPath, cwd).toString('base64');
+        dataBase64 = this.readScopedTurnExport(claims.attemptId, localPath, cwd).toString('base64');
         if (!name) name = path.basename(localPath);
       }
 
@@ -1411,6 +1438,18 @@ export class DuolaWorkApp {
         );
         sendJson(res, 200, { ok: true, ...result });
         return;
+      }
+
+      const observerMatch = pathname.match(/^\/api\/v2\/members\/([^/]+)\/remote-observer$/);
+      if (observerMatch && method === 'PUT') {
+        const member = this.db.getMember(decodeURIComponent(observerMatch[1]));
+        if (!member || !acceptsRemoteObserver(member)) return sendJson(res, 404, { error: '该成员不支持配置远端唤醒' });
+        const body = await readJsonBody(req);
+        const observer = body.enabled === false ? null : parseRemoteObserver(body);
+        if (!observer && body.enabled !== false) return sendJson(res, 400, { error: '请填写有效的 SSH 主机别名和运行端绝对路径' });
+        this.db.setRemoteObserver(member.id, observer);
+        this.threads.emit({ type: 'workmate.list_updated' });
+        return sendJson(res, 200, { observer });
       }
 
       if (pathname === '/api/v2/members/refresh-health' && method === 'POST') {
@@ -1958,7 +1997,7 @@ export class DuolaWorkApp {
               execution: this.workmates.execution(mainId), canReworkMain: this.workmates.canRework(mainId), tasks: this.workmates.familyThreadIds(mainId)
                 .flatMap(id => this.tasks.listTasks({ sourceThreadId: id }).map(task => {
                   const latestRun = this.tasks.listRuns(task.id, true)[0] ?? null;
-                  return { ...task, latestRun, canRework: this.workmates.canRework(id),
+                  return { ...task, mateThreadId: this.workmates.taskMate(task), latestRun, canRework: this.workmates.canRework(id),
                     slotQueued: Boolean(latestRun && this.registry.hasQueuedMemberSlotForRun(latestRun.id)) };
                 }))
             });
@@ -1982,6 +2021,7 @@ export class DuolaWorkApp {
               return sendJson(res, 202, typeof body.messageId === 'string'
                 ? this.workmates.forwardMessage({ ...transfer, messageId: body.messageId, note: String(body.body || '').slice(0, 5000) })
                 : this.workmates.send({ ...transfer, body: String(body.body || ''),
+                    mateInput: body.mateInput === true,
                     memberId: typeof body.memberId === 'string' ? body.memberId : undefined }));
             }
             if (action === 'watch' && method === 'POST') {
@@ -2691,7 +2731,7 @@ export class DuolaWorkApp {
           ? this.artifacts.getArtifact(activeRun.finalArtifactId)
           : null;
         const versions = artifact ? this.artifacts.listVersions(artifact.id) : [];
-        sendJson(res, 200, { task: { ...task, mainThreadId: this.workmates.mainThreadId(task.sourceThreadId) }, runs, activeRun, steps, artifact, versions });
+        sendJson(res, 200, { task: { ...task, mainThreadId: this.workmates.mainThreadId(task.sourceThreadId), mateThreadId: this.workmates.taskMate(task) }, runs, activeRun, steps, artifact, versions });
         return;
       }
 

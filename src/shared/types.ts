@@ -87,6 +87,16 @@ export type MemberStatus = 'ready' | 'busy' | 'offline' | 'auth_required';
 export interface ModelPreference { model: string; effort: string | null }
 export interface RuntimeModel { id: string; label: string; efforts: string[]; defaultEffort?: string }
 export interface ModelCatalog { models: RuntimeModel[]; defaultModel?: string }
+export interface RemoteObserverConfig {
+  sshHost: string;
+  command: string;
+}
+
+export function acceptsRemoteObserver(member: Pick<MemberRecord, 'driverKind' | 'platformId' | 'config'>) {
+  return member.driverKind === 'remote-bridge' && member.platformId === 'antigravity'
+    && member.config.remoteMode === 'native-runtime';
+}
+
 export interface MemberRecord {
   inference?: ModelPreference;
   id: string;
@@ -168,6 +178,7 @@ export interface WorkMateRecord {
   mainThreadId: string;
   isDefault: boolean;
   canObserve?: boolean;
+  activity?: 'running' | 'queued' | 'watching';
 }
 
 export type WorkMateFlowMode = 'queue' | 'interrupt_and_steer';

@@ -86,6 +86,11 @@ export function supportsAcpObservation(member: MemberRecord) {
   return /^(agy|gemini(?:-cli)?)(?:\.(?:cmd|exe))?$/i.test(path.basename(command));
 }
 
+export function supportsAcpRework(member: MemberRecord) {
+  const command = typeof member.config.command === 'string' ? member.config.command : 'agy';
+  return member.driverKind === 'acp-stdio' && /^(agy)(?:\.(?:cmd|exe))?$/i.test(path.basename(command));
+}
+
 export class AcpStdioDriver implements AgentDriver {
   public readonly kind = 'acp-stdio' as const;
   private readonly activeClients = new Map<string, { rpc: JsonRpcStdioClient; sessionId: string }>();
@@ -99,13 +104,14 @@ export class AcpStdioDriver implements AgentDriver {
   private async openInitializedAcp(
     member: MemberRecord,
     cwd: string,
-    readOnly = false
+    readOnly = false,
+    workspaceOnly = false
   ): Promise<{ rpc: JsonRpcStdioClient; capabilities: Record<string, any> }> {
     const bin = this.resolveBinary(member);
     if (!fs.existsSync(bin)) {
       throw new Error(`未找到本机 ACP 运行端可执行文件: ${bin}`);
     }
-    const effectiveCwd = !readOnly &&
+    const effectiveCwd = !readOnly && !workspaceOnly &&
       typeof member.config.defaultCwd === 'string' && member.config.defaultCwd.trim()
         ? member.config.defaultCwd.trim()
         : cwd;
@@ -113,7 +119,8 @@ export class AcpStdioDriver implements AgentDriver {
       Array.isArray(member.config.args) && member.config.args.length > 0
         ? member.config.args.map(String)
         : resolveDefaultAcpArgs(bin);
-    if (readOnly) {
+    if (workspaceOnly && !supportsAcpRework(member)) throw new Error('执行端暂未提供工作区返工权限');
+    if (readOnly || workspaceOnly) {
       if (!supportsAcpObservation(member)) throw new Error('该 ACP 驱动无法安全巡检');
       const base = path.basename(bin).toLowerCase();
       args = base.startsWith('gemini')
@@ -205,7 +212,7 @@ export class AcpStdioDriver implements AgentDriver {
   }
 
   public async ensureSession(input: SessionBindingInput): Promise<EnsuredSession> {
-    const { rpc, capabilities } = await this.openInitializedAcp(input.member, input.cwd, input.readOnly);
+    const { rpc, capabilities } = await this.openInitializedAcp(input.member, input.cwd, input.readOnly, input.workspaceOnly);
     const mcpServers = buildAcpMcpServers(input.mcpServers);
     try {
       const canResume = capabilities?.agentCapabilities?.loadSession !== false;
@@ -241,7 +248,7 @@ export class AcpStdioDriver implements AgentDriver {
     input: TurnDispatchInput,
     onEvent?: (ev: TurnStreamEvent) => void
   ): Promise<TurnExecutionResult> {
-    const { rpc } = await this.openInitializedAcp(input.member, input.cwd, input.readOnly);
+    const { rpc } = await this.openInitializedAcp(input.member, input.cwd, input.readOnly, input.workspaceOnly);
     const mcpServers = buildAcpMcpServers(input.mcpServers);
     const timeoutMs = input.timeoutMs ?? 10 * 60_000;
     let sessionId = input.nativeSessionId;
@@ -250,7 +257,7 @@ export class AcpStdioDriver implements AgentDriver {
     let text = '';
 
     rpc.onRequest = async (method, params) => {
-      if (input.readOnly) {
+      if (input.readOnly || input.workspaceOnly) {
         if (method === 'session/request_permission') return { outcome: { outcome: 'cancelled' } };
         throw new Error('巡检回合仅允许读取已提供的产物');
       }
@@ -265,7 +272,7 @@ export class AcpStdioDriver implements AgentDriver {
 
     try {
       let session;
-      if (input.readOnly) {
+      if (input.readOnly || input.workspaceOnly) {
         session = await callSessionWithMcpFallback(rpc, 'session/new', { cwd: input.cwd }, []);
         sessionId = String(session?.sessionId || '');
         if (!sessionId) throw new Error('ACP 未建立独立巡检会话');
@@ -285,6 +292,15 @@ export class AcpStdioDriver implements AgentDriver {
           if (!effort || !optionValues(effort).some(o=>o.value===input.member.inference!.effort)) throw new Error('执行端已调整此模型支持的推理强度，请重新选择');
           await rpc.call('session/set_config_option',{sessionId,configId:effort.id,value:input.member.inference.effort},12000);
         }
+      }
+
+      if (input.workspaceOnly) {
+        const mode = acpOptions(session).find(option => option.category === 'mode');
+        if (mode && optionValues(mode).some(option => option.value === 'accept-edits')) {
+          await rpc.call('session/set_config_option', { sessionId, configId: mode.id, value: 'accept-edits' }, 12_000);
+        } else if (session?.modes?.availableModes?.some((option: { id: string }) => option.id === 'accept-edits')) {
+          await rpc.call('session/set_mode', { sessionId, modeId: 'accept-edits' }, 12_000);
+        } else throw new Error('执行端未确认工作区返工模式');
       }
 
       this.activeClients.set(input.attemptId, { rpc, sessionId });

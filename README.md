@@ -147,7 +147,7 @@ node dist/node-runner/index.mjs
 
 ### Remote WorkMate checks and reviews
 
-For an existing Antigravity native bridge member, configure `~/.config/duolawork-desktop/remote-observers.json` on the DuolaWork server as `{"member ID":"SSH host alias"}`. The alias needs an existing non-interactive SSH connection to a host with a signed-in `/usr/local/bin/agy` that supports streaming JSON and strict tool permissions. The member's Mate can run periodic checks and completion reviews independently. The DuolaWork server schedules each wake-up, and the remote runtime reviews a copy of the relevant evidence in a fresh session.
+For an Antigravity native bridge member, open its Mate and choose **Remote wake-up settings**. Enter the SSH host alias configured on the DuolaWork server and the absolute path to the signed-in `agy` executable. The host must accept non-interactive SSH and the CLI must support streaming JSON and strict permissions. Existing `remote-observers.json` entries are imported on startup. Schedule periodic checks, completion reviews, or both. The running DuolaWork service triggers the work; the configured remote runtime receives only relevant evidence for each check.
 
 ## Current scope & honest boundaries
 

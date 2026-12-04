@@ -318,3 +318,116 @@ test('Authorized revisions stay in the local drafting scope and stop after three
     assert.equal(fs.readFileSync(path.join(workspace, 'report.md'), 'utf8'), '# 第 3 版报告');
   } finally { await app.close(); fs.rmSync(temp, { recursive: true, force: true }); }
 });
+
+test('Main and Mate stage complete file trees and preserve binary, large, and concurrent changes', async () => {
+  const { app, temp, workspace } = setup();
+  const writerEntered = latch();
+  const release = latch();
+  let primary: Promise<unknown> | undefined;
+  try {
+    for (let i = 0; i < 110; i++) fs.writeFileSync(path.join(workspace, 'input-' + i + '.txt'), String(i));
+    fs.writeFileSync(path.join(workspace, 'chart.png'), Buffer.from([1, 2, 3]));
+    fs.writeFileSync(path.join(workspace, 'obsolete.txt'), 'old');
+    const main = app.threads.createThread({ title: 'Main', activeOwnerMemberId: 'writer', workspacePath: workspace });
+    const mate = app.workmates.create(main.id, { title: 'Mate', memberId: 'reviewer' });
+    app.registry.mockDriver.handlers.set('writer', async input => {
+      assert.notEqual(input.cwd, workspace);
+      assert.equal(fs.readFileSync(path.join(input.cwd, 'input-109.txt'), 'utf8'), '109');
+      fs.writeFileSync(path.join(input.cwd, 'chart.png'), Buffer.from([4, 5, 6]));
+      fs.writeFileSync(path.join(input.cwd, 'export.csv'), Buffer.alloc(800_000, 0x31));
+      fs.writeFileSync(path.join(input.cwd, 'bundle.zip'), Buffer.from([20, 42, 0]));
+      fs.unlinkSync(path.join(input.cwd, 'obsolete.txt'));
+      writerEntered.resolve();
+      await release.promise;
+      return { text: '已交付' };
+    });
+    app.registry.mockDriver.handlers.set('reviewer', async input => {
+      fs.writeFileSync(path.join(input.cwd, 'chart.png'), Buffer.from([7, 8, 9]));
+      fs.writeFileSync(path.join(input.cwd, 'obsolete.txt'), 'peer version');
+      return { text: '已交付' };
+    });
+    primary = app.threads.sendUserMessage({ threadId: main.id, body: '请生成 CSV 和图表' });
+    await Promise.race([writerEntered.promise, primary]);
+    await app.threads.sendUserMessage({ threadId: mate.thread.id, body: '修订图表' });
+    release.resolve();
+    await primary;
+    assert.deepEqual(fs.readFileSync(path.join(workspace, 'chart.png')), Buffer.from([7, 8, 9]));
+    const [conflict] = app.workmates.workspaceConflicts(main.id);
+    assert.deepEqual(fs.readFileSync(path.join(workspace, conflict.path)), Buffer.from([4, 5, 6]));
+    assert.equal(app.workmates.compareConflict(main.id, conflict.path).proposed.editable, false);
+    assert.deepEqual(fs.readFileSync(path.join(workspace, 'export.csv')), Buffer.alloc(800_000, 0x31));
+    assert.deepEqual(fs.readFileSync(path.join(workspace, 'bundle.zip')), Buffer.from([20, 42, 0]));
+    assert.equal(fs.readFileSync(path.join(workspace, 'obsolete.txt'), 'utf8'), 'peer version');
+    assert.match(app.workmates.execution(main.id)!.body, /已有新改动，保留原件/);
+  } finally {
+    release.resolve();
+    await primary?.catch(() => {});
+    await app.close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('Natural assignments appear in the default or named Mate and a blocked card does not delay another', async () => {
+  const { app, temp, workspace } = setup();
+  try {
+    const { url } = await app.listen(0);
+    const main = app.threads.createThread({ title: 'Main', activeOwnerMemberId: 'writer', workspacePath: workspace });
+    const custom = app.workmates.create(main.id, { title: '调研', memberId: 'reviewer' }).thread;
+    const mate = app.workmates.list(main.id).find(item => item.isDefault)!.thread;
+    const scopes: string[] = [];
+    app.registry.mockDriver.handlers.set('writer', async input => {
+      if (input.scopeKey.startsWith('step:')) {
+        scopes.push(input.scopeKey);
+        if (input.prompt.includes('独立目标甲')) return { text: '<duolawork_blocked>等人确认数据口径</duolawork_blocked>' };
+        assert.doesNotMatch(input.prompt, /独立目标甲/);
+        return { text: '已交付第二项' };
+      }
+      return { text: '已派出三项。<duolawork_task>' + JSON.stringify([
+        { title: '甲任务', goal: '独立目标甲' },
+        { title: '乙任务', goal: '独立目标乙' },
+        { title: '调研任务', goal: '独立目标丙', mateThreadId: '调研' }
+      ]) + '</duolawork_task>' };
+    });
+    app.registry.mockDriver.handlers.set('reviewer', async () => ({ text: '调研交付' }));
+    await app.threads.sendUserMessage({ threadId: main.id, body: '请异步派三个任务，其中第三个交给调研 Mate' });
+    await until(() => {
+      const byTitle = Object.fromEntries(app.tasks.listTasks({ sourceThreadId: main.id }).map(task => [task.title, task]));
+      assert.equal(app.tasks.listRuns(byTitle['甲任务'].id)[0]?.status, 'waiting_user');
+      assert.equal(app.tasks.listRuns(byTitle['乙任务'].id)[0]?.status, 'completed');
+      assert.equal(app.tasks.listRuns(byTitle['调研任务'].id)[0]?.status, 'completed');
+    });
+    const family = await (await fetch(url + '/api/v2/threads/' + main.id + '/workmates')).json();
+    assert.equal(family.tasks.find((task: any) => task.title === '甲任务').mateThreadId, mate.id);
+    assert.equal(family.tasks.find((task: any) => task.title === '乙任务').mateThreadId, mate.id);
+    assert.equal(family.tasks.find((task: any) => task.title === '调研任务').mateThreadId, custom.id);
+    assert.equal(new Set(scopes).size, 2);
+  } finally {
+    await app.close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('Remote wake-up configuration is persisted per member and can be disabled', async () => {
+  const { app, temp, options } = setup();
+  let reopened: DuolaWorkApp | undefined;
+  try {
+    app.db.upsertMember({ id: 'remote', name: 'Remote', platformId: 'antigravity', driverKind: 'remote-bridge', location: 'remote-bridge',
+      status: 'ready', statusMessage: '', config: { remoteMode: 'native-runtime' },
+      capabilities: { supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: false, maxConcurrentRuns: 1 } });
+    const main = app.threads.createThread({ title: 'Main', activeOwnerMemberId: 'remote' });
+    const { url } = await app.listen(0);
+    const endpoint = url + '/api/v2/members/remote/remote-observer';
+    const save = (values: object) => fetch(endpoint, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) });
+    assert.equal((await save({ sshHost: '-oBad', command: '/opt/bin/agy' })).status, 400);
+    assert.equal((await save({ sshHost: 'remote-host', command: '/opt/bin/agy' })).status, 200);
+    assert.equal(app.workmates.list(main.id)[0].canObserve, true);
+    reopened = new DuolaWorkApp(options);
+    assert.deepEqual(reopened.db.getRemoteObserver('remote'), { sshHost: 'remote-host', command: '/opt/bin/agy' });
+    assert.equal((await save({ enabled: false })).status, 200);
+    assert.equal(reopened.workmates.list(main.id)[0].canObserve, false);
+  } finally {
+    await reopened?.close();
+    await app.close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

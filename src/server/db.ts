@@ -229,6 +229,11 @@ export class DuolaWorkDatabase {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS v2_workmate_task_mates (
+        task_id TEXT PRIMARY KEY REFERENCES v2_tasks(id) ON DELETE CASCADE,
+        mate_thread_id TEXT NOT NULL REFERENCES v2_workmates(thread_id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS v2_task_runs (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL REFERENCES v2_tasks(id) ON DELETE CASCADE,
@@ -661,11 +666,38 @@ export class DuolaWorkDatabase {
     return this.getMember(member.id)!;
   }
 
+  public getRemoteObserver(memberId: string): import('../shared/types.js').RemoteObserverConfig | null {
+    return this.getSetting('member.remote-observer:' + memberId, null);
+  }
+
+  public setRemoteObserver(memberId: string, value: import('../shared/types.js').RemoteObserverConfig | null) {
+    this.setSetting('member.remote-observer:' + memberId, value);
+  }
+
+  private observedMember(member: MemberRecord): MemberRecord {
+    if (member.driverKind !== 'remote-bridge' || member.platformId !== 'antigravity') return member;
+    const remoteObserver = this.getRemoteObserver(member.id);
+    const { remoteObserver: _stored, ...config } = member.config;
+    return { ...member, config: remoteObserver ? { ...config, remoteObserver } : config };
+  }
+
+  public importRemoteObservers() {
+    try {
+      const file = path.join(os.homedir(), '.config', 'duolawork-desktop', 'remote-observers.json');
+      const legacy = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+      for (const [memberId, sshHost] of Object.entries(legacy)) {
+        if (typeof sshHost !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(sshHost)) continue;
+        this.sqlite.prepare('INSERT OR IGNORE INTO v2_settings (key,value_json,updated_at) VALUES (?,?,?)')
+          .run('member.remote-observer:' + memberId, JSON.stringify({ sshHost, command: '/usr/local/bin/agy' }), new Date().toISOString());
+      }
+    } catch { /* Older installations may not have a remote observer file. */ }
+  }
+
   public getMember(id: string): MemberRecord | null {
     const row = this.sqlite
       .prepare(`SELECT * FROM v2_members WHERE id = ?`)
       .get(id) as Record<string, unknown> | undefined;
-    return row ? mapMemberRow(row) : null;
+    return row ? this.observedMember(mapMemberRow(row)) : null;
   }
 
   public listMembers(): MemberRecord[] {
@@ -674,7 +706,7 @@ export class DuolaWorkDatabase {
         SELECT value FROM json_each(COALESCE((SELECT value_json FROM v2_settings WHERE key='archived_member_ids'),'[]'))
       ) ORDER BY created_at ASC, id ASC`)
       .all() as Record<string, unknown>[];
-    return rows.map(mapMemberRow);
+    return rows.map(row => this.observedMember(mapMemberRow(row)));
   }
 
   public getSetting<T>(key: string, fallback: T): T {

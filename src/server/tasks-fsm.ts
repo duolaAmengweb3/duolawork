@@ -688,7 +688,7 @@ export class TaskEngine {
         '请按实际成果提交。交付文件请先保存到约定目录；总目标明确给出完整文本时，在 step_submit_result 的 material 结果中用 expectedText 保留原文供系统读回核对；外部操作请在 step_submit_result 的 outcome 中声明 external，可提供目标资源只读 GET 和预期字段以便系统核对。外部操作结果未知时勿再次执行。无法调用提交工具时，在正文后另起一行用 <duolawork_outcome> 包含同一份 JSON 结果要求，再以 </duolawork_outcome> 结束。',
         ...(this.outcomes.get(step.id) ? ['本步约定的交付要求：'+JSON.stringify(this.outcomes.get(step.id)!.spec)] : [])
       ];
-      if (stageRoot) promptLines.push('本次步骤使用共享目录的文本文件副本。使用相对路径修改，新产物与冲突稿会在步骤交付后发布到共享目录。');
+      if (stageRoot) promptLines.push('本次步骤使用共享目录的独立副本。使用相对路径修改，新产物与冲突稿会在步骤交付后发布到共享目录。');
       const linkedMaterialsDigest =
         this.space?.getTaskLinkedMaterialsDigest(task.id, task.sourceThreadId, {
           includeLocalPaths: worker.location === 'local' || worker.location === 'local-node'
@@ -835,6 +835,10 @@ export class TaskEngine {
           throw new Error('共享文件发布失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message);
         }
       }
+      if (staging && subStatus === 'blocked' && staging.retainDraft()) {
+        keepStaging = true;
+        subContent += '\n\n未发布草稿保留在 ' + staging.cwd;
+      }
       const cleanedDeliverable = cleanDeliverableText(subContent);
 
       let commitSha: string | null = null;
@@ -906,7 +910,11 @@ export class TaskEngine {
       // Automatically wake pinned `task.leadMemberId` in per-run `task.leadSessionKey` to review!
       await this.runLeadStepReview(task, run, this.getStep(step.id)!, submission);
     } catch (err) {
-      const msg = (err as Error).message || '执行发生未知错误';
+      let msg = (err as Error).message || '执行发生未知错误';
+      if (staging && !keepStaging && staging.retainDraft()) {
+        keepStaging = true;
+        msg += '\n\n未发布草稿保留在 ' + staging.cwd;
+      }
       const curRun = this.getRun(runId);
       const curStep = step ? this.getStep(step.id) : this.getStep(stepId);
       if (curRun?.status === 'canceled' || curStep?.status === 'canceled') {

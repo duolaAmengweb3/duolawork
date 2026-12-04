@@ -145,7 +145,7 @@ node dist/node-runner/index.mjs
 
 ### WorkMate 远端检查与验收
 
-对已接入的 Antigravity 原生桥接成员，可在运行 DuolaWork 服务的机器上设置 `~/.config/duolawork-desktop/remote-observers.json`，格式为 `{"成员 ID":"SSH 主机别名"}`。SSH 别名须能以已有授权免交互连接运行端，运行端须已登录 `/usr/local/bin/agy` 并支持流式 JSON 和严格工具权限。在该成员的 Mate 中可以分别安排定时检查和完工验收。运行端收到本次执行相关的证据副本，使用独立会话返回结论。唤醒由 DuolaWork 服务调度。
+对已接入的 Antigravity 原生桥接成员，在其 Mate 中打开「远端唤醒设置」，填写运行 DuolaWork 服务的机器上可免交互连接的 SSH 主机别名，以及已登录的远端 `agy` 绝对路径。执行端须支持流式 JSON 和严格工具权限。旧版 `remote-observers.json` 的设置会在启动时迁移。运行中的 DuolaWork 服务负责调度，远端收到与该次检查或验收相关的证据副本。
 
 ## 当前边界
 

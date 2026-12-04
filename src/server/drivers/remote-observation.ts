@@ -1,9 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import readline from 'node:readline';
-import type { MemberRecord } from '../../shared/types.js';
+import { acceptsRemoteObserver, type MemberRecord, type RemoteObserverConfig } from '../../shared/types.js';
 import { stopProcessGroup } from './process-stop.js';
 import { emptyUnobservableUsage, progressOnOutput, redactSecrets, type TurnDispatchInput, type TurnExecutionResult, type TurnStreamEvent } from './types.js';
 
@@ -15,16 +12,16 @@ const settings = JSON.stringify({
   }
 });
 
-export function remoteObservationSshHost(member: MemberRecord) {
-  if (member.driverKind !== 'remote-bridge' || member.platformId !== 'antigravity' ||
-      member.config.remoteMode !== 'native-runtime') return null;
-  try {
-    const config = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.config', 'duolawork-desktop', 'remote-observers.json'), 'utf8'));
-    const host = config[member.id];
-    return typeof host === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(host) ? host : null;
-  } catch {
-    return null;
-  }
+export function parseRemoteObserver(value: unknown): RemoteObserverConfig | null {
+  if (!value || typeof value !== 'object') return null;
+  const { sshHost, command } = value as Partial<RemoteObserverConfig>;
+  if (typeof sshHost !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(sshHost)
+      || typeof command !== 'string' || (!/^\/[a-zA-Z0-9_./-]+$/.test(command) || !command.endsWith('/agy'))) return null;
+  return { sshHost, command };
+}
+
+export function remoteObservationConfig(member: MemberRecord) {
+  return acceptsRemoteObserver(member) ? parseRemoteObserver(member.config.remoteObserver) : null;
 }
 
 type ObservationEvent = {
@@ -37,16 +34,16 @@ export class RemoteObservation {
   private readonly active = new Map<string, ChildProcessWithoutNullStreams>();
 
   public async run(input: TurnDispatchInput, onEvent?: (event: TurnStreamEvent) => void): Promise<TurnExecutionResult> {
-    const host = remoteObservationSshHost(input.member);
-    if (!input.readOnly || !host) throw new Error('远端成员尚未配置只读巡检连接');
+    const config = remoteObservationConfig(input.member);
+    if ((!input.readOnly && !input.workspaceOnly) || !config) throw new Error('远端成员尚未配置只读巡检连接');
     const timeoutSeconds = Math.ceil(Math.min(input.timeoutMs ?? 600_000, 30 * 60_000) / 1000);
     // The prompt travels over stdin. The remote shell evaluates only this fixed launcher.
     const setup = 'umask 077; dir=$(mktemp -d /tmp/duolawork-review.XXXXXXXX) || exit; cd "$dir" || exit; ' +
-      `trap 'rmdir "$dir" 2>/dev/null || true' EXIT; timeout ${timeoutSeconds}s /usr/local/bin/agy ` +
+      `trap 'rmdir "$dir" 2>/dev/null || true' EXIT; timeout ${timeoutSeconds}s ${config.command} ` +
       `--sandbox --disable-slash-commands --settings '${settings}' --input-format stream-json --output-format stream-json`;
     const child = spawn('/usr/bin/ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
       '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2',
-      '-o', 'ClearAllForwardings=yes', '-o', 'ForwardAgent=no', host, setup], { detached: true });
+      '-o', 'ClearAllForwardings=yes', '-o', 'ForwardAgent=no', config.sshHost, setup], { detached: true });
     this.active.set(input.attemptId, child);
     const reader = readline.createInterface({ input: child.stdout });
     let restricted = false;
@@ -75,7 +72,8 @@ export class RemoteObservation {
           } else if (message.event === 'step_update') progress();
           else if (message.event === 'result') receipt = message.result;
         });
-        const prompt = '请直接给出核对结论。以下输入已经包含可用证据。无需调用工具、编写计划或生成文件。\n\n' + input.prompt;
+        const prompt = (input.workspaceOnly ? '根据已提供的原稿和反馈直接输出修订结果，不使用工具。'
+          : '请直接给出核对结论。以下输入已经包含可用证据。无需调用工具、编写计划或生成文件。') + '\n\n' + input.prompt;
         child.stdin.end(JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n');
       });
       if (receipt?.status !== 'SUCCESS' || !receipt.response?.trim()) {

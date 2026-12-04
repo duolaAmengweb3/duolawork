@@ -149,6 +149,14 @@ export function listWorkMateFiles(workspace: string | null) {
   return files;
 }
 
+export function describeWorkMateFile(workspace: string, relative: string) {
+  try {
+    return { ...readWorkMateFile(workspace, relative), editable: true };
+  } catch {
+    return { path: relative, content: null, baseSha256: null, editable: false };
+  }
+}
+
 interface StageData {
   root: string;
   cwd: string;
@@ -156,28 +164,130 @@ interface StageData {
   writer: string;
 }
 
+function entryVersion(file: string) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (stat.isSymbolicLink()) return 'link:' + fs.readlinkSync(file);
+  if (!stat.isFile()) return 'special';
+  const descriptor = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const hash = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(256 * 1024);
+    let bytes: number;
+    while ((bytes = fs.readSync(descriptor, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, bytes));
+    return hash.digest('hex');
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+function inside(root: string, target: string) {
+  const relative = path.relative(root, target);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+function safeLink(root: string, file: string, link: string) {
+  return !path.isAbsolute(link) && inside(root, path.resolve(path.dirname(file), link));
+}
+
+function scanStage(root: string, visit: (relative: string, entry: fs.Dirent) => void, copying = false, dir = '') {
+  for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+    if (entry.name.toLowerCase() === '.git' && (!copying || !entry.isDirectory())) continue;
+    const relative = path.join(dir, entry.name);
+    visit(relative, entry);
+    if (entry.isDirectory()) scanStage(root, visit, copying, relative);
+  }
+}
+
+function safeParent(root: string, relative: string, create: boolean) {
+  let parent = root;
+  for (const segment of relative.split(path.sep).slice(0, -1)) {
+    parent = path.join(parent, segment);
+    let info = fs.lstatSync(parent, { throwIfNoEntry: false });
+    if (!info) {
+      if (!create) return false;
+      fs.mkdirSync(parent);
+      info = fs.lstatSync(parent);
+    }
+    if (!info.isDirectory()) throw new Error('共享目录路径已变化：' + parent);
+  }
+  return true;
+}
+
+function publishStageEntry(root: string, cwd: string, relative: string, expected: string | null, version: string, writer: string, identity: string) {
+  safeParent(root, relative, true);
+  const target = path.join(root, relative);
+  const draft = path.join(cwd, relative);
+  const link = version.startsWith('link:') ? version.slice(5) : null;
+  if (link !== null && !safeLink(root, target, link)) throw new Error('生成的链接指向共享目录外：' + relative);
+  const temporary = path.join(path.dirname(target), '.workmate-' + randomUUID());
+  if (link === null) fs.copyFileSync(draft, temporary, fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL);
+  else fs.symlinkSync(link, temporary);
+  try {
+    const actual = entryVersion(target);
+    if (actual === version) return { path: relative, baseSha256: version, conflict: false };
+    if (expected === actual) {
+      if (actual !== null) fs.renameSync(temporary, target);
+      else {
+        try { fs.linkSync(temporary, target); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          return preserve();
+        }
+      }
+      return { path: relative, baseSha256: version, conflict: false };
+    }
+    return preserve();
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+
+  function preserve() {
+    const { dir, name, ext } = path.parse(target);
+    const label = writer.replace(/[^\p{L}\p{N}_-]/gu, '-').slice(0, 24) || 'mate';
+    let conflict = path.join(dir, `${name}.conflict-${label}-${identity}${ext}`);
+    const prior = entryVersion(conflict);
+    if (prior === version) return { path: path.relative(root, conflict), baseSha256: version, conflict: true };
+    if (prior !== null) conflict = path.join(dir, `${name}.conflict-${label}-${randomUUID().slice(0, 8)}${ext}`);
+    fs.linkSync(temporary, conflict);
+    return { path: path.relative(root, conflict), baseSha256: version, conflict: true };
+  }
+}
+
 export function stageWorkMateWorkspace(db: DuolaWorkDatabase, attemptId: string, workspace: string, writer: string) {
   const root = fs.realpathSync(workspace);
-  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'duolawork-mate-')));
-  const base = new Map<string, string>();
+  const drafts = path.join(os.homedir(), '.config', 'duolawork-desktop', 'workspace-drafts');
+  const parent = inside(root, drafts) ? os.tmpdir() : drafts;
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  if (inside(root, fs.realpathSync(parent))) throw new Error('无法在共享目录之外创建工作副本');
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'duolawork-mate-')));
+  const base: StageData['base'] = [];
   try {
-    for (const file of listWorkMateFiles(root)) {
-      if (file.size > maxFileBytes) continue;
-      const source = readWorkMateFile(root, file.path);
-      if (source.content === null || source.baseSha256 === null) continue;
-      const stagedPath = path.join(cwd, file.path);
-      fs.mkdirSync(path.dirname(stagedPath), { recursive: true });
-      fs.writeFileSync(stagedPath, source.content);
-      base.set(file.path, source.baseSha256);
-    }
+    scanStage(root, (relative, entry) => {
+      const source = path.join(root, relative);
+      const destination = path.join(cwd, relative);
+      if (entry.isDirectory()) {
+        fs.mkdirSync(destination);
+        return;
+      }
+      if (entry.isSymbolicLink()) {
+        const link = fs.readlinkSync(source);
+        if (!safeLink(root, source, link)) return;
+        fs.symlinkSync(link, destination);
+      } else if (entry.isFile()) {
+        fs.copyFileSync(source, destination, fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL);
+      } else return;
+      if (!relative.split(path.sep).some(segment => segment.toLowerCase() === '.git')) {
+        base.push([relative, entryVersion(destination)!]);
+      }
+    }, true);
+    const stage = { root, cwd, base, writer };
+    db.setSetting('workmate.stage:' + attemptId, stage);
+    return openStage(db, attemptId, stage);
   } catch (error) {
     fs.rmSync(cwd, { force: true, recursive: true });
     throw error;
   }
-  const stage = { root, cwd, base: [...base], writer };
-  try { db.setSetting('workmate.stage:' + attemptId, stage); }
-  catch (error) { fs.rmSync(cwd, { force: true, recursive: true }); throw error; }
-  return openStage(db, attemptId, stage);
 }
 
 export function getWorkMateStage(db: DuolaWorkDatabase, attemptId: string) {
@@ -188,35 +298,68 @@ export function getWorkMateStage(db: DuolaWorkDatabase, attemptId: string) {
 function openStage(db: DuolaWorkDatabase, attemptId: string, data: StageData) {
   const { root, cwd, writer } = data;
   const base = new Map(data.base);
-  return {
-    cwd,
-    publish() {
-      if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error('暂存目录不可读');
-      return listWorkMateFiles(cwd).flatMap(file => {
-        if (file.size > maxFileBytes) return [];
-        const draft = readWorkMateFile(cwd, file.path);
-        const baseline = base.get(file.path) ?? null;
-        if (draft.content === null || draft.baseSha256 === baseline) return [];
-        let parent = root;
-        const segments = file.path.split(path.sep).slice(0, -1);
-        for (const segment of segments) {
-          parent = path.join(parent, segment);
-          if (!fs.existsSync(parent)) fs.mkdirSync(parent);
-          if (fs.realpathSync(parent) !== parent || !fs.statSync(parent).isDirectory()) throw new Error('工作目录已变化：' + parent);
-        }
-        const published = writeWorkMateFile(root, file.path, baseline, draft.content, writer, digest(attemptId).slice(0, 12));
-        recordWorkMateFileChange(db, root, file.path, published);
-        return [published];
+  const identity = digest(attemptId).slice(0, 12);
+  let publicationFinished = false;
+  function retainDraft() {
+    if (!fs.existsSync(cwd)) return false;
+    let changed = false;
+    let found = 0;
+    try {
+      scanStage(cwd, (relative, entry) => {
+        if (entry.isDirectory()) return;
+        found++;
+        if (!changed && entryVersion(path.join(cwd, relative)) !== base.get(relative)) changed = true;
       });
+    } catch { changed = true; }
+    if (!changed && found === base.size) return false;
+    try { db.setSetting('workmate.stage-error:' + attemptId, true); } catch { /* Leave the files intact. */ }
+    return true;
+  }
+  return {
+    cwd, root,
+    publish() {
+      if (!fs.lstatSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error('暂存目录不可读');
+      const current = new Map<string, string>();
+      scanStage(cwd, (relative, entry) => {
+        if (entry.isDirectory()) return;
+        const version = entryVersion(path.join(cwd, relative));
+        if (version === 'special') throw new Error('暂存目录含无法发布的特殊文件：' + relative);
+        if (version !== null) current.set(relative, version);
+      });
+      const published: Array<{ path: string; conflict: boolean; removed?: boolean; deletionConflict?: boolean }> = [];
+      for (const [relative, version] of current) {
+        const baseline = base.get(relative) ?? null;
+        if (version === baseline) continue;
+        const result = publishStageEntry(root, cwd, relative, baseline, version, writer, identity);
+        recordWorkMateFileChange(db, root, relative, result);
+        published.push(result);
+      }
+      for (const [relative, baseline] of base) {
+        if (current.has(relative) || !safeParent(root, relative, false)) continue;
+        const target = path.join(root, relative);
+        const actual = entryVersion(target);
+        if (actual === null) continue;
+        if (actual !== baseline) {
+          published.push({ path: relative, conflict: false, deletionConflict: true });
+          continue;
+        }
+        fs.unlinkSync(target);
+        published.push({ path: relative, conflict: false, removed: true });
+      }
+      publicationFinished = true;
+      return published;
     },
+    retainDraft,
     markFailed() { db.setSetting('workmate.stage-error:' + attemptId, true); },
     clear() {
+      if (!publicationFinished && retainDraft()) return;
       fs.rmSync(cwd, { force: true, recursive: true });
       db.sqlite.prepare('DELETE FROM v2_settings WHERE key = ?').run('workmate.stage:' + attemptId);
     }
   };
 }
 
-export function workMateFilesNote(files: Array<{ path: string; conflict: boolean }>) {
-  return files.length ? '\n\n共享文件\n' + files.map(file => '- ' + file.path + (file.conflict ? '（冲突保留稿）' : '')).join('\n') : '';
+export function workMateFilesNote(files: Array<{ path: string; conflict: boolean; removed?: boolean; deletionConflict?: boolean }>) {
+  return files.length ? '\n\n共享文件\n' + files.map(file => '- ' + file.path +
+    (file.deletionConflict ? '（已有新改动，保留原件）' : file.removed ? '（已移除）' : file.conflict ? '（冲突保留稿）' : '')).join('\n') : '';
 }

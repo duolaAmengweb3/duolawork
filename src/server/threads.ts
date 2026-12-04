@@ -23,7 +23,7 @@ import {
   type HandoffEngine
 } from './handoff.js';
 import type { SpaceStore } from './space.js';
-import { getWorkMateStage, stageWorkMateWorkspace, workMateFilesNote } from './workmate-workspace.js';
+import { getWorkMateStage, stageWorkMateWorkspace, workMateFilesNote, readWorkMateFile, writeWorkMateFile } from './workmate-workspace.js';
 import {
   isExcludedClaudeVps,
   resolveEffectiveDriverKind,
@@ -71,6 +71,10 @@ const previousRecipientSql = `(
   WHERE u.thread_id = m.thread_id AND u.seq < m.seq AND u.author_kind = 'user'
   ORDER BY u.seq DESC LIMIT 1
 )`;
+
+function stripReceiptTaskActions(text: string) {
+  return actionBlocks(text, /<duolawork_(?:task|ask)>([\s\S]*?)<\/duolawork_(?:task|ask)>/gi).cleaned;
+}
 
 const workMateTools: DynamicToolDefinition[] = [
   { name: 'workmate_context', description: '读取主会话或同组 Mate 最近的对话与执行状态。', inputSchema: {
@@ -120,7 +124,7 @@ export class ThreadEngine {
   public actionHandler?: StructuredActionHandler;
   public workMateContext?: (threadId: string) => string;
   public workMateWorkspace?: (threadId: string) => string | null;
-  public stageWorkMatePath?: (threadId: string, transferred: boolean) => string | null;
+  public stageWorkMatePath?: (threadId: string) => string | null;
 
   constructor(
     private readonly db: DuolaWorkDatabase,
@@ -1065,17 +1069,20 @@ export class ThreadEngine {
           }可附带 <duolawork_folder path="目录/子目录" />、<duolawork_file name="任意文件.csv" folder="可选目录" encoding="utf8|base64">内容</duolawork_file>、<duolawork_artifact title="标题.md" folder="可选目录">正文</duolawork_artifact>、<duolawork_link title="标题" url="https://..." folder="可选目录">备注</duolawork_link>。普通回答直接输出自然语言，切勿输出内部调试词。${compactBridgeGuard}]`
         : '';
 
-    const stagedRoot = !observing && ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind)
-      ? this.stageWorkMatePath?.(thread.id, input.workMate === 'message' || revising) : null;
+    const remoteRevision = revising && targetMember.driverKind === 'remote-bridge';
+    const stagedRoot = !observing && (remoteRevision || ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind))
+      ? this.stageWorkMatePath?.(thread.id) : null;
     const formatPromptForDriver = (packet: BuiltHandoffPacket): string => {
       if (observing) return cleanBody;
+      if (remoteRevision) return cleanBody + '\n\n若修订现有共享文本，分别输出 <duolawork_edit>{"path":"原稿相对路径","content":"修订后的完整正文"}</duolawork_edit>。若原稿证据不全，说明缺失内容。';
       if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径修订，完成后工作台会发布变更。';
       const parts: string[] = [];
       if (protocolBrief) parts.push(protocolBrief);
       if (spaceMaterialsSummary) parts.push(`[协作空间资料]\n${spaceMaterialsSummary}`);
       const workMate = this.workMateContext?.(thread.id);
-      if (workMate) parts.push(`[WorkMate] ${workMate}\n用户明确要求巡检或验收主会话这次执行时，使用 workmate_watch，巡检与验收可分别安排。成员工具不可用时可输出 <duolawork_watch>{"targetMessageId":"主会话的执行ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch> 并按实际回执确认。普通回复无需输出这些控制标记。`);
-      if (stagedRoot) parts.push('本轮从独立副本读取、修改和生成文本交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
+      if (workMate) parts.push(`[WorkMate] ${workMate}\n用户明确要求巡检或验收主会话这次执行时，使用 workmate_watch，巡检与验收可分别安排。成员工具不可用时可输出 <duolawork_watch>{"targetMessageId":"主会话的执行ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch> 并按实际回执确认。派单时使用 task_create_or_update 或 <duolawork_task>。用户明确指定同组 Mate 时在任务参数里填 mateThreadId。主会话派出的任务默认展示在主 Mate。普通回复无需输出这些控制标记。`);
+      if (input.isTaskReceipt) parts.push('这是系统返回的任务交付。请向用户汇总结果，本轮无新派单授权。');
+      if (stagedRoot) parts.push('本轮从独立副本读取、修改和生成交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
       else if (workMate) parts.push('共享文件并行修改使用 workmate_file_read / workmate_file_write 并回传读取的 baseSha256。');
       parts.push(packet.fullPrompt);
       if (driverActionHint) parts.push(driverActionHint);
@@ -1108,7 +1115,8 @@ export class ThreadEngine {
 
     const dynamicTools = observing || revising
       ? workMateTools.filter(tool => tool.name === 'workmate_file_read' || tool.name === 'workmate_material_read')
-      : this.buildThreadOwnerTools();
+      : this.buildThreadOwnerTools().filter(tool => !input.isTaskReceipt ||
+        (tool.name !== 'task_create_or_update' && tool.name !== 'task_ask_clarification'));
     const promptForDriver = formatPromptForDriver(initialPacket);
 
     // Extract any user-attached chat/space images referenced in this message for multimodal delivery
@@ -1219,6 +1227,9 @@ export class ThreadEngine {
         dynamicTools,
         ...(turnImages.length > 0 ? { images: turnImages } : {}),
         onToolCall: async (toolName, args) => {
+          if (input.isTaskReceipt && (toolName === 'task_create_or_update' || toolName === 'task_ask_clarification')) {
+            throw new Error('任务回执不能自动派出新任务');
+          }
           if (!this.actionHandler) throw new Error('Action handler not bound');
           if ((observing || revising) && !dynamicTools.some(tool => tool.name === toolName)) throw new Error('巡检、验收和返工回合只允许读取协作产物');
           if (toolName === 'task_ask_clarification') {
@@ -1305,7 +1316,8 @@ export class ThreadEngine {
         };
       }
 
-      const responseText = observing || revising ? result.text : await this.applyWorkMateWatchTags(result.text, claims);
+      const responseText = observing || revising ? result.text : input.isTaskReceipt
+        ? stripReceiptTaskActions(result.text) : await this.applyWorkMateWatchTags(result.text, claims);
       let cleanedBody = observing || revising ? responseText : await this.applyInlineArtifactAndActions(
         responseText,
         claims,
@@ -1314,6 +1326,7 @@ export class ThreadEngine {
         placeholderAgentMsg.id,
         toolClarificationCard
       );
+      if (remoteRevision) cleanedBody = this.applyRemoteRevision(cleanedBody, staging, targetMember.name);
       let published: ReturnType<NonNullable<typeof staging>['publish']> = [];
       if (staging && this.getMessage(placeholderAgentMsg.id)?.turnStatus !== 'canceled') {
         try {
@@ -1420,6 +1433,9 @@ export class ThreadEngine {
         this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: recovering });
         return { userMessage: userMsg, agentMessage: recovering, handoffBytes: activePacket.handoffBytes };
       }
+      const retained = staging && (keepStaging || staging.retainDraft()) ? staging.cwd : '';
+      if (retained) keepStaging = true;
+      const draftNote = retained && !errText.includes(retained) ? '\n\n未发布草稿保留在 ' + retained : '';
       if (currentMsg?.turnStatus === 'completed') {
         return { userMessage: userMsg, agentMessage: currentMsg, handoffBytes: activePacket.handoffBytes };
       }
@@ -1436,12 +1452,13 @@ export class ThreadEngine {
           .prepare(
             `UPDATE v2_thread_messages
              SET turn_status = 'canceled',
-                 body = CASE WHEN trim(body) = '' THEN '已停止本轮生成' ELSE body END,
+                 body = (CASE WHEN trim(body) = '' THEN '已停止本轮生成' ELSE body END) || ?,
                  tool_trace_json = COALESCE(?, tool_trace_json),
                  updated_at = ?
              WHERE id = ?`
           )
           .run(
+            draftNote,
             canceledTrace.length > 0 ? JSON.stringify(canceledTrace) : null,
             now,
             placeholderAgentMsg.id
@@ -1465,8 +1482,8 @@ export class ThreadEngine {
         )
         .run(
           errText === 'ATTEMPT_TIMED_OUT'
-            ? chatTimeoutMessage(this.registry.getAttempt(attemptId)?.errorMessage)
-            : `暂时未能收到回复：${errText}`,
+            ? chatTimeoutMessage(this.registry.getAttempt(attemptId)?.errorMessage) + draftNote
+            : `暂时未能收到回复：${errText}` + draftNote,
           failedTrace.length > 0 ? JSON.stringify(failedTrace) : null,
           now,
           placeholderAgentMsg.id
@@ -1500,6 +1517,19 @@ export class ThreadEngine {
    * and advances the member's handoff cursor (including `bridge_meta_json` & settled revisions)
    * without re-running the model!
    */
+  private applyRemoteRevision(text: string, staging: ReturnType<typeof stageWorkMateWorkspace> | null, writer: string) {
+    const edits = actionBlocks(text, /<duolawork_edit>([\s\S]*?)<\/duolawork_edit>/gi);
+    if (edits.matches.length && !staging) throw new Error('远端返工需要绑定共享工作目录');
+    for (const match of edits.matches) {
+      const edit = JSON.parse(match[1]) as { path?: string; content?: string };
+      if (typeof edit.path !== 'string' || typeof edit.content !== 'string') throw new Error('远端返工返回的文件格式无效');
+      const file = readWorkMateFile(staging!.cwd, edit.path);
+      if (file.baseSha256 === null) throw new Error('找不到本次返工的原稿：' + edit.path);
+      writeWorkMateFile(staging!.cwd, edit.path, file.baseSha256, edit.content, writer);
+    }
+    return edits.cleaned.trim() || '已返回修订稿';
+  }
+
   public syncReconciledThreadTurns(): ThreadMessageRecord[] {
     const rows = this.db.sqlite
       .prepare(
@@ -1537,7 +1567,10 @@ export class ThreadEngine {
       const memberId = String(r.author_id);
       const seqNum = Number(r.seq);
       const dispatchedAt = r.dispatched_at ? String(r.dispatched_at) : '';
-      const rawText = String(r.response_text);
+      let rawText = String(r.response_text);
+      if (this.db.sqlite.prepare("SELECT 1 FROM v2_thread_messages WHERE paired_message_id = ? AND author_kind = 'task_receipt'").get(msgId)) {
+        rawText = stripReceiptTaskActions(rawText);
+      }
       if (r.workmate_kind === 'review' || r.workmate_kind === 'check') {
         this.db.sqlite.prepare(`UPDATE v2_thread_messages SET body = ?, turn_status = 'completed', usage_json = ?,
           inline_actions_applied = 1, updated_at = ? WHERE id = ?`).run(rawText, String(r.usage_json), new Date().toISOString(), msgId);
@@ -1550,18 +1583,21 @@ export class ThreadEngine {
       const staging = getWorkMateStage(this.db, attemptId);
       if (staging && (this.liveTurns.has(msgId) || this.db.getSetting('workmate.stage-error:' + attemptId, false))) continue;
       let stagedNote = '';
-      if (staging) {
-        try {
-          stagedNote = workMateFilesNote(staging.publish());
-        } catch (error) {
-          this.db.inTransaction(() => {
-            staging.markFailed();
-            this.db.sqlite.prepare(`UPDATE v2_thread_messages SET turn_status = 'failed', body = ?, updated_at = ? WHERE id = ?`)
-              .run('共享文件恢复失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message, new Date().toISOString(), msgId);
-          });
-          this.emit({ type: 'thread.message_updated', threadId, payload: this.getMessage(msgId) });
-          continue;
+      const author = this.db.getMember(memberId);
+      try {
+        if (r.workmate_kind === 'rework' && author?.driverKind === 'remote-bridge') {
+          rawText = this.applyRemoteRevision(rawText, staging, author.name);
         }
+        if (staging) stagedNote = workMateFilesNote(staging.publish());
+      } catch (error) {
+        this.db.inTransaction(() => {
+          staging?.markFailed();
+          const note = staging ? '，草稿保留在 ' + staging.cwd : '';
+          this.db.sqlite.prepare(`UPDATE v2_thread_messages SET turn_status = 'failed', body = ?, updated_at = ? WHERE id = ?`)
+            .run('共享文件恢复失败' + note + '。' + (error as Error).message, new Date().toISOString(), msgId);
+        });
+        this.emit({ type: 'thread.message_updated', threadId, payload: this.getMessage(msgId) });
+        continue;
       }
       const pinnedArtId = r.base_artifact_id ? String(r.base_artifact_id) : null;
       const pinnedArtVer =
@@ -2406,7 +2442,7 @@ export class ThreadEngine {
       },
       {
         name: 'task_create_or_update',
-        description: '按用户需要声明 outcome。外部动作必须用 external，生成资料用 material，纯文字回复用 reply。在需求已明确或用户确认后，在当前对话立项创建单次任务或定时任务，可指派一个或多个步骤给指定执行成员；省略 steps 时默认由负责人独立执行。',
+        description: '按用户需要声明 outcome。外部动作必须用 external，生成资料用 material，纯文字回复用 reply。在需求已明确或用户确认后，创建单次任务或定时任务。主会话创建的任务默认展示在主 Mate；用户明确指定同组 Mate 时填 mateThreadId。可指派一个或多个步骤给指定执行成员；省略 steps 时默认由负责人独立执行。',
         inputSchema: {
           type: 'object',
           properties: {
@@ -2416,6 +2452,7 @@ export class ThreadEngine {
             cronExpr: { type: 'string' },
             timezone: { type: 'string' },
             leadMemberId: { type: 'string' },
+            mateThreadId: { type: 'string', description: '用户指定的本组 Mate 的 ID 或准确名称' },
             goal: { type: 'string' },
             acceptanceCriteria: { type: 'string' },
             startImmediately: { type: 'boolean' },

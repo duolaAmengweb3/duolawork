@@ -67,6 +67,7 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await schedule.click();
     await panel.getByRole('radio', { name: '主会话当前回合' }).check();
     await panel.getByRole('checkbox', { name: '定时检查' }).check();
+    await panel.getByRole('spinbutton').fill('0.33');
     await panel.getByPlaceholder('检查或验收要求').fill('第一条只核对正文');
     await save.click();
     const first = active.getByRole('listitem').filter({ hasText: '第一条执行' });
@@ -80,6 +81,7 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await second.waitFor();
     await first.getByRole('button', { name: '编辑' }).click();
     assert.equal(await panel.getByPlaceholder('检查或验收要求').inputValue(), '第一条只核对正文');
+    assert.equal(app.workmates.watches(root.id).find(watch => watch.targetMessageId)?.intervalSeconds, 20);
     await second.getByRole('button', { name: '取消唤醒' }).click();
     await second.waitFor({ state: 'detached' });
     await first.waitFor();
@@ -422,6 +424,8 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.getByRole('button', { name: '定时任务' }).first().click();
     await page.waitForSelector('h1:has-text("任务与定时总览")');
     await page.getByRole('button', { name: '查看详情' }).first().click();
+    await page.getByRole('heading', { name: '每日早晚报选题' }).waitFor();
+    await page.getByRole('region', { name: '每日 AI 与链上早晚报' }).getByRole('button', { name: '全屏查看任务' }).click();
     await page.waitForSelector('h1:has-text("每日 AI 与链上早晚报")');
     await page.waitForSelector('text=(第2期).md');
     assert.ok(await page.locator('text=(第2期).md').isVisible(), 'Run #2 artifact shown initially');
