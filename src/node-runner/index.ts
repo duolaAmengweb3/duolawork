@@ -15,10 +15,11 @@ import { discoverLocalAgents } from '../server/discovery.js';
 import { ClaudeCliDriver } from '../server/drivers/claude-cli-driver.js';
 import { CodexAppServerDriver, resolveLocalProxyEnv } from '../server/drivers/codex-driver.js';
 import { MockDriver } from '../server/drivers/mock-driver.js';
+import { readLegacyAgyHooks } from './legacy-hooks.js';
+import { ScopedTurnMcp } from '../server/drivers/scoped-turn-mcp.js';
 import {
   redactSecrets,
   requireTurnReply,
-  SPACE_TOOL_NAMES,
   type AgentDriver,
   type DynamicToolDefinition,
   type McpHttpServerConfig,
@@ -79,12 +80,7 @@ export class DuolaWorkNodeRunner {
   private readonly runningAttempts = new Map<string, { member: MemberRecord; driver: AgentDriver; cwd: string }>();
   private canResumeTools = false;
   private readonly pendingToolCalls = new Map<string, { frame: Record<string, unknown>; sent: boolean; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
-  private readonly activeMcpAttempts = new Map<
-    string,
-    { token: string; tools: DynamicToolDefinition[]; delivery?: ChatImageDelivery; expiry?: NodeJS.Timeout }
-  >();
-  private loopbackMcpServer: http.Server | null = null;
-  private loopbackMcpPort: number | null = null;
+  private turnMcp = new ScopedTurnMcp();
   private ws: WebSocket | null = null;
   private stopped = false;
   private reconnectAttempt = 0;
@@ -136,7 +132,6 @@ export class DuolaWorkNodeRunner {
 
   public async start(): Promise<void> {
     this.stopped = false;
-    await this.ensureLoopbackMcpServer();
     if (this.stopped) {
       this.stop();
       throw new Error('NODE_STOPPED');
@@ -172,16 +167,8 @@ export class DuolaWorkNodeRunner {
       pending.reject(new Error('NODE_STOPPED'));
     }
     this.pendingToolCalls.clear();
-    for (const id of this.activeMcpAttempts.keys()) this.clearMcp(id);
-    if (this.loopbackMcpServer) {
-      try {
-        this.loopbackMcpServer.close();
-      } catch {
-        // ignore
-      }
-      this.loopbackMcpServer = null;
-      this.loopbackMcpPort = null;
-    }
+    this.turnMcp.close();
+    this.turnMcp = new ScopedTurnMcp();
     if (this.ws) {
       try {
         this.ws.close();
@@ -197,199 +184,16 @@ export class DuolaWorkNodeRunner {
     await Promise.allSettled([...this.drivers.values()].map(driver => driver.close?.()));
   }
 
-  private clearMcp(id: string) {
-    clearTimeout(this.activeMcpAttempts.get(id)?.expiry);
-    this.activeMcpAttempts.delete(id);
-  }
-
-  private turnMcpServers(msg: any, member: MemberRecord): McpHttpServerConfig[] {
+  private async turnMcpServers(msg: any, member: MemberRecord): Promise<McpHttpServerConfig[]> {
     if (msg.readOnly || msg.workspaceOnly) return [];
     const servers: McpHttpServerConfig[] = Array.isArray(msg.mcpServers) ? [...msg.mcpServers] : [];
-    const tools = Array.isArray(msg.dynamicTools)
-      ? msg.dynamicTools.filter((tool: DynamicToolDefinition) => SPACE_TOOL_NAMES.has(tool.name)) : [];
-    const id = typeof msg.attemptId === 'string' ? msg.attemptId : '';
-    if (!id || !this.loopbackMcpPort || !tools.length || !['acp-stdio', 'claude-cli'].includes(member.driverKind)) return servers;
-    let active = this.activeMcpAttempts.get(id);
-    if (!active) {
-      active = { token: randomUUID().replace(/-/g, ''), tools };
-      this.activeMcpAttempts.set(id, active);
-    }
-    clearTimeout(active.expiry);
-    if (!this.runningAttempts.has(id)) {
-      active.expiry = setTimeout(() => this.clearMcp(id), 60_000);
-      active.expiry.unref();
-    }
-    servers.push({ name: 'duolawork-space', url: `http://127.0.0.1:${this.loopbackMcpPort}/mcp/${encodeURIComponent(id)}`,
-      headers: { Authorization: 'Bearer ' + active.token } });
+    if (!msg.attemptId || !['acp-stdio', 'claude-cli'].includes(member.driverKind)) return servers;
+    const scoped = await this.turnMcp.prepare({
+      attemptId: msg.attemptId, memberId: member.id, scopeKey: String(msg.scopeKey || ''),
+      cwd: this.workingDirectory(msg.cwd, msg.scopeKey), tools: Array.isArray(msg.dynamicTools) ? msg.dynamicTools : []
+    });
+    if (scoped) servers.push(scoped);
     return servers;
-  }
-
-  private async ensureLoopbackMcpServer(): Promise<void> {
-    if (this.loopbackMcpServer && this.loopbackMcpPort) return;
-    const server = http.createServer((req, res) => {
-      void this.handleLoopbackMcpRequest(req, res);
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', () => {
-        server.off('error', reject);
-        resolve();
-      });
-    });
-    const addr = server.address();
-    this.loopbackMcpServer = server;
-    this.loopbackMcpPort = typeof addr === 'object' && addr ? addr.port : null;
-  }
-
-  private async handleLoopbackMcpRequest(
-    req: http.IncomingMessage,
-    res: http.ServerResponse
-  ): Promise<void> {
-    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-    const match = reqUrl.pathname.match(/^\/mcp\/([^/]+)$/);
-    if (!match) {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'not_found' }));
-      return;
-    }
-    const attemptId = decodeURIComponent(match[1]);
-    const entry = this.activeMcpAttempts.get(attemptId);
-    const authHeader = String(req.headers.authorization || '');
-    if (!entry || authHeader !== `Bearer ${entry.token}`) {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'unauthorized' }));
-      return;
-    }
-    if (req.method === 'DELETE') {
-      res.writeHead(200);
-      res.end();
-      return;
-    }
-    if (req.method !== 'POST') {
-      res.writeHead(405, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'method_not_allowed' }));
-      return;
-    }
-
-    const chunks: Buffer[] = [];
-    let totalBytes = 0;
-    for await (const chunk of req) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      totalBytes += buf.length;
-      if (totalBytes > 36 * 1024 * 1024) {
-        res.writeHead(413, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'payload_too_large' }));
-        return;
-      }
-      chunks.push(buf);
-    }
-
-    let payload: any;
-    try {
-      payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    } catch {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }));
-      return;
-    }
-
-    const handleOne = async (msg: any): Promise<Record<string, unknown> | null> => {
-      const id = msg?.id;
-      const method = String(msg?.method || '');
-      if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
-        return null;
-      }
-      if (method === 'initialize') {
-        return {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            protocolVersion: String(msg?.params?.protocolVersion || '2024-11-05'),
-            capabilities: { tools: {} },
-            serverInfo: { name: 'duolawork-space', version: '2.0.0' }
-          }
-        };
-      }
-      if (method === 'ping') {
-        return { jsonrpc: '2.0', id, result: {} };
-      }
-      if (method === 'tools/list') {
-        return {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            tools: entry.tools.map((t) => ({
-              name: t.name,
-              description: t.description,
-              inputSchema: t.inputSchema
-            }))
-          }
-        };
-      }
-      if (method === 'tools/call') {
-        const toolName = String(msg?.params?.name || '');
-        const toolArgs =
-          msg?.params?.arguments && typeof msg.params.arguments === 'object'
-            ? (msg.params.arguments as Record<string, unknown>)
-            : {};
-        if (!entry.tools.some((t) => t.name === toolName)) {
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              isError: true,
-              content: [{ type: 'text', text: `未授权或未知协作空间工具: ${toolName}` }]
-            }
-          };
-        }
-        try {
-          const out = await this.invokeCloudTool(attemptId, toolName, toolArgs);
-          this.activeMcpAttempts.get(attemptId)?.delivery?.toolResult(toolName, toolArgs, out);
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              content: [{ type: 'text', text: JSON.stringify(out, null, 2) }]
-            }
-          };
-        } catch (err) {
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              isError: true,
-              content: [{ type: 'text', text: redactSecrets((err as Error).message || '工具调用失败') }]
-            }
-          };
-        }
-      }
-      return {
-        jsonrpc: '2.0',
-        id,
-        error: { code: -32601, message: `Method not found: ${method}` }
-      };
-    };
-
-    if (Array.isArray(payload)) {
-      const results = (await Promise.all(payload.map(handleOne))).filter(Boolean);
-      if (results.length === 0) {
-        res.writeHead(202);
-        res.end();
-        return;
-      }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(results));
-      return;
-    }
-
-    const single = await handleOne(payload);
-    if (!single) {
-      res.writeHead(202);
-      res.end();
-      return;
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(single));
   }
 
   private buildWsUrl(): string {
@@ -679,7 +483,7 @@ export class DuolaWorkNodeRunner {
           existingNativeSessionId: msg.existingNativeSessionId ?? null,
           existingBridgeMeta: msg.existingBridgeMeta ?? null,
           dynamicTools: Array.isArray(msg.dynamicTools) ? msg.dynamicTools : [],
-          mcpServers: this.turnMcpServers(msg, member)
+          mcpServers: await this.turnMcpServers(msg, member)
         });
         this.send({ type: 'rpc.result', reqId, ok: true, result: ensured });
       } catch (err) {
@@ -722,7 +526,22 @@ export class DuolaWorkNodeRunner {
       this.runningAttempts.set(attemptId, { member, driver, cwd });
 
       const dynamicTools: DynamicToolDefinition[] = Array.isArray(msg.dynamicTools) ? msg.dynamicTools : [];
-      const effectiveMcpServers = this.turnMcpServers(msg, member);
+      const mcp = this.turnMcp;
+      let effectiveMcpServers: McpHttpServerConfig[];
+      try {
+        effectiveMcpServers = await this.turnMcpServers(msg, member);
+      } catch (error) {
+        this.runningAttempts.delete(attemptId);
+        mcp.release(attemptId);
+        this.recordAndEmitOutbox({ attemptId, ok: false, errorMessage: redactSecrets((error as Error).message), createdAt: Date.now() });
+        return;
+      }
+      let imageDelivery: ChatImageDelivery | undefined;
+      mcp.activate(attemptId, async (tool, args) => {
+        const receipt = await this.invokeCloudTool(attemptId, tool, args);
+        imageDelivery?.toolResult(tool, args, receipt);
+        return receipt;
+      });
 
       const incomingImages: TurnImageAttachment[] = Array.isArray(msg.images)
         ? (msg.images as TurnImageAttachment[])
@@ -808,14 +627,13 @@ export class DuolaWorkNodeRunner {
             }
           },
           (delivery) => {
-            const mcp = this.activeMcpAttempts.get(attemptId);
-            if (mcp) mcp.delivery = delivery;
+            imageDelivery = delivery;
           }
         )
         .then((res) => {
           if (!msg.allowEmptyReply) requireTurnReply(res.text);
           this.runningAttempts.delete(attemptId);
-          this.clearMcp(attemptId);
+          mcp.release(attemptId);
           cleanupTempImages();
           this.recordAndEmitOutbox({
             attemptId,
@@ -830,7 +648,7 @@ export class DuolaWorkNodeRunner {
         })
         .catch((err) => {
           this.runningAttempts.delete(attemptId);
-          this.clearMcp(attemptId);
+          mcp.release(attemptId);
           cleanupTempImages();
           this.recordAndEmitOutbox({
             attemptId,
@@ -1175,6 +993,12 @@ async function runCliIfMain(): Promise<void> {
   if (!isMain) return;
 
   const args = process.argv.slice(2);
+  const hooksFile = path.join(os.homedir(), '.gemini', 'config', 'hooks.json');
+  if (args[0] === 'retire-legacy-hooks') {
+    const result = readLegacyAgyHooks(hooksFile, args.includes('--apply'));
+    console.log(JSON.stringify({ matchingHooks: result.removed, applied: Boolean(result.backup), backup: result.backup }));
+    return;
+  }
   const configIdx = args.indexOf('--config');
   const configPath =
     (configIdx >= 0 && args[configIdx + 1]) ||
@@ -1240,6 +1064,16 @@ async function runCliIfMain(): Promise<void> {
     process.exit(1);
   }
   const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8')) as NodeRunnerConfig;
+  if (cfg.members.some(member => member.localDriverKind === 'acp-stdio' &&
+      path.basename(String(member.config?.command || 'agy')) === 'agy')) {
+    try {
+      if (readLegacyAgyHooks(hooksFile).removed) {
+        console.warn('[duolawork-node] AGY has legacy DuolaWork hooks. Inspect with retire-legacy-hooks, then run with --apply.');
+      }
+    } catch {
+      console.warn('[duolawork-node] Unable to inspect AGY hooks; check the runtime hook configuration.');
+    }
+  }
   if (!cfg.outboxPath) {
     cfg.outboxPath = path.join(path.dirname(configPath), 'outbox.json');
   }

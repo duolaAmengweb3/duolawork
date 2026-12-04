@@ -356,7 +356,7 @@ export class ClaudeCliDriver implements AgentDriver {
         ...(input.member.inference?.effort ? ['--effort',input.member.inference.effort] : []),
         ...(input.readOnly ? ['--tools', '', '--strict-mcp-config'] : input.workspaceOnly
           ? ['--tools', 'Read,Glob,Grep,Edit,Write,MultiEdit', '--permission-mode', 'acceptEdits', '--strict-mcp-config']
-          : ['--permission-mode', 'bypassPermissions']),
+          : ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'mcp__duolabase__vault_reveal']),
         ...(tmpMcpPath ? ['--mcp-config', tmpMcpPath] : []),
         ...(useResume ? ['--resume', sessionId] : ['--session-id', sessionId])
       ];

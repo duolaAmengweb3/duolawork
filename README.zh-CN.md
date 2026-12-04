@@ -143,6 +143,10 @@ node dist/node-runner/index.mjs
 
 </details>
 
+### 从旧版 Antigravity 桥接迁移
+
+使用同一个系统账号安装并验证 ACP 执行节点后，执行 `node dist/node-runner/index.mjs retire-legacy-hooks` 预览遗留 Hook。确认旧桥接已经停用，再加 `--apply` 清除 DuolaWork 安装的 Hook。执行节点会私下备份原配置，保留其余 Hook 和自定义技能。发现遗留 Hook 时，执行节点会在启动日志里提示迁移。
+
 ### WorkMate 远端检查与验收
 
 对已接入的 Antigravity 原生桥接成员，在其 Mate 中打开「远端唤醒设置」，填写运行 DuolaWork 服务的机器上可免交互连接的 SSH 主机别名，以及已登录的远端 `agy` 绝对路径。执行端须支持流式 JSON 和严格工具权限。旧版 `remote-observers.json` 的设置会在启动时迁移。运行中的 DuolaWork 服务负责调度，远端收到与该次检查或验收相关的证据副本。

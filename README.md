@@ -151,6 +151,8 @@ Use **Discover local CLIs** in Members & Usage for agents installed on the same 
 
 On the desktop app, enter a trusted OpenSSH host alias and a free remote port. Run the generated pairing command on that host and keep the node runner running there. Its control-plane address is the remote loopback address, and the desktop app restores the SSH tunnel on startup. The tunnel forwards the pairing and authenticated node WebSocket endpoints. Existing legacy bridges appear as compatibility connections.
 
+After verifying a migrated Antigravity ACP node and retiring its legacy bridge, use `node dist/node-runner/index.mjs retire-legacy-hooks` to preview cleanup on that node as the same system user. Add `--apply` to remove DuolaWork's old hooks and create a private backup. The node warns at startup when these hooks are present.
+
 ### Remote WorkMate checks and reviews
 
 For an Antigravity native bridge member, open its Mate and choose **Remote wake-up settings**. Enter the SSH host alias configured on the DuolaWork server and the absolute path to the signed-in `agy` executable. The host must accept non-interactive SSH and the CLI must support streaming JSON and strict permissions. Existing `remote-observers.json` entries are imported on startup. Schedule periodic checks, completion reviews, or both. The running DuolaWork service triggers the work; the configured remote runtime receives only relevant evidence for each check.

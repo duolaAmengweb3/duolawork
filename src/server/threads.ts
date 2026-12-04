@@ -39,7 +39,7 @@ import {
   type ToolTraceItem
 } from '../shared/types.js';
 
-export const DEFAULT_WORKBENCH_PROTOCOL_VERSION = 'dw2-proto-2026-11-27-v5';
+export const DEFAULT_WORKBENCH_PROTOCOL_VERSION = 'dw2-proto-2026-12-04-v6';
 
 export type ServerEventListener = (event: {
   type: string;
@@ -998,12 +998,8 @@ export class ThreadEngine {
 
     const allMembers = this.db.listMembers();
     const memberNameById = new Map(allMembers.map((m) => [m.id, m.name]));
-    const memberNamesSummary = allMembers
-      .slice(0, 14)
-      .map(
-        (m) =>
-          `${m.name}(${m.id}${m.status === 'ready' || m.status === 'busy' ? '' : `,状态:${m.status}`})`
-      )
+    const memberNamesSummary = allMembers.slice(0, 14)
+      .map(member => member.name + (member.status === 'ready' || member.status === 'busy' ? '' : '(' + member.status + ')'))
       .join('、');
     const effectiveDriverKind = resolveEffectiveDriverKind(targetMember);
     const canReadHistoryTool =
@@ -1024,89 +1020,65 @@ export class ThreadEngine {
         currentUserSeq: userMsg.seq,
         currentUserBody: input.continuationContext || cleanBody,
         priorMessages,
-        boundArtifact,
-        activeTasksSummary,
+        boundArtifact: shouldShare('artifact', forceFullContext) ? boundArtifact : null,
+        activeTasksSummary: shouldShare('tasks', forceFullContext) ? activeTasksSummary : [],
         memberNameById,
         canReadHistoryTool,
         tokenBudgetMember: targetMember,
         forceFullContext
       });
 
-    const hasNativeSpaceTools =
-      effectiveDriverKind === 'codex-app-server' ||
-      effectiveDriverKind === 'acp-stdio' ||
-      effectiveDriverKind === 'claude-cli' ||
-      effectiveDriverKind === 'mock';
+    const protocolBrief = [
+      `<duolawork_v2_protocol version="${protocolVersion}">`,
+      'DuolaWork 当前对话由你承接。按 <context_handoff> 续接。',
+      '资料优先用空间工具；标签兜底：duolawork_folder(path)、duolawork_file(name,folder,encoding)、duolawork_artifact(title,folder)、duolawork_link(title,url,folder)。图片用 chat_attach_image。',
+      '经 DuolaBase 连接器或 Vault HTTP 代理使用授权凭证，禁止输出密钥。',
+      '派单目标、成员或周期不明确时先确认，禁止猜 Cron。用确认工具或 <duolawork_ask>{"title":"派单前确认","questions":[{"question":"多久执行一次？","options":["每天","每周"]}]}</duolawork_ask>。',
+      '确认后用派单工具或 <duolawork_task>{"title":"任务","kind":"once","leadMemberId":"成员名","goal":"交付要求"}</duolawork_task>。定时用 kind="scheduled"、五段 cronExpr 和 timezone。material outcome 填 materialKind、name、folderPath，指定正文用 expectedText；external 需核验条件。',
+      '按需用 WorkMate 工具交接或验收；无工具时用 <duolawork_watch>{"targetMessageId":"回合ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch>。',
+      '</duolawork_v2_protocol>'
+    ].join('\n');
 
-    const protocolBrief = needsProtocolSync
-      ? [
-          `<duolawork_v2_protocol version="${protocolVersion}">`,
-          `你当前接入的是新版 DuolaWork 2.0 工作台（非旧版 1.9.6 群聊）：`,
-          `- 当前对话ID：${thread.id}；当前对接成员：${targetMember.name}(${targetMember.id})；团队成员：${memberNamesSummary || targetMember.name}`,
-          `- 对话机制：每次消息仅由当前指定负责人单线响应；切人时历史通过 <context_handoff> 自动交接，未同步的更早历史如实说明看不到。`,
-          `- 协作空间资料与文件夹（支持任意格式文件 + 文件夹管理）：右侧「资料」里的文件夹与文档/文件/链接会自动附带摘要。${
-            hasNativeSpaceTools
-              ? '你已直接挂载协作空间工具（含 duolawork-space MCP / 动态工具）：space_list_materials（列出目录与资料）、space_read_material（读取内容）、space_create_folder（创建单层或嵌套文件夹如 "调研/2026-11"）、space_save_file（保存任意格式文件如 .csv/.json/.html/.py/.png/.pdf/.xlsx/.zip，支持传文本 content、二进制 dataBase64，或直接传你本机生成的绝对路径 localPath 自动上传）、space_save_document（创建/更新 Markdown 文档并放入目录）、space_save_link（保存链接）、space_move_item（移动目录或重命名）。'
-              : '支持通过内联标签向右侧协作空间创建文件夹与写入任意格式文件。'
-          }同时所有成员均可使用通用内联标签作为兜底：<duolawork_folder path="目录/子目录" />、<duolawork_file name="文件名.csv" folder="可选目录" encoding="utf8|base64">文件内容</duolawork_file>、<duolawork_artifact title="标题.md" folder="可选目录">Markdown正文</duolawork_artifact>、<duolawork_link title="标题" url="https://..." folder="可选目录">备注</duolawork_link>。`,
-          `- 对话图片展示：前端支持在对话中直接渲染图片并提供「保存到资料区」与「保存到本地」按钮。如果你找到了网图，请直接输出标准 Markdown 图片 \`![图片说明](https://图片URL)\`；如果你在本机生成了图片文件（如 PNG/JPG/SVG），先调用 \`chat_attach_image\`（或 \`space_save_file\`）传入 \`localPath\`，再把工具返回的 \`markdownEmbed\` 直接写进回复即可向用户展示图片。`,
-          `- 外部连接器与凭证：通过 DuolaBase 工具或已挂载的 duolabase MCP 访问外部服务（connector_list → connector_discover → connector_call，凭证使用 vault_list → vault_http_proxy）。严禁调用 vault_reveal 或向对话输出明文密钥/Token！`,
-          `- 先确认后派单规则：当用户让你安排/分配单次或定时任务（包括以「【一次性任务 · 交给 ...】」或「【循环定时任务 · 交给 ...】」发起的指令）时，先判断需求是否已明确——` +
-            `（1）若需求还存在关键分叉或模糊点（尤其是「循环定时任务」未说明具体执行频率或时间点时，严禁自行猜测 Cron 表达式！以及选题方向、产出形式未定），本轮严禁直接立项派单！请先简短给出分析建议，并${
-              effectiveDriverKind === 'codex-app-server' || effectiveDriverKind === 'mock'
-                ? '调用 task_ask_clarification 工具或'
-                : ''
-            }在回复末尾附带 <duolawork_ask>{"title":"派单前需求确认","targetMemberName":"拟指派成员名","questions":[{"question":"简明问题（如：请问希望多久自动执行一次？）","options":["每天 08:00","工作日 09:00","每周一 10:00"],"multiSelect":false}]}</duolawork_ask>（严格限 1～3 个关键问题，每题给 2～4 个短选项，首项放默认推荐），弹卡片让用户一键确认后再派单；` +
-            `（2）若用户需求已十分明确（一次性任务目标清楚；或循环定时任务已说明明确频率/时间点，如“每天8点”“每周一上午10点”，请自动换算为 5 段标准 Cron 表达式；或刚通过确认卡片回复了选择），则无需追问，直接${
-              effectiveDriverKind === 'codex-app-server' || effectiveDriverKind === 'mock'
-                ? '按实际成果设置 outcome（reply、material 或 external），调用 task_create_or_update 工具或'
-                : ''
-            }在回复中附带一个或多个 <duolawork_task>{...}</duolawork_task> JSON 块立项派单（支持单对象或数组；文件或文档步骤的 outcome 必须包含 kind:"material"、materialKind、name 和约定的 folderPath；用户给出精确正文时填 expectedText。外部写入用 kind:"external" 并提供可用的只读核对条件。字段：title, kind:"once"|"scheduled", cronExpr 如 "0 8 * * *", timezone:"Asia/Shanghai", leadMemberId 可填成员名或ID, goal, steps 可选。单次任务自动启动，定时任务默认按计划执行）。`,
-          targetMember.driverKind === 'remote-bridge'
-            ? `- 关键禁令：严禁调用旧版 Agent Hub (1.9.6) 的频道定时任务 (schedule) 或看板任务 (board_task) 工具！该桥接频道对用户完全不可见，立项与定时任务必须通过 <duolawork_task>...</duolawork_task> 写入 DuolaWork 2.0。`
-            : `- 安全规范：绝不索要或输出明文密钥，外部服务通过 DuolaBase 连接器与 Vault HTTP 代理按授权访问。`,
-          `</duolawork_v2_protocol>`
-        ].join('\n')
-      : '';
-
-    const spaceMaterialsSummary =
-      this.actionHandler?.getSpaceMaterialsSummaryForThread?.(thread.id, {
+    const stateBlocks = {
+      members: !observing && !revising ? memberNamesSummary : '',
+      space: !observing && !revising ? (this.actionHandler?.getSpaceMaterialsSummaryForThread?.(thread.id, {
         includeLocalPaths: targetMember.location === 'local' || targetMember.location === 'local-node'
-      }) ?? '';
-
-    const compactBridgeGuard =
-      targetMember.driverKind === 'remote-bridge'
-        ? `\n重要环境提醒：你在 DuolaWork 2.0 桥接会话中，严禁调用旧版 Hub 的 schedule / board_task 工具（用户完全看不到）！需求尚有模糊点时先用 <duolawork_ask>...</duolawork_ask> 提 1～3 个问题确认；需求已明确或用户已确认时，在回复中输出一个或多个 <duolawork_task>{"title":"任务名称","kind":"once"|"scheduled","cronExpr":"0 8 * * *","timezone":"Asia/Shanghai","leadMemberId":"${targetMember.name}","goal":"完整执行要求"}</duolawork_task>（支持数组；可用成员：${memberNamesSummary || targetMember.name}）。`
-        : '';
-
-    const driverActionHint =
-      effectiveDriverKind === 'remote-bridge' ||
-      effectiveDriverKind === 'acp-stdio' ||
-      effectiveDriverKind === 'claude-cli'
-        ? `[结构化指令说明：① 派单前确认（若循环定时任务未说明执行频率/时间点，或需求存在模糊分叉，或用户点名的执行成员显示状态:offline/auth_required 不可用时，必须先确认，严禁猜 Cron 或直接派单）：附带 <duolawork_ask>{"title":"派单前需求确认","targetMemberName":"拟指派成员名","questions":[{"question":"问题（共1~3题；缺频率时询问频率；原指派人offline时提供改派在线成员选项）","options":["每天 08:00","工作日 09:00","每周一 10:00"],"multiSelect":false}]}</duolawork_ask>；② 正式创建任务（仅在需求已明确且指派成员状态正常，或用户已确认后使用；请自动将自然语言频率换算为 5 段 Cron）：附带一个或多个 <duolawork_task>{"title":"任务名称","kind":"once"|"scheduled","cronExpr":"0 8 * * *","timezone":"Asia/Shanghai","leadMemberId":"${targetMember.name}","goal":"执行说明"}</duolawork_task>（支持 JSON 数组，steps 可省略。资料步骤填 outcome 的 kind:"material"、materialKind、name、folderPath，以及用户给定的完整正文 expectedText；外部动作填写 kind:"external"。当前团队成员及状态：${memberNamesSummary || targetMember.name}）；③ 写入右侧协作空间（支持任意格式文件与文件夹）：${
-            hasNativeSpaceTools
-              ? '向外部连接器上传图片或文件时，先用 space_save_file(localPath) 保存，再用 space_upload_to_connector 传文件 ID，让工作台传输原始字节。优先直接调用已挂载的 space_create_folder / space_save_file(支持content/dataBase64/localPath) / space_save_document / space_save_link / space_move_item 工具，也'
-              : ''
-          }可附带 <duolawork_folder path="目录/子目录" />、<duolawork_file name="任意文件.csv" folder="可选目录" encoding="utf8|base64">内容</duolawork_file>、<duolawork_artifact title="标题.md" folder="可选目录">正文</duolawork_artifact>、<duolawork_link title="标题" url="https://..." folder="可选目录">备注</duolawork_link>。普通回答直接输出自然语言，切勿输出内部调试词。${compactBridgeGuard}]`
-        : '';
+      }) ?? '') : '',
+      workmates: !observing && !revising ? (this.workMateContext?.(thread.id) ?? '') : ''
+    };
+    const stateSignatures = {
+      members: createHash('sha256').update(stateBlocks.members).digest('hex'),
+      space: createHash('sha256').update(stateBlocks.space).digest('hex'),
+      workmates: createHash('sha256').update(stateBlocks.workmates).digest('hex'),
+      artifact: createHash('sha256').update(JSON.stringify([pinnedArtifactId, pinnedArtifactVersion, boundArtifact?.title])).digest('hex'),
+      tasks: createHash('sha256').update(JSON.stringify(activeTasksSummary)).digest('hex')
+    };
+    const previousState = existingBridgeMeta?.duolaworkPromptState as Partial<typeof stateSignatures> | undefined;
+    const shouldShare = (key: keyof typeof stateSignatures, full = false) =>
+      full || needsProtocolSync || Boolean(pendingSwitchNotice) || previousState?.[key] !== stateSignatures[key];
 
     const remoteRevision = revising && targetMember.driverKind === 'remote-bridge';
     const stagedRoot = !observing && (remoteRevision || ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind))
       ? this.stageWorkMatePath?.(thread.id) : null;
-    const formatPromptForDriver = (packet: BuiltHandoffPacket | null): string => {
+    const formatPromptForDriver = (packet: BuiltHandoffPacket | null, full = false): string => {
       if (observing) return cleanBody;
       if (remoteRevision) return cleanBody + '\n\n若修订现有共享文本，分别输出 <duolawork_edit>{"path":"原稿相对路径","content":"修订后的完整正文"}</duolawork_edit>。若原稿证据不全，说明缺失内容。';
       if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径修订，完成后工作台会发布变更。';
       const parts: string[] = [];
-      if (protocolBrief) parts.push(protocolBrief);
-      if (spaceMaterialsSummary) parts.push(`[协作空间资料]\n${spaceMaterialsSummary}`);
-      const workMate = this.workMateContext?.(thread.id);
-      if (workMate) parts.push(`[WorkMate] ${workMate}\n用 workmate_context 或 workmate_send 在同组会话之间对齐和交接。用户要求定时、节点或完工检查时，调用 workmate_watch 并以实际回执为准。若开发尚未派发，可先在 workmate_watch 中用 targetThreadId 绑定下一轮，再用 workmate_send 交给执行会话。已启动的回合用 targetMessageId，任务用 targetRunId。执行中满足约定节点时，用 workmate_checkpoint 提交说明和相关文本文件的相对路径，提交后继续推进。成员工具不可用时可输出 <duolawork_watch>{"targetMessageId":"执行ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch>。派单时使用 task_create_or_update 或 <duolawork_task>，只有用户明确要求另一个同组会话执行时才填 targetThreadId。`);
+      const sync = needsProtocolSync || full;
+      if (sync) parts.push(protocolBrief);
+      if (targetMember.driverKind === 'remote-bridge') parts.push('严禁调用旧版 Agent Hub (1.9.6) 的 schedule / board_task；通过 DuolaWork 派单。');
+      if (stateBlocks.members && shouldShare('members', full)) parts.push('[成员] ' + stateBlocks.members);
+      if (shouldShare('space', full) && (stateBlocks.space || (!sync && previousState?.space)))
+        parts.push('[协作空间资料]\n' + (stateBlocks.space || '当前为空。'));
+      if (shouldShare('workmates', full) && (stateBlocks.workmates || (!sync && previousState?.workmates))) {
+        parts.push('[WorkMate] ' + (stateBlocks.workmates
+          ? stateBlocks.workmates + '\n用 workmate_send 对齐或交接，workmate_watch 按执行会话、消息或任务登记检查，workmate_checkpoint 提交节点证据后继续。共享文件写入带 baseSha256。'
+          : '当前无活跃协作。'));
+      }
       if (input.isTaskReceipt) parts.push('这是系统返回的任务交付。请向用户汇总结果，本轮无新派单授权。');
       if (stagedRoot) parts.push('本轮从独立副本读取、修改和生成交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
-      else if (workMate) parts.push('共享文件并行修改使用 workmate_file_read / workmate_file_write 并回传读取的 baseSha256。');
       if (packet) parts.push(packet.fullPrompt);
-      if (driverActionHint) parts.push(driverActionHint);
       return parts.join('\n\n');
     };
 
@@ -1238,8 +1210,8 @@ export class ThreadEngine {
           activePacket = forceFullContext || staging ? buildPacket(true) : initialPacket;
           fullFallbackPacket = forceFullContext || staging ? activePacket : buildPacket(true);
           return {
-            prompt: formatPromptForDriver(activePacket),
-            fallbackFullPrompt: formatPromptForDriver(fullFallbackPacket),
+            prompt: formatPromptForDriver(activePacket, forceFullContext || Boolean(staging)),
+            fallbackFullPrompt: formatPromptForDriver(fullFallbackPacket, true),
             handoffBytes: activePacket?.handoffBytes ?? 0,
             fallbackHandoffBytes: fullFallbackPacket?.handoffBytes ?? 0
           };
@@ -1393,7 +1365,7 @@ export class ThreadEngine {
           targetMember.id,
           placeholderAgentMsg.seq,
           result.nativeSessionId,
-          result.bridgeMeta ?? existingBridgeMeta,
+          { ...(result.bridgeMeta ?? existingBridgeMeta), duolaworkPromptState: stateSignatures },
           deliveredRevisionsPatch,
           protocolVersion
         );

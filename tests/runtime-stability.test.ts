@@ -4,12 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { DuolaWorkDatabase } from '../src/server/db.js';
-import { AcpStdioDriver } from '../src/server/drivers/acp-driver.js';
+import { AcpStdioDriver, parseAcpUsage } from '../src/server/drivers/acp-driver.js';
 import { CodexAppServerDriver } from '../src/server/drivers/codex-driver.js';
 import { WebhookBotDriver } from '../src/server/drivers/webhook-bot-driver.js';
 import { desktopTunnelConfig } from '../src/server/desktop-node-tunnels.js';
 import { DuolaWorkApp } from '../src/server/app.js';
 import { DuolaWorkNodeRunner } from '../src/node-runner/index.js';
+import { readLegacyAgyHooks } from '../src/node-runner/legacy-hooks.js';
+import { ScopedTurnMcp } from '../src/server/drivers/scoped-turn-mcp.js';
+import { SPACE_AND_DUOLABASE_TOOLS } from '../src/server/drivers/types.js';
 import type { DispatchAttemptRecord, MemberRecord } from '../src/shared/types.js';
 import type { EnsuredSession, TurnStreamEvent } from '../src/server/drivers/types.js';
 
@@ -46,10 +49,15 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       break;
     }
     case 'session/new': case 'session/resume':
-      if (params.mcpServers.length) write({id,error:{code:-32602,message:'MCP not supported'}});
+      if (process.argv.includes('--accept-mcp')) {
+        const mcp = params.mcpServers[0];
+        fs.appendFileSync('session-rpcs', JSON.stringify({ method, url: mcp?.url }) + '\n');
+        ok({sessionId:'session'});
+      } else if (params.mcpServers.length) write({id,error:{code:-32602,message:'MCP not supported'}});
       else ok({sessionId:'session'});
       break;
     case 'session/prompt':
+      if (process.argv.includes('--accept-mcp')) fs.appendFileSync('prompts', JSON.stringify(params.prompt[0].text)+'\n');
       if (params.prompt[0].text === 'cancel') { pending = id; break; }
       if (params.prompt[0].text !== 'empty') {
         notify('session/update',{sessionId:'session',update:{sessionUpdate:'agent_message_chunk',
@@ -180,6 +188,116 @@ test('A paired execution node retains the Gemini member and chats across legacy 
   } finally {
     await runner?.close();
     await app.close();
+    await fs.rm(root, { force: true, recursive: true });
+  }
+});
+
+test('A remote ACP session reuses its MCP endpoint and emits only changed prompt context', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-warm-acp-'));
+  const program = path.join(root, 'agy-fixture.mjs');
+  await fs.writeFile(program, '#!' + process.execPath + '\n' + fakeRpc, { mode: 0o700 });
+  const app = new DuolaWorkApp({ dbPath: path.join(root, 'test.sqlite'), autoImportAgentHub: false, agentHubDir: root });
+  let runner: DuolaWorkNodeRunner | undefined;
+  try {
+    const { url } = await app.listen(0, '127.0.0.1');
+    const { nodeToken } = app.nodeHub.pairNode({ code: app.nodeHub.createPairingCode().code });
+    const id = 'member_acp_with_long_fixture_identifier';
+    runner = new DuolaWorkNodeRunner({ serverUrl: url, nodeToken, name: 'test executor', kind: 'local',
+      members: [{ id, name: 'Fixture Gemini', platformId: 'antigravity', localDriverKind: 'acp-stdio',
+        config: { command: program, args: ['--accept-mcp'] } }] });
+    await runner.start();
+    const thread = app.threads.createThread({ title: 'original chat', activeOwnerMemberId: id, workspacePath: root });
+    app.workmates.create(thread.id, { isDefault: true });
+    const send = async (body: string) => {
+      const { agentMessage } = await app.threads.sendUserMessage({ threadId: thread.id, body });
+      assert.equal(agentMessage.turnStatus, 'completed', agentMessage.body);
+    };
+    await send('第一轮');
+    await send('紧接着第二轮');
+    app.space.createDocument({ threadId: thread.id, title: '回归文档.md', content: '新增内容' });
+    await send('第三轮');
+    await send('第四轮');
+
+    const rows = async (name: string) => (await fs.readFile(path.join(root, name), 'utf8')).trim().split('\n').map(s => JSON.parse(s));
+    const rpc = await rows('session-rpcs');
+    assert.equal(rpc.length, 1);
+    assert.equal(rpc[0].method, 'session/new');
+    assert.match(rpc[0].url, /^http:\/\/127\.0\.0\.1:\d+\/mcp\//);
+    const [first, second, third, fourth] = await rows('prompts');
+    const brief = first.match(/<duolawork_v2_protocol[\s\S]+?<\/duolawork_v2_protocol>/)?.[0];
+    assert.ok(brief && Buffer.byteLength(brief) <= 1650);
+    assert.equal((first.match(/<duolawork_task>/g) ?? []).length, 1);
+    assert.doesNotMatch(first, /\[WorkMate\]|activeMessageId|member_acp_with_long_fixture_identifier/);
+    assert.equal(second, '紧接着第二轮');
+    assert.match(third, /\[协作空间资料\][\s\S]+回归文档\.md/);
+    assert.equal(fourth, '第四轮');
+  } finally {
+    await runner?.close();
+    await app.close();
+    await fs.rm(root, { force: true, recursive: true });
+  }
+});
+
+test('Stable MCP scope authorizes only the live attempt and its filtered tools', async () => {
+  const mcp = new ScopedTurnMcp();
+  const allowed = SPACE_AND_DUOLABASE_TOOLS.find(t => t.name === 'duolabase:vault_list')!;
+  const tools = [allowed, { ...allowed, name: 'duolabase:vault_reveal' }];
+  const scope = { memberId: 'm', scopeKey: 'conversation', cwd: '/tmp', tools };
+  try {
+    const first = (await mcp.prepare({ ...scope, attemptId: 'first' }))!;
+    const request = async (connection: typeof first, method: string, name?: string) =>
+      (await fetch(connection.url, { method: 'POST', headers: connection.headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { name } }) })).json();
+    mcp.activate('first', async () => 'first');
+    const catalog = await request(first, 'tools/list');
+    assert.deepEqual(catalog.result.tools.map((tool: { name: string }) => tool.name), ['duolabase__vault_list']);
+    assert.equal((await request(first, 'tools/call', 'duolabase__vault_list')).result.content[0].text, '"first"');
+    const overlap = await mcp.prepare({ ...scope, attemptId: 'overlapping' });
+    assert.notEqual(overlap?.url, first.url);
+    mcp.release('first');
+    assert.equal((await request(first, 'tools/call', 'duolabase__vault_list')).result.isError, true);
+    const second = (await mcp.prepare({ ...scope, attemptId: 'second' }))!;
+    assert.deepEqual(second, first);
+    mcp.activate('second', async () => 'second');
+    assert.equal((await request(second, 'tools/call', 'duolabase__vault_list')).result.content[0].text, '"second"');
+    assert.equal((await request(second, 'tools/call', 'duolabase__vault_reveal')).result.isError, true);
+    mcp.release('overlapping');
+  } finally {
+    mcp.close();
+  }
+});
+
+test('ACP reconciles read cache, write cache and reasoning without counting an inclusive input twice', () => {
+  const receipt = parseAcpUsage({ inputTokens: 26119, cachedReadTokens: 21557, outputTokens: 2582, totalTokens: 50258 });
+  assert.deepEqual(receipt, { observable: true, modelRequests: null, inputTokens: 47676,
+    cachedInputTokens: 21557, uncachedInputTokens: 26119, outputTokens: 2582, totalTokens: 50258 });
+  assert.deepEqual(parseAcpUsage({ inputTokens: 47676, cachedInputTokens: 21557, outputTokens: 2582, totalTokens: 50258 }), receipt);
+  assert.deepEqual(parseAcpUsage({ input_tokens: 26119, cache_read_tokens: 21557, output_tokens: 2582 }), receipt);
+  const withWrite = parseAcpUsage({ inputTokens: 100, cacheReadTokens: 20, cachedWriteTokens: 10,
+    thoughtTokens: 4, outputTokens: 5, totalTokens: 139 });
+  assert.deepEqual([withWrite.inputTokens, withWrite.uncachedInputTokens, withWrite.outputTokens], [130, 110, 9]);
+});
+
+test('Legacy hook retirement previews and backs up only matching DuolaWork hooks', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-hook-retire-'));
+  try {
+    const file = path.join(root, 'hooks.json');
+    const old = { type: 'command', command: "'node' '/home/user/.config/duolawork-runtime/member_x/native-hook.mjs'" };
+    const custom = { type: 'command', command: '/home/user/my-custom-hook' };
+    const config = { 'duolawork-native-cli': { SessionStart: [old], PreInvocation: [old],
+      PreToolUse: [{ matcher: '*', hooks: [old, custom] }], Stop: [old] }, other: { Stop: [custom] } };
+    const text = JSON.stringify(config);
+    await fs.writeFile(file, text, { mode: 0o600 });
+    assert.deepEqual(readLegacyAgyHooks(file), { removed: 4 });
+    assert.equal(await fs.readFile(file, 'utf8'), text);
+    const result = readLegacyAgyHooks(file, true);
+    assert.equal(result.removed, 4);
+    assert.equal(await fs.readFile(result.backup!, 'utf8'), text);
+    assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), {
+      'duolawork-native-cli': { PreToolUse: [{ matcher: '*', hooks: [custom] }] }, other: { Stop: [custom] }
+    });
+    assert.deepEqual(readLegacyAgyHooks(file, true), { removed: 0 });
+  } finally {
     await fs.rm(root, { force: true, recursive: true });
   }
 });

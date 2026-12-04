@@ -470,27 +470,27 @@ export class WorkMateEngine {
     const mainThreadId = this.mainThreadId(threadId);
     const mates = this.db.sqlite.prepare(`
       SELECT t.id, t.title FROM v2_workmates w JOIN v2_threads t ON t.id = w.thread_id
-      WHERE w.main_thread_id = ? AND t.status = 'active' ORDER BY w.is_default DESC, t.created_at LIMIT 20
+      WHERE w.main_thread_id = ? AND t.status = 'active' AND
+        (w.is_default = 0 OR EXISTS (SELECT 1 FROM v2_thread_messages m
+          WHERE m.thread_id = t.id AND m.author_kind IN ('user','task_receipt')))
+      ORDER BY w.is_default DESC, t.created_at LIMIT 20
     `).all(mainThreadId) as Array<{ id: string; title: string }>;
     const main = this.threads.getThread(mainThreadId);
     if (!main) return '';
-    if (mates.length === 0 && main.status === 'active') {
-      const fallback = this.create(main.id, { isDefault: true }).thread;
-      mates.push({ id: fallback.id, title: fallback.title });
-    }
-    const execution = this.threads.listMessages(mainThreadId).findLast(message => message.authorKind === 'agent' && runnable(message.turnStatus));
     const runs = this.familyThreadIds(threadId).flatMap(id => this.tasks.listTasks({ sourceThreadId: id }))
       .flatMap(task => {
         const run = this.tasks.listRuns(task.id, true)[0];
         return run && pendingRun(run.status) ? [{ id: run.id, title: task.title }] : [];
       }).slice(0, 10);
+    const changedFiles = listWorkMateFileChanges(this.db, this.workspacePath(mainThreadId));
+    if (!mates.length && !runs.length && !changedFiles.length) return '';
     return JSON.stringify({
-      main: { id: main.id, title: main.title, activeMessageId: execution?.id ?? null },
+      main: { id: main.id, title: main.title },
       mates: mates.map(mate => {
-        const latest = this.execution(mate.id);
+        const latest = mate.id !== threadId ? this.execution(mate.id) : null;
         return { ...mate, latest: latest && { id: latest.id, seq: latest.seq, status: latest.turnStatus, excerpt: latest.body.slice(-420) } };
       }),
-      runs, changedFiles: listWorkMateFileChanges(this.db, this.workspacePath(mainThreadId))
+      runs, changedFiles
     });
   }
 

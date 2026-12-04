@@ -52,6 +52,14 @@ function buildAcpMcpServers(list?: McpHttpServerConfig[]) {
   }));
 }
 
+function diagnostic(action: string, sessionId: string, usage?: unknown) {
+  if (process.env.DUOLAWORK_ACP_DIAGNOSTICS !== '1') return;
+  const counters = usage && typeof usage === 'object'
+    ? Object.fromEntries(Object.entries(usage).filter(([name, value]) => /token|request/i.test(name) && typeof value === 'number'))
+    : undefined;
+  console.info('[duolawork ACP]', JSON.stringify({ action, sessionId, usage: counters }));
+}
+
 async function callSessionWithMcpFallback(
   rpc: JsonRpcStdioClient,
   method: 'session/resume' | 'session/new',
@@ -114,6 +122,7 @@ export class AcpStdioDriver implements AgentDriver {
     session: any;
     mcpKey: string;
     warning?: string;
+    inferenceKey?: string;
   }>();
   private readonly activeClients = new Map<string, {
     rpc: JsonRpcStdioClient; sessionId: string; finished: Promise<void>; cancelled: boolean;
@@ -254,6 +263,7 @@ export class AcpStdioDriver implements AgentDriver {
     try {
       const canResume = capabilities?.agentCapabilities?.loadSession !== false;
       if (retained && retained.sessionId === input.existingNativeSessionId && retained.mcpKey === mcpKey) {
+        diagnostic('reuse', retained.sessionId);
         return { ...retained, resumed: true };
       }
       if (input.existingNativeSessionId && canResume) {
@@ -266,6 +276,7 @@ export class AcpStdioDriver implements AgentDriver {
             degraded
           );
           const id = String(data?.sessionId || input.existingNativeSessionId);
+          diagnostic('session/resume', id);
           return { rpc, capabilities, session: data, sessionId: id, resumed: true, mcpKey, warning };
         } catch {
           // Fall back to new session if old session id cannot resume
@@ -280,6 +291,7 @@ export class AcpStdioDriver implements AgentDriver {
       );
       const id = String(created?.sessionId || '');
       if (!id) throw new Error('ACP session/new 未返回 sessionId');
+      diagnostic('session/new', id);
       return { rpc, capabilities, session: created, sessionId: id, resumed: false, mcpKey, warning };
     } catch (error) {
       await rpc.stop();
@@ -324,13 +336,15 @@ export class AcpStdioDriver implements AgentDriver {
     try {
       if (client.warning) onEvent?.({ kind: 'tool', toolName: 'MCP 接入降级',
         toolId: 'acp-mcp-degraded', toolSummary: client.warning, toolStatus: 'error' });
-      if (input.member.inference) {
+      const inferenceKey = input.member.inference && JSON.stringify(input.member.inference);
+      if (input.member.inference && client.inferenceKey !== inferenceKey) {
         const selected=await selectAcpModel(rpc,sessionId,session,input.member.inference.model);
         if (input.member.inference.effort) {
           const effort=acpOptions(selected).find(o=>o.category==='thought_level');
           if (!effort || !optionValues(effort).some(o=>o.value===input.member.inference!.effort)) throw new Error('执行端已调整此模型支持的推理强度，请重新选择');
           await rpc.call('session/set_config_option',{sessionId,configId:effort.id,value:input.member.inference.effort},12000);
         }
+        client.inferenceKey = inferenceKey;
       }
 
       if (input.workspaceOnly) {
@@ -412,6 +426,7 @@ export class AcpStdioDriver implements AgentDriver {
       if (!input.allowEmptyReply) requireTurnReply(text);
 
       const usage = parseAcpUsage(res?.usage);
+      diagnostic('session/prompt', sessionId, res?.usage);
       reusable = true;
       return {
         text: text.trim(),
@@ -456,19 +471,39 @@ export class AcpStdioDriver implements AgentDriver {
   }
 }
 
-function parseAcpUsage(raw: any): ProviderUsageMetrics {
+export function parseAcpUsage(raw: unknown): ProviderUsageMetrics {
   if (!raw || typeof raw !== 'object') return emptyUnobservableUsage();
-  const input = typeof raw.inputTokens === 'number' ? raw.inputTokens : null;
-  const output = typeof raw.outputTokens === 'number' ? raw.outputTokens : null;
-  const cached = typeof raw.cachedInputTokens === 'number' ? raw.cachedInputTokens : null;
-  if (input === null && output === null) return emptyUnobservableUsage();
+  const usage = raw as Record<string, unknown>;
+  const counter = (...names: string[]) => names
+    .map(name => usage[name]).find((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
+  const rawInput = counter('inputTokens', 'input_tokens');
+  const rawOutput = counter('outputTokens', 'output_tokens');
+  const read = counter('cachedReadTokens', 'cacheReadTokens', 'cache_read_tokens', 'cache_read_input_tokens');
+  const cached = read ?? counter('cachedInputTokens', 'cached_input_tokens');
+  const written = counter('cachedWriteTokens', 'cacheWriteTokens', 'cache_write_tokens', 'cache_creation_input_tokens');
+  const thought = counter('thoughtTokens', 'thought_tokens', 'reasoningTokens', 'reasoning_tokens');
+  const total = counter('totalTokens', 'total_tokens');
+  if ([rawInput, rawOutput, cached, written, thought, total].every(value => value === undefined)) {
+    return emptyUnobservableUsage();
+  }
+  const base = (rawInput ?? 0) + (rawOutput ?? 0);
+  const addRead = cached !== undefined && (total === undefined
+    ? read !== undefined : total >= base + cached);
+  const addWrite = written !== undefined && (total === undefined
+    ? read !== undefined || rawInput === undefined : total >= base + (addRead ? cached ?? 0 : 0) + written);
+  const inputTokens = rawInput === undefined && cached === undefined && written === undefined ? null
+    : (rawInput ?? 0) + (addRead || rawInput === undefined ? cached ?? 0 : 0) +
+      (addWrite || rawInput === undefined ? written ?? 0 : 0);
+  const addThought = thought !== undefined && (rawOutput === undefined ||
+    (total !== undefined && total >= (inputTokens ?? 0) + rawOutput + thought));
+  const outputTokens = rawOutput === undefined && thought === undefined ? null : (rawOutput ?? 0) + (addThought ? thought : 0);
   return {
     observable: true,
-    modelRequests: typeof raw.modelRequests === 'number' ? raw.modelRequests : null,
-    inputTokens: input,
-    cachedInputTokens: cached,
-    uncachedInputTokens: input !== null && cached !== null ? Math.max(0, input - cached) : input,
-    outputTokens: output,
-    totalTokens: typeof raw.totalTokens === 'number' ? raw.totalTokens : (input ?? 0) + (output ?? 0)
+    modelRequests: counter('modelRequests', 'model_requests') ?? null,
+    inputTokens,
+    cachedInputTokens: cached ?? null,
+    uncachedInputTokens: inputTokens === null ? null : Math.max(0, inputTokens - (cached ?? 0)),
+    outputTokens,
+    totalTokens: total ?? (inputTokens ?? 0) + (outputTokens ?? 0)
   };
 }

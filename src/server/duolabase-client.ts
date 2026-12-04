@@ -182,20 +182,6 @@ export class DuolaBaseClient {
     };
   }
 
-  public getActiveMcpConfig(): { name: 'duolabase'; url: string; headers: Record<string, string> } | null {
-    const creds = this.resolveCredentials();
-    if (!creds.enabled || !creds.token) {
-      return null;
-    }
-    return {
-      name: 'duolabase',
-      url: creds.endpoint,
-      headers: {
-        Authorization: `Bearer ${creds.token}`
-      }
-    };
-  }
-
   public async callTool(
     toolName: string,
     args: Record<string, unknown> = {},

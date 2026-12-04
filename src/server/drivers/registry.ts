@@ -1,4 +1,5 @@
-import { runWithChatImages } from './chat-image-delivery.js';
+import { runWithChatImages, type ChatImageDelivery } from './chat-image-delivery.js';
+import { ScopedTurnMcp } from './scoped-turn-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DuolaWorkDatabase } from '../db.js';
 import {
@@ -68,8 +69,8 @@ export class DriverRegistry {
   private readonly waitQueues = new Map<string, SlotWaiter[]>();
   private readonly liveDispatches = new Set<string>();
   private readonly activeAttemptCancels = new Map<string, (reason: string) => void>();
+  private readonly turnMcp = new ScopedTurnMcp();
   public onLateThreadReceipt?: () => void;
-  public mcpServersProvider?: (toolPolicy?: string) => McpHttpServerConfig[];
 
   constructor(private readonly db: DuolaWorkDatabase) {
     this.webhookDriver = new WebhookBotDriver(db);
@@ -210,6 +211,7 @@ export class DriverRegistry {
   }
 
   public async close(): Promise<void> {
+    this.turnMcp.close();
     await Promise.allSettled([...this.drivers.values()].map(driver => driver.close?.()));
   }
 
@@ -448,10 +450,15 @@ export class DriverRegistry {
       await Promise.race([this.acquireSlot(input.member, attemptId, input.onEvent), cancelRace]);
       if (cancelReason) throw new Error(cancelReason);
 
-      const effectiveMcpServers =
-        input.mcpServers ??
-        (input.toolPolicy === 'none' ? [] : this.mcpServersProvider?.(input.toolPolicy)) ??
-        [];
+      const effectiveMcpServers = [...input.mcpServers ?? []];
+      const dynamicTools = input.toolPolicy === 'none'
+        ? input.dynamicTools?.filter(tool => !tool.name.startsWith('duolabase:')) : input.dynamicTools;
+      if (input.onToolCall && !input.readOnly && !input.workspaceOnly &&
+          (driver.kind === 'acp-stdio' || driver.kind === 'claude-cli')) {
+        const scoped = await this.turnMcp.prepare({ attemptId, memberId: input.member.id,
+          scopeKey: input.scopeKey, cwd: input.cwd, tools: dynamicTools });
+        if (scoped) effectiveMcpServers.push(scoped);
+      }
       const ensured = await Promise.race([
         driver.ensureSession({
           attemptId,
@@ -462,7 +469,7 @@ export class DriverRegistry {
           existingBridgeMeta: input.existingBridgeMeta,
           readOnly: input.readOnly,
           workspaceOnly: input.workspaceOnly,
-          dynamicTools: input.dynamicTools,
+          dynamicTools,
           ...(effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {})
         }),
         cancelRace
@@ -548,6 +555,21 @@ export class DriverRegistry {
       });
 
       this.turnDirectories.set(attemptId, input.cwd);
+      let imageDelivery: ChatImageDelivery | undefined;
+      const callTool = input.onToolCall ? async (name: string, args: Record<string, unknown>) => {
+        if (timedOutReleased || cancelReason) throw new Error('ATTEMPT_CANCELED');
+        noteProgress();
+        try {
+          return await input.onToolCall!(name, args, attemptId);
+        } finally {
+          noteProgress();
+        }
+      } : undefined;
+      if (callTool) this.turnMcp.activate(attemptId, async (name, args) => {
+        const receipt = await callTool(name, args);
+        imageDelivery?.toolResult(name, args, receipt);
+        return receipt;
+      });
       const execPromise = runWithChatImages(driver,
         {
           attemptId,
@@ -562,20 +584,10 @@ export class DriverRegistry {
           readOnly: input.readOnly,
           workspaceOnly: input.workspaceOnly,
           timeoutMs: timeoutMs + 5000,
-          dynamicTools: input.dynamicTools,
+          dynamicTools,
           ...(effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {}),
           ...(input.images && input.images.length > 0 ? { images: input.images } : {}),
-          onToolCall: input.onToolCall
-            ? async (name, args) => {
-                if (timedOutReleased || cancelReason) throw new Error('ATTEMPT_CANCELED');
-                noteProgress();
-                try {
-                  return await input.onToolCall!(name, args, attemptId);
-                } finally {
-                  noteProgress();
-                }
-              }
-            : undefined
+          onToolCall: callTool
         },
         (ev) => {
           if (timedOutReleased || cancelReason) return;
@@ -601,7 +613,8 @@ export class DriverRegistry {
               );
           }
           input.onEvent?.(ev);
-        }
+        },
+        delivery => { imageDelivery = delivery; }
       );
 
       // Prevent unhandled rejection if execPromise finishes/fails after timeoutRace already rejected
@@ -726,6 +739,7 @@ export class DriverRegistry {
       }
       throw err;
     } finally {
+      this.turnMcp.release(attemptId);
       this.turnDirectories.delete(attemptId);
       this.liveDispatches.delete(attemptId);
       this.activeAttemptCancels.delete(attemptId);

@@ -46,12 +46,12 @@ export const SPACE_TOOL_NAMES = new Set([
 export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
   {
     name: 'space_list_materials',
-    description: '列出当前对话右侧协作空间里的全部文件夹与活跃文档、文件、链接列表（含 id、目录路径、标题、类型、大小与更新时间）。',
+    description: '列出本对话的协作空间文件夹、文档、文件和链接。',
     inputSchema: { type: 'object', properties: {} }
   },
   {
     name: 'space_read_material',
-    description: '读取当前对话右侧协作空间内某份文档正文、文本文件内容或链接详情。',
+    description: '按 ID 读取本对话的资料正文或链接。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -63,7 +63,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
   },
   {
     name: 'space_create_folder',
-    description: '在当前对话右侧协作空间创建文件夹（支持单层 title 或多层嵌套 path，如 "调研资料/2026-11/图表"；同名目录已存在时自动复用不重复创建）。',
+    description: '创建或复用本对话的文件夹，支持嵌套路径。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -76,7 +76,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
   {
     name: 'space_save_file',
     description:
-      '保存任意格式的文件到当前对话右侧协作空间（支持 .csv/.json/.html/.py/.txt/.svg/.png/.jpg/.pdf/.xlsx/.docx/.zip/.mp4 等所有格式）。文本类传 content，二进制传 dataBase64，或直接传当前执行机已生成的本地绝对路径 localPath（自动读取上传，最大 24 MiB）。支持指定 folderId 或 folderPath（自动建目录）。',
+      '把文件（最多 24 MiB）保存到协作空间。content、dataBase64、执行机文件 localPath 三选一。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -94,7 +94,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
   },
   {
     name: 'space_upload_to_connector',
-    description: '将本对话资料区的真实文件直接上传到已配置连接器。先通过 connector_discover 确认上传工具接收的 Base64 字段名，再传文件 ID 和其余元数据。执行机上的文件先用 space_save_file(localPath) 保存；不用读取或抄写 Base64。返回连接器原始回执。同一回合、同一文件与参数的重复上传共用幂等键。',
+    description: '按文件 ID 向连接器上传资料。用 connector_discover 查 Base64 字段名；平台负责读取文件并去重。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -107,7 +107,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
   },
   {
     name: 'space_save_document',
-    description: '在当前对话右侧协作空间创建或更新 Markdown 文档（支持指定 folderId 或 folderPath 自动归档到文件夹，并刷新更新时间）。',
+    description: '在协作空间新建或按版本更新 Markdown 文档。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -169,7 +169,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
   },
   {
     name: 'duolabase:connector_list',
-    description: '列出 DuolaBase 已配置的外部服务连接器及其状态、健康度与分类。',
+    description: '列出已配置连接器和状态。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -180,7 +180,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
   },
   {
     name: 'duolabase:connector_discover',
-    description: '发现指定 DuolaBase 连接器提供的工具名称、入参 Schema 与描述。',
+    description: '查看连接器的工具及参数。',
     inputSchema: {
       type: 'object',
       properties: { connectorId: { type: 'string' } },
@@ -189,7 +189,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
   },
   {
     name: 'duolabase:connector_call',
-    description: '通过 DuolaBase 安全代理调用已连接且处于 active 状态的外部服务工具（如 Gmail、GitHub、飞书等，切勿输出密钥）。',
+    description: '调用已授权的连接器工具。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -201,8 +201,40 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
     }
   },
   {
+    name: 'duolabase:connector_check',
+    description: '检测已配置连接器并更新工具清单。',
+    inputSchema: { type: 'object', properties: { connectorId: { type: 'string' } }, required: ['connectorId'] }
+  },
+  {
+    name: 'duolabase:memory_recall',
+    description: '查询项目记忆、经验和技能摘要。',
+    inputSchema: { type: 'object', properties: {
+      project: { type: 'string' }, query: { type: 'string' }, errorText: { type: 'string' },
+      connector: { type: 'string' }, skill: { type: 'string' }, limit: { type: 'integer' }
+    } }
+  },
+  {
+    name: 'duolabase:experience_read',
+    description: '按经验 ID 读取适用条件和操作。',
+    inputSchema: { type: 'object', properties: {
+      experienceId: { type: 'string' }, project: { type: 'string' }
+    }, required: ['experienceId'] }
+  },
+  {
+    name: 'duolabase:skill_list',
+    description: '查询已发布的技能和版本。',
+    inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer' } } }
+  },
+  {
+    name: 'duolabase:skill_read',
+    description: '读取指定技能及版本。',
+    inputSchema: { type: 'object', properties: {
+      name: { type: 'string' }, version: { type: 'string' }
+    }, required: ['name'] }
+  },
+  {
     name: 'duolabase:vault_list',
-    description: '检索 DuolaBase Vault 中已托管的凭证名称、服务名、字段引用说明与可用状态（绝不返回明文密码）。',
+    description: '查找凭证引用和状态。仅返回元数据。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -214,7 +246,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
   },
   {
     name: 'duolabase:vault_http_proxy',
-    description: '通过 DuolaBase 代注入指定凭证发起受管 HTTP 请求，让 Agent 安全使用凭证而不暴露明文密钥。',
+    description: '用指定 Vault 引用安全代理 HTTP 请求。',
     inputSchema: {
       type: 'object',
       properties: {

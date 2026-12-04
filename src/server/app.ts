@@ -268,11 +268,6 @@ export class DuolaWorkApp {
       void this.tasks.reconcileInFlightTaskRuns().catch(() => {});
     };
 
-    this.registry.mcpServersProvider = (toolPolicy) => {
-      if (toolPolicy === 'none') return [];
-      const cfg = this.duolabase.getActiveMcpConfig();
-      return cfg ? [cfg] : [];
-    };
     this.tasks.space = this.space;
     this.threads.space = this.space;
     this.threads.workMateContext = threadId => this.workmates.scopeTools(threadId);
