@@ -716,11 +716,26 @@ export class WorkMateEngine {
       if (snapshot && (review || (!terminal && changed))) {
         const mate = this.threads.getThread(watch.observer_thread_id);
         const observer = mate && this.db.getMember(mate.activeOwnerMemberId);
+        const body = this.watchBody(watch, snapshot, review, observer);
+        if (!review) {
+          const pending = this.db.sqlite.prepare(`
+            SELECT id FROM v2_workmate_flows WHERE watch_id = ? AND kind = 'check' AND status = 'queued'
+            ORDER BY rowid LIMIT 1
+          `).get(watch.id) as { id: string } | undefined;
+          if (pending) {
+            this.db.sqlite.prepare('UPDATE v2_workmate_flows SET body = ? WHERE id = ?').run(body, pending.id);
+            if (observer) this.db.sqlite.prepare(`
+              INSERT INTO v2_workmate_flow_members (flow_id, member_id) VALUES (?, ?)
+              ON CONFLICT(flow_id) DO UPDATE SET member_id = excluded.member_id
+            `).run(pending.id, observer.id);
+            return;
+          }
+        }
         this.send({
           sourceThreadId: target.threadId, targetThreadId: watch.observer_thread_id,
           eventId: review ? watch.id + ':review' : watch.id + ':check:' + String(watch.next_check_at),
           kind: review ? 'review' : 'check', watchId: watch.id, memberId: observer?.id,
-          body: this.watchBody(watch, snapshot, review, observer)
+          body
         });
       }
     });

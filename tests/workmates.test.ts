@@ -99,6 +99,66 @@ test('WorkMate wakes only on changed progress and reviews actual CSV once after 
   }
 });
 
+test('A busy WorkMate receives only the latest pending periodic check, then gets a separate final review', async () => {
+  const { app, temp, workspace } = setup();
+  const working = latch();
+  const busy = latch();
+  try {
+    await app.listen(0, '127.0.0.1');
+    const main = app.threads.createThread({ title: '开发', activeOwnerMemberId: 'writer', workspacePath: workspace });
+    const mate = app.workmates.create(main.id, { title: '验收', memberId: 'reviewer' }).thread;
+    const reports: string[] = [];
+    app.registry.mockDriver.handlers.set('writer', async () => {
+      await working.promise;
+      return { text: '已交付' };
+    });
+    app.registry.mockDriver.handlers.set('reviewer', async input => {
+      if (input.readOnly) reports.push(input.prompt);
+      else await busy.promise;
+      return { text: '已核对' };
+    });
+    const execution = app.threads.sendUserMessage({ threadId: main.id, body: '生成 results.csv' });
+    const otherWork = app.threads.sendUserMessage({ threadId: mate.id, body: '先做另一个任务' });
+    void execution.catch(() => {});
+    void otherWork.catch(() => {});
+    await until(() => {
+      assert.equal(app.workmates.execution(main.id)?.turnStatus, 'running');
+      assert.equal(app.workmates.execution(mate.id)?.turnStatus, 'running');
+    });
+    app.workmates.watch({ observerThreadId: mate.id, targetMessageId: app.workmates.execution(main.id)!.id,
+      intervalSeconds: 15, review: true });
+    const start = Date.now();
+    for (let revision = 1; revision <= 3; revision++) {
+      fs.writeFileSync(path.join(workspace, 'results.csv'), `amount\nREVISION-${revision}\n`);
+      app.workmates.tick(start + revision * 16000);
+      await delay(0);
+    }
+    assert.equal(reports.length, 0);
+    busy.resolve();
+    await otherWork;
+    await until(() => {
+      const checks = app.workmates.flows(main.id).filter(flow => flow.kind === 'check');
+      assert.ok(checks.length > 0 && checks.every(flow => flow.completed));
+    });
+    assert.equal(reports.length, 1);
+    assert.match(reports[0], /REVISION-3/);
+    assert.equal(app.workmates.execution(main.id)?.turnStatus, 'running');
+    const check = app.threads.listMessages(mate.id).findLast(message => message.authorKind === 'agent');
+    assert.ok(check?.attemptId);
+    assert.equal(app.registry.getAttempt(check.attemptId)?.handoffBytes, 0);
+
+    working.resolve();
+    await execution;
+    await until(() => assert.equal(reports.length, 2));
+    assert.match(reports[1], /本次执行已完成/);
+  } finally {
+    busy.resolve();
+    working.resolve();
+    await app.close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('An Agent registers milestone checks for the next Mate turn and the main conversation reviews a snapshot while work continues', async () => {
   const { app, temp, workspace } = setup();
   const gate = latch();

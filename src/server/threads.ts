@@ -1013,8 +1013,8 @@ export class ThreadEngine {
     const existingBridgeMeta = cursor?.bridgeMeta ?? null;
     const needsProtocolSync = !cursor || cursor.contextEpoch !== protocolVersion;
 
-    const buildPacket = (forceFullContext: boolean): BuiltHandoffPacket =>
-      this.handoff.buildPromptWithBoundedHandoff({
+    const buildPacket = (forceFullContext: boolean): BuiltHandoffPacket | null =>
+      observing || revising ? null : this.handoff.buildPromptWithBoundedHandoff({
         threadId: thread.id,
         targetMemberId: targetMember.id,
         fromMemberId: pendingSwitchNotice?.handoffMeta?.fromMemberId ?? null,
@@ -1090,7 +1090,7 @@ export class ThreadEngine {
     const remoteRevision = revising && targetMember.driverKind === 'remote-bridge';
     const stagedRoot = !observing && (remoteRevision || ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind))
       ? this.stageWorkMatePath?.(thread.id) : null;
-    const formatPromptForDriver = (packet: BuiltHandoffPacket): string => {
+    const formatPromptForDriver = (packet: BuiltHandoffPacket | null): string => {
       if (observing) return cleanBody;
       if (remoteRevision) return cleanBody + '\n\n若修订现有共享文本，分别输出 <duolawork_edit>{"path":"原稿相对路径","content":"修订后的完整正文"}</duolawork_edit>。若原稿证据不全，说明缺失内容。';
       if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径修订，完成后工作台会发布变更。';
@@ -1102,13 +1102,13 @@ export class ThreadEngine {
       if (input.isTaskReceipt) parts.push('这是系统返回的任务交付。请向用户汇总结果，本轮无新派单授权。');
       if (stagedRoot) parts.push('本轮从独立副本读取、修改和生成交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
       else if (workMate) parts.push('共享文件并行修改使用 workmate_file_read / workmate_file_write 并回传读取的 baseSha256。');
-      parts.push(packet.fullPrompt);
+      if (packet) parts.push(packet.fullPrompt);
       if (driverActionHint) parts.push(driverActionHint);
       return parts.join('\n\n');
     };
 
     const initialPacket = buildPacket(Boolean(stagedRoot));
-    let activePacket: BuiltHandoffPacket = initialPacket;
+    let activePacket = initialPacket;
     let fullFallbackPacket: BuiltHandoffPacket | null = null;
     let didSessionResetInEnsure = false;
 
@@ -1228,7 +1228,7 @@ export class ThreadEngine {
         baseArtifactId: pinnedArtifactId,
         baseArtifactVersion: pinnedArtifactVersion,
         prompt: promptForDriver,
-        handoffBytes: initialPacket.handoffBytes,
+        handoffBytes: initialPacket?.handoffBytes ?? 0,
         toolPolicy: claims.toolPolicy,
         resolvePrompt: ({ forceFullContext, sessionWasReset }) => {
           didSessionResetInEnsure = sessionWasReset;
@@ -1237,8 +1237,8 @@ export class ThreadEngine {
           return {
             prompt: formatPromptForDriver(activePacket),
             fallbackFullPrompt: formatPromptForDriver(fullFallbackPacket),
-            handoffBytes: activePacket.handoffBytes,
-            fallbackHandoffBytes: fullFallbackPacket.handoffBytes
+            handoffBytes: activePacket?.handoffBytes ?? 0,
+            fallbackHandoffBytes: fullFallbackPacket?.handoffBytes ?? 0
           };
         },
         timeoutMs: input.timeoutMs,
@@ -1330,7 +1330,7 @@ export class ThreadEngine {
         return {
           userMessage: userMsg,
           agentMessage: postDispatchMsg,
-          handoffBytes: effectivePacket.handoffBytes
+          handoffBytes: effectivePacket?.handoffBytes ?? 0
         };
       }
 
@@ -1378,7 +1378,7 @@ export class ThreadEngine {
         );
 
       let finalMsg = this.getMessage(placeholderAgentMsg.id)!;
-      if (finalMsg.turnStatus !== 'canceled' && !observing && !revising && !staging) {
+      if (finalMsg.turnStatus !== 'canceled' && effectivePacket && !staging) {
         const deliveredRevisionsPatch: Record<string, string> = {
           ...effectivePacket.coveredMessageRevisions,
           [userMsg.id]: computeMessageRevision(userMsg),
@@ -1438,7 +1438,7 @@ export class ThreadEngine {
       return {
         userMessage: userMsg,
         agentMessage: finalMsg,
-        handoffBytes: effectivePacket.handoffBytes
+        handoffBytes: effectivePacket?.handoffBytes ?? 0
       };
     } catch (err) {
       const now = new Date().toISOString();
@@ -1449,13 +1449,13 @@ export class ThreadEngine {
           .run('正在恢复执行连接', JSON.stringify(toolTrace), now, currentMsg.id);
         const recovering = this.getMessage(currentMsg.id)!;
         this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: recovering });
-        return { userMessage: userMsg, agentMessage: recovering, handoffBytes: activePacket.handoffBytes };
+        return { userMessage: userMsg, agentMessage: recovering, handoffBytes: activePacket?.handoffBytes ?? 0 };
       }
       const retained = staging && (keepStaging || staging.retainDraft()) ? staging.cwd : '';
       if (retained) keepStaging = true;
       const draftNote = retained && !errText.includes(retained) ? '\n\n未发布草稿保留在 ' + retained : '';
       if (currentMsg?.turnStatus === 'completed') {
-        return { userMessage: userMsg, agentMessage: currentMsg, handoffBytes: activePacket.handoffBytes };
+        return { userMessage: userMsg, agentMessage: currentMsg, handoffBytes: activePacket?.handoffBytes ?? 0 };
       }
       if (
         currentMsg?.turnStatus === 'canceled' ||
@@ -1486,7 +1486,7 @@ export class ThreadEngine {
         return {
           userMessage: userMsg,
           agentMessage: canceledMsg,
-          handoffBytes: activePacket.handoffBytes
+          handoffBytes: activePacket?.handoffBytes ?? 0
         };
       }
       const failedTrace = toolTrace.map((t) =>
