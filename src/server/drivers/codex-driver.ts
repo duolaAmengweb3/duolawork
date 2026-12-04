@@ -12,6 +12,7 @@ import {
   requireTurnReply,
   sanitizeToolSummary,
   type AgentDriver,
+  type DynamicToolDefinition,
   type EnsuredSession,
   type GeneratedImage,
   type ReconcileResult,
@@ -120,8 +121,22 @@ export function fromCodexWireToolName(wireName: string, wireToLogical?: Map<stri
   return wireName.startsWith('hub_') ? wireName.slice(4) : wireName;
 }
 
-function toolsetSignature(tools: NonNullable<SessionBindingInput['dynamicTools']>): string {
-  const sorted = [...tools].sort((a, b) => a.name.localeCompare(b.name));
+function codexTools(tools: SessionBindingInput['dynamicTools']) {
+  const byWireName = new Map<string, DynamicToolDefinition>();
+  const ambiguous = new Set<string>();
+  for (const tool of tools ?? []) {
+    const name = toCodexWireToolName(tool.name);
+    const previous = byWireName.get(name);
+    if (!previous) byWireName.set(name, tool);
+    else if (previous.name !== tool.name) ambiguous.add(name);
+  }
+  // Distinct logical tools that share a wire name cannot be routed safely.
+  for (const name of ambiguous) byWireName.delete(name);
+  return byWireName;
+}
+
+function toolsetSignature(tools: SessionBindingInput['dynamicTools']): string {
+  const sorted = [...codexTools(tools).values()].sort((a, b) => a.name.localeCompare(b.name));
   return createHash('sha256').update(JSON.stringify(sorted)).digest('hex');
 }
 
@@ -236,11 +251,7 @@ export class CodexAppServerDriver implements AgentDriver {
   }
 
   public async ensureSession(input: SessionBindingInput): Promise<EnsuredSession> {
-    const dynamicTools = (input.dynamicTools ?? []).map((t) => ({
-      name: toCodexWireToolName(t.name),
-      description: t.description,
-      inputSchema: t.inputSchema
-    }));
+    const dynamicTools = [...codexTools(input.dynamicTools)].map(([name, tool]) => ({ ...tool, name }));
 
     const codexToolset = toolsetSignature(input.dynamicTools ?? []);
     const bridgeMeta = { ...input.existingBridgeMeta, codexToolset };
@@ -295,16 +306,8 @@ export class CodexAppServerDriver implements AgentDriver {
   ): Promise<TurnExecutionResult> {
     const generatedImages = new Map<string, GeneratedImage>();
     const timeoutMs = input.timeoutMs ?? 10 * 60_000;
-    const wireToLogical = new Map<string, string>();
-    const dynamicTools = (input.dynamicTools ?? []).map((t) => {
-      const wireName = toCodexWireToolName(t.name);
-      wireToLogical.set(wireName, t.name);
-      return {
-        name: wireName,
-        description: t.description,
-        inputSchema: t.inputSchema
-      };
-    });
+    const tools = codexTools(input.dynamicTools);
+    const dynamicTools = [...tools].map(([name, tool]) => ({ ...tool, name }));
 
     let sessionId = input.nativeSessionId;
     let sessionReset = false;
@@ -362,7 +365,10 @@ export class CodexAppServerDriver implements AgentDriver {
 
     rpc.onRequest = async (method, params) => {
       if (method === 'item/tool/call' && typeof params.tool === 'string' && params.tool.startsWith('hub_')) {
-        const shortName = fromCodexWireToolName(params.tool, wireToLogical);
+        const shortName = tools.get(params.tool)?.name;
+        if (!shortName) {
+          return { contentItems: [{ type: 'inputText', text: 'Tool not authorized in this turn' }], success: false };
+        }
         const toolId = String(params.callId || params.id || `hub_${shortName}`);
         onEvent?.({
           kind: 'tool',

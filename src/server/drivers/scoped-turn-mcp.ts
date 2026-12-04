@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
-import { SPACE_AND_DUOLABASE_TOOLS, SPACE_TOOL_NAMES, redactSecrets,
+import { SPACE_AND_DUOLABASE_TOOLS, SPACE_TOOL_NAMES, THREAD_TASK_TOOL_NAMES, redactSecrets,
   type DynamicToolDefinition, type McpHttpServerConfig } from './types.js';
 
 type Invoke = (name: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -29,7 +29,8 @@ export class ScopedTurnMcp {
 
   async prepare(input: { attemptId: string; memberId: string; scopeKey: string; cwd: string;
     tools?: readonly DynamicToolDefinition[] }): Promise<McpHttpServerConfig | null> {
-    const tools = (input.tools ?? []).filter(tool => SPACE_TOOL_NAMES.has(tool.name) || externalTools.has(tool.name));
+    const tools = (input.tools ?? []).filter(tool =>
+      SPACE_TOOL_NAMES.has(tool.name) || THREAD_TASK_TOOL_NAMES.has(tool.name) || externalTools.has(tool.name));
     if (!tools.length) return null;
     const port = await this.listen();
     const key = createHash('sha256').update(JSON.stringify([input.memberId, input.scopeKey, input.cwd, tools])).digest('hex');
@@ -145,6 +146,9 @@ export class ScopedTurnMcp {
       try {
         if (!tool || !invoke || route.lease !== lease) throw new Error('工具未授权或原回合已结束');
         const out = await invoke(tool.name, msg.params?.arguments ?? {});
+        if (process.env.DUOLAWORK_ACP_DIAGNOSTICS === '1' && THREAD_TASK_TOOL_NAMES.has(tool.name)) {
+          console.info('[duolawork/mcp] tools/call', { attemptId: lease.attemptId, tool: tool.name });
+        }
         return { ...base, result: { content: [{ type: 'text', text: JSON.stringify(out ?? null) }] } };
       } catch (error) {
         return { ...base, result: { isError: true, content: [{ type: 'text', text: redactSecrets((error as Error).message) }] } };

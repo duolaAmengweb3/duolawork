@@ -156,6 +156,18 @@ export class AuthSandbox {
     this.db.sqlite.prepare(`UPDATE v2_scoped_tokens SET revoked = 1 WHERE token = ?`).run(token);
   }
 
+  public assertThreadTaskPermission(claims: ScopedTurnClaims): void {
+    if (claims.principalKind !== 'thread_owner' || claims.toolPolicy === 'none') {
+      throw new SandboxForbiddenError('forbidden_thread_task', '仅对话负责人可管理本组任务');
+    }
+    const receipt = this.db.sqlite.prepare(`
+      SELECT 1 FROM v2_thread_messages a
+      JOIN v2_thread_messages u ON u.paired_message_id = a.id AND u.thread_id = a.thread_id
+      WHERE a.attempt_id = ? AND a.thread_id = ? AND u.author_kind = 'task_receipt'
+    `).get(claims.attemptId, claims.threadId);
+    if (receipt) throw new SandboxForbiddenError('task_receipt_cannot_manage', '任务回执不授权管理任务');
+  }
+
   public assertLeadPermission(
     claims: ScopedTurnClaims,
     expectedTaskId?: string,

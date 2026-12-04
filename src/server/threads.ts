@@ -13,6 +13,7 @@ import {
   sanitizeToolSummary,
   redactSecrets,
   SPACE_AND_DUOLABASE_TOOLS,
+  THREAD_TASK_TOOL_NAMES,
   type DynamicToolDefinition,
   type TurnImageAttachment
 } from './drivers/types.js';
@@ -39,7 +40,7 @@ import {
   type ToolTraceItem
 } from '../shared/types.js';
 
-export const DEFAULT_WORKBENCH_PROTOCOL_VERSION = 'dw2-proto-2026-12-04-v6';
+export const DEFAULT_WORKBENCH_PROTOCOL_VERSION = 'dw2-proto-2026-12-04-v7';
 
 export type ServerEventListener = (event: {
   type: string;
@@ -57,7 +58,8 @@ export interface StructuredActionHandler {
   ) => Promise<unknown>;
   createOrUpdateTaskSync?: (
     claims: ScopedTurnClaims,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    newTaskId?: string
   ) => { task: { id: string } };
   getActiveTasksSummaryForThread: (threadId: string) => string[];
   getSpaceMaterialsSummaryForThread?: (
@@ -125,6 +127,7 @@ function pendingOwnerSwitch(messages: ThreadMessageRecord[], targetMemberId: str
 export class ThreadEngine {
   private readonly listeners = new Set<ServerEventListener>();
   private readonly liveTurns = new Map<string, { activity: TurnActivity; tools: ToolTraceItem[] }>();
+  private readonly pendingInlineTaskManagement = new Map<string, Promise<string>>();
   private activityRevision = 0;
   public space?: SpaceStore;
   private readonly inflightClientRequests = new Map<
@@ -1035,7 +1038,8 @@ export class ThreadEngine {
       '经 DuolaBase 连接器或 Vault HTTP 代理使用授权凭证，禁止输出密钥。',
       '派单目标、成员或周期不明确时先确认，禁止猜 Cron。用确认工具或 <duolawork_ask>{"title":"派单前确认","questions":[{"question":"多久执行一次？","options":["每天","每周"]}]}</duolawork_ask>。',
       '确认后用派单工具或 <duolawork_task>{"title":"任务","kind":"once","leadMemberId":"成员名","goal":"交付要求"}</duolawork_task>。定时用 kind="scheduled"、五段 cronExpr 和 timezone。material outcome 填 materialKind、name、folderPath，指定正文用 expectedText；external 需核验条件。',
-      '按需用 WorkMate 工具交接或验收；无工具时用 <duolawork_watch>{"targetMessageId":"回合ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch>。',
+      '更新任务传 taskId，查看、暂停、恢复或删除用 task_manage。无工具时在任务标签传 action 和 taskId。',
+      '用 WorkMate 工具验收；无工具时用 <duolawork_watch>{"targetMessageId":"回合ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch>。',
       '</duolawork_v2_protocol>'
     ].join('\n');
 
@@ -1076,7 +1080,7 @@ export class ThreadEngine {
           ? stateBlocks.workmates + '\n用 workmate_send 对齐或交接，workmate_watch 按执行会话、消息或任务登记检查，workmate_checkpoint 提交节点证据后继续。共享文件写入带 baseSha256。'
           : '当前无活跃协作。'));
       }
-      if (input.isTaskReceipt) parts.push('这是系统返回的任务交付。请向用户汇总结果，本轮无新派单授权。');
+      if (input.isTaskReceipt) parts.push('这是系统返回的任务交付。请向用户汇总结果，本轮不管理任务。');
       if (stagedRoot) parts.push('本轮从独立副本读取、修改和生成交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
       if (packet) parts.push(packet.fullPrompt);
       return parts.join('\n\n');
@@ -1108,8 +1112,7 @@ export class ThreadEngine {
 
     const dynamicTools = observing || revising
       ? workMateTools.filter(tool => tool.name === 'workmate_file_read' || tool.name === 'workmate_material_read')
-      : this.buildThreadOwnerTools().filter(tool => !input.isTaskReceipt ||
-        (tool.name !== 'task_create_or_update' && tool.name !== 'task_ask_clarification'));
+      : this.buildThreadOwnerTools().filter(tool => !input.isTaskReceipt || !THREAD_TASK_TOOL_NAMES.has(tool.name));
     const promptForDriver = formatPromptForDriver(initialPacket);
 
     // Extract any user-attached chat/space images referenced in this message for multimodal delivery
@@ -1220,9 +1223,6 @@ export class ThreadEngine {
         dynamicTools,
         ...(turnImages.length > 0 ? { images: turnImages } : {}),
         onToolCall: async (toolName, args) => {
-          if (input.isTaskReceipt && (toolName === 'task_create_or_update' || toolName === 'task_ask_clarification')) {
-            throw new Error('任务回执不能自动派出新任务');
-          }
           if (!this.actionHandler) throw new Error('Action handler not bound');
           if ((observing || revising) && !dynamicTools.some(tool => tool.name === toolName)) throw new Error('巡检、验收和返工回合只允许读取协作产物');
           if (toolName === 'task_ask_clarification') {
@@ -1238,10 +1238,11 @@ export class ThreadEngine {
               note: '已生成派单前需求确认卡片，请勿在本回合调用 task_create_or_update，等待用户确认后再立项。'
             };
           }
-          if (toolName === 'task_create_or_update' && toolClarificationCard) {
+          if (toolClarificationCard && (toolName === 'task_create_or_update' ||
+              (toolName === 'task_manage' && args.action !== 'list'))) {
             return {
               skipped: true,
-              reason: '当前回合已发起派单前需求确认卡片，请等待用户确认后再创建任务'
+              reason: '当前回合已发起任务确认卡片，请等待用户确认后再操作'
             };
           }
           // Pin baseArtifactVersion if agent calls artifact_write without explicit expectedBaseVersion
@@ -1556,6 +1557,7 @@ export class ThreadEngine {
     const updated: ThreadMessageRecord[] = [];
     for (const r of rows) {
       const msgId = String(r.msg_id);
+      if (this.liveTurns.has(msgId)) continue;
       const threadId = String(r.thread_id);
       const memberId = String(r.author_id);
       const seqNum = Number(r.seq);
@@ -1574,7 +1576,7 @@ export class ThreadEngine {
       }
       const attemptId = String(r.att_id);
       const staging = getWorkMateStage(this.db, attemptId);
-      if (staging && (this.liveTurns.has(msgId) || this.db.getSetting('workmate.stage-error:' + attemptId, false))) continue;
+      if (staging && this.db.getSetting('workmate.stage-error:' + attemptId, false)) continue;
       let stagedNote = '';
       const author = this.db.getMember(memberId);
       try {
@@ -1845,6 +1847,31 @@ export class ThreadEngine {
       .run(actionKey, messageId, actionKind, resultId, new Date().toISOString());
   }
 
+  private applyInlineTaskManagement(
+    claims: ScopedTurnClaims,
+    args: Record<string, unknown>,
+    actionKey: string,
+    messageId: string
+  ): Promise<string> {
+    const active = this.pendingInlineTaskManagement.get(actionKey);
+    if (active) return active;
+    const execution = (async () => {
+      let result = 'ok';
+      try {
+        if (args.action !== 'pause' && args.action !== 'resume' && args.action !== 'delete') {
+          throw new Error('任务标签的操作仅支持 pause、resume、delete');
+        }
+        await this.actionHandler!.executeTool(claims, 'task_manage', args);
+      } catch (err) {
+        result = redactSecrets((err as Error).message);
+      }
+      this.saveActionReceipt(actionKey, messageId, 'task_manage', result);
+      return result;
+    })().finally(() => this.pendingInlineTaskManagement.delete(actionKey));
+    this.pendingInlineTaskManagement.set(actionKey, execution);
+    return execution;
+  }
+
   private processInlineArtifactsWithReceipts(
     rawText: string,
     claims: ScopedTurnClaims,
@@ -2077,12 +2104,23 @@ export class ThreadEngine {
     cleaned = extracted.cleaned;
     const errors = [...extracted.errors];
     let createdCount = 0;
+    let managedCount = 0;
 
     if (extracted.items.length > 0 && this.actionHandler) {
       for (let i = 0; i < extracted.items.length; i++) {
         const entry = extracted.items[i];
         const actionKey = `inline_task:${keyOwner}:${i}`;
         const existingTaskId = this.getActionReceipt(actionKey);
+        if (entry.action !== undefined) {
+          if (existingTaskId === 'ok') managedCount += 1;
+          else if (existingTaskId) errors.push(existingTaskId);
+          else {
+            hadTransientFailure = true;
+            void this.applyInlineTaskManagement(claims, entry, actionKey, keyOwner)
+              .then(() => this.syncReconciledThreadTurns()).catch(() => {});
+          }
+          continue;
+        }
         if (existingTaskId) {
           createdCount += 1;
           continue;
@@ -2095,10 +2133,7 @@ export class ThreadEngine {
         try {
           if (this.actionHandler.createOrUpdateTaskSync) {
             this.db.inTransaction(() => {
-              const created = this.actionHandler!.createOrUpdateTaskSync!(claims, {
-                ...entry,
-                taskId: deterministicTaskId
-              });
+              const created = this.actionHandler!.createOrUpdateTaskSync!(claims, entry, deterministicTaskId);
               this.saveActionReceipt(actionKey, keyOwner, 'task_create', created.task.id);
             });
             createdCount += 1;
@@ -2118,7 +2153,7 @@ export class ThreadEngine {
           }
         } catch (err) {
           const statusCode = (err as { statusCode?: number })?.statusCode;
-          if (statusCode === 400 || statusCode === 403) {
+          if (statusCode === 400 || statusCode === 403 || statusCode === 404) {
             errors.push((err as Error).message || '任务参数校验失败');
           } else {
             hadTransientFailure = true;
@@ -2135,9 +2170,11 @@ export class ThreadEngine {
     }
 
     if (errors.length > 0) {
-      cleaned = `${cleaned ? `${cleaned}\n\n` : ''}> ⚠️ 自动创建任务失败：${errors.join('；')}`;
+      const label = extracted.items.some(entry => entry.action !== undefined) ? '任务操作失败' : '自动创建任务失败';
+      cleaned = `${cleaned ? `${cleaned}\n\n` : ''}> ⚠️ ${label}：${errors.join('；')}`;
     }
     if (cleaned.trim()) return cleaned.trim();
+    if (managedCount > 0) return `已处理 ${managedCount} 项任务操作。`;
     if (createdCount > 0) return `已创建 ${createdCount} 项协作任务。`;
     return rawText.trim();
   }
@@ -2184,12 +2221,19 @@ export class ThreadEngine {
     cleaned = extracted.cleaned;
     const errors = [...extracted.errors];
     let createdCount = 0;
+    let managedCount = 0;
 
     if (extracted.items.length > 0 && this.actionHandler) {
       for (let i = 0; i < extracted.items.length; i++) {
         const entry = extracted.items[i];
         const actionKey = `inline_task:${keyOwner}:${i}`;
         const existingTaskId = this.getActionReceipt(actionKey);
+        if (entry.action !== undefined) {
+          const result = existingTaskId ?? await this.applyInlineTaskManagement(claims, entry, actionKey, keyOwner);
+          if (result === 'ok') managedCount += 1;
+          else errors.push(result);
+          continue;
+        }
         if (existingTaskId) {
           createdCount += 1;
           continue;
@@ -2202,10 +2246,7 @@ export class ThreadEngine {
         try {
           if (this.actionHandler.createOrUpdateTaskSync) {
             this.db.inTransaction(() => {
-              const created = this.actionHandler!.createOrUpdateTaskSync!(claims, {
-                ...entry,
-                taskId: deterministicTaskId
-              });
+              const created = this.actionHandler!.createOrUpdateTaskSync!(claims, entry, deterministicTaskId);
               this.saveActionReceipt(actionKey, keyOwner, 'task_create', created.task.id);
             });
           } else {
@@ -2223,7 +2264,7 @@ export class ThreadEngine {
           createdCount += 1;
         } catch (err) {
           const statusCode = (err as { statusCode?: number })?.statusCode;
-          if (statusCode === 400 || statusCode === 403) {
+          if (statusCode === 400 || statusCode === 403 || statusCode === 404) {
             errors.push((err as Error).message || '任务参数校验失败');
           } else {
             hadTransientFailure = true;
@@ -2240,10 +2281,12 @@ export class ThreadEngine {
     }
 
     if (errors.length > 0) {
-      cleaned = `${cleaned ? `${cleaned}\n\n` : ''}> ⚠️ 自动创建任务失败：${errors.join('；')}`;
+      const label = extracted.items.some(entry => entry.action !== undefined) ? '任务操作失败' : '自动创建任务失败';
+      cleaned = `${cleaned ? `${cleaned}\n\n` : ''}> ⚠️ ${label}：${errors.join('；')}`;
     }
 
     if (cleaned.trim()) return cleaned.trim();
+    if (managedCount > 0) return `已处理 ${managedCount} 项任务操作。`;
     if (createdCount > 0) return `已创建 ${createdCount} 项协作任务。`;
     return rawText.trim();
   }
@@ -2435,14 +2478,16 @@ export class ThreadEngine {
       },
       {
         name: 'task_create_or_update',
-        description: '按用户需要声明 outcome。外部动作必须用 external，生成资料用 material，纯文字回复用 reply。在需求已明确或用户确认后，创建单次任务或定时任务。任务在当前会话执行。用户明确指定其他同组会话时填 targetThreadId。可指派一个或多个步骤给指定执行成员；省略 steps 时默认由负责人独立执行。',
+        description: '需求明确后创建任务（需 title、goal），或传 taskId 原地更新。外部操作用 external，资料用 material，文字用 reply。默认在本会话执行，用户指定同组会话时填 targetThreadId。',
         inputSchema: {
           type: 'object',
           properties: {
+            taskId: { type: 'string', description: '更新已有任务的 ID' },
             outcome: outcomeSchema,
             title: { type: 'string' },
             kind: { type: 'string', enum: ['once', 'scheduled'] },
-            cronExpr: { type: 'string' },
+            cronExpr: { type: ['string', 'null'] },
+            intervalSeconds: { type: ['number', 'null'] },
             timezone: { type: 'string' },
             leadMemberId: { type: 'string' },
             targetThreadId: { type: 'string', description: '用户明确指定的执行会话（同组主会话或 Mate 的 ID 或准确名称）' },
@@ -2465,35 +2510,22 @@ export class ThreadEngine {
                 required: ['stepOrder', 'title', 'assigneeMemberId', 'brief', 'acceptanceCriteria']
               }
             }
-          },
-          required: ['title', 'goal']
-        }
-      },
-      ...SPACE_AND_DUOLABASE_TOOLS,
-      {
-        name: 'duolabase:memory_recall',
-        description: '检索 DuolaBase 团队与项目记忆中的关键经验与约束。',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            query: { type: 'string' },
-            project: { type: 'string' }
-          },
-          required: ['query']
+          }
         }
       },
       {
-        name: 'duolabase:experience_suggest',
-        description: '按关键词召回 DuolaBase 中可复用的历史排错与协作经验卡片。',
+        name: 'task_manage',
+        description: '列出本对话组的任务。按用户要求暂停、恢复或删除指定任务，操作时必须传 taskId。',
         inputSchema: {
           type: 'object',
           properties: {
-            query: { type: 'string' },
-            project: { type: 'string' }
+            action: { type: 'string', enum: ['list', 'pause', 'resume', 'delete'] },
+            taskId: { type: 'string' }
           },
-          required: ['query']
+          required: ['action']
         }
-      }
+      },
+      ...SPACE_AND_DUOLABASE_TOOLS
     ];
   }
 

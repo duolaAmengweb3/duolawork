@@ -39,6 +39,12 @@ export const SPACE_TOOL_NAMES = new Set([
   'chat_attach_image'
 ]);
 
+export const THREAD_TASK_TOOL_NAMES = new Set([
+  'task_ask_clarification',
+  'task_create_or_update',
+  'task_manage'
+]);
+
 /**
  * Shared DuolaBase + Collaboration Space tools exposed to both thread owners and task workers
  * when `toolPolicy !== 'none'`. Server-side `AuthSandbox` enforces thread scope, read-only vs full, and 403 secret bounds.
@@ -212,6 +218,13 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
       project: { type: 'string' }, query: { type: 'string' }, errorText: { type: 'string' },
       connector: { type: 'string' }, skill: { type: 'string' }, limit: { type: 'integer' }
     } }
+  },
+  {
+    name: 'duolabase:experience_suggest',
+    description: '按关键词查找可复用经验。',
+    inputSchema: { type: 'object', properties: {
+      query: { type: 'string' }, project: { type: 'string' }
+    }, required: ['query'] }
   },
   {
     name: 'duolabase:experience_read',

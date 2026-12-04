@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { DuolaWorkDatabase } from '../src/server/db.js';
 import { AcpStdioDriver, parseAcpUsage } from '../src/server/drivers/acp-driver.js';
-import { CodexAppServerDriver } from '../src/server/drivers/codex-driver.js';
+import { CodexAppServerDriver, toCodexWireToolName } from '../src/server/drivers/codex-driver.js';
 import { WebhookBotDriver } from '../src/server/drivers/webhook-bot-driver.js';
 import { desktopTunnelConfig } from '../src/server/desktop-node-tunnels.js';
 import { DuolaWorkApp } from '../src/server/app.js';
@@ -26,11 +26,26 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 let usage = 0;
 let pending;
+let mcp;
+let codexTaskCall;
 const write = message => process.stdout.write(JSON.stringify({jsonrpc:'2.0',...message}) + '\n');
 const notify = (method,params) => write({method,params});
+const log = (name, value) => fs.appendFileSync(new URL(name,import.meta.url), JSON.stringify(value)+'\n');
+const command = text => {
+  const json = text.split('\n').at(-1);
+  return json.startsWith('DWOPS ') ? JSON.parse(json.slice(6)) : null;
+};
+const finishCodex = (turnId, result) => {
+  notify('item/agentMessage/delta',{threadId:'session',turnId,delta:JSON.stringify(result)});
+  notify('turn/completed',{threadId:'session',turn:{id:turnId,status:'completed'}});
+};
 fs.appendFileSync('launches', process.pid+'\n');
 for await (const line of readline.createInterface({input:process.stdin})) {
-  const {id,method,params} = JSON.parse(line);
+  const {id,method,params,result} = JSON.parse(line);
+  if (id === 'fixture-task-tool' && !method) {
+    finishCodex(codexTaskCall, result);
+    continue;
+  }
   if (method === 'session/cancel') {
     fs.writeFileSync('cancelled','yes');
     if (pending) write({id:pending,result:{stopReason:'cancelled'}});
@@ -39,7 +54,15 @@ for await (const line of readline.createInterface({input:process.stdin})) {
   const ok = result => write({id,result});
   switch(method) {
     case 'initialize': ok({agentCapabilities:{loadSession:true}}); break;
-    case 'thread/start': case 'thread/resume': ok({thread:{id:'session'}}); break;
+    case 'thread/start': {
+      const tools = params.dynamicTools ?? [];
+      const names = tools.map(tool => tool.name);
+      log('codex-catalogs', tools);
+      if (new Set(names).size !== names.length) write({id,error:{code:-32602,message:'duplicate dynamic tool name'}});
+      else ok({thread:{id:'session'}});
+      break;
+    }
+    case 'thread/resume': ok({thread:{id:'session'}}); break;
     case 'turn/start': {
       const turnId = 'turn-'+id;
       ok({turn:{id:turnId}});
@@ -47,6 +70,12 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       notify('thread/tokenUsage/updated',{threadId:'session',turnId,tokenUsage:{
         total:{inputTokens:usage},last:{inputTokens:50}
       }});
+      const tool = command(params.input[0].text);
+      if (tool) {
+        codexTaskCall = turnId;
+        write({id:'fixture-task-tool',method:'item/tool/call',params:{callId:'fixture-task-tool',tool:'hub_'+tool.name,arguments:tool.args}});
+        break;
+      }
       if (params.input[0].text !== 'empty') {
         notify('item/agentMessage/delta',{threadId:'session',turnId,delta:'done'});
       }
@@ -55,21 +84,39 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     }
     case 'session/new': case 'session/resume':
       if (process.argv.includes('--accept-mcp')) {
-        const mcp = params.mcpServers[0];
+        mcp = params.mcpServers[0];
         fs.appendFileSync('session-rpcs', JSON.stringify({ method, url: mcp?.url }) + '\n');
         ok({sessionId:'session'});
       } else if (params.mcpServers.length) write({id,error:{code:-32602,message:'MCP not supported'}});
       else ok({sessionId:'session'});
       break;
-    case 'session/prompt':
+    case 'session/prompt': {
       if (process.argv.includes('--accept-mcp')) fs.appendFileSync('prompts', JSON.stringify(params.prompt[0].text)+'\n');
       if (params.prompt[0].text === 'cancel') { pending = id; break; }
+      const tool = command(params.prompt[0].text);
+      if (tool) {
+        const request = async (method, params) => {
+          const response = await fetch(mcp.url, {
+            method:'POST', headers:Object.fromEntries(mcp.headers.map(({name,value}) => [name,value])),
+            body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})
+          });
+          return (await response.json()).result;
+        };
+        const catalog = await request('tools/list');
+        log('acp-catalogs', catalog.tools);
+        const toolResult = await request('tools/call', {name:tool.name,arguments:tool.args});
+        notify('session/update',{sessionId:'session',update:{sessionUpdate:'agent_message_chunk',
+          content:{type:'text',text:JSON.stringify(toolResult)}}});
+        ok({stopReason:'end_turn'});
+        break;
+      }
       if (params.prompt[0].text !== 'empty') {
         notify('session/update',{sessionId:'session',update:{sessionUpdate:'agent_message_chunk',
           content:{type:'text',text:'done'}}});
       }
       ok({stopReason:'end_turn'});
       break;
+    }
   }
 }
 `;
@@ -90,14 +137,19 @@ for (const kind of ['acp-stdio', 'codex-app-server'] as const) {
     await fs.writeFile(script, '#!' + process.execPath + '\n' + fakeRpc, { mode: 0o700 });
     const driver = kind === 'acp-stdio' ? new AcpStdioDriver() : new CodexAppServerDriver();
     const member = fixtureMember(kind, { command: script });
+    const duplicates = ['task_manage', 'task_manage', 'foo.bar', 'foo_bar']
+      .map(name => ({ name, description: name, inputSchema: { type: 'object' } }));
     const binding = { member, cwd, scopeKey: 'fixture',
+      dynamicTools: kind === 'codex-app-server' ? duplicates : undefined,
       mcpServers: kind === 'acp-stdio' ? [{ name: 'fixture', url: 'http://127.0.0.1:7777' }] : [] };
     try {
       let nativeSessionId: string | null = null;
+      let existingBridgeMeta: EnsuredSession['bridgeMeta'];
       const events: TurnStreamEvent[] = [];
       for (let turn = 0; turn < 2; turn++) {
-        const ensured: EnsuredSession = await driver.ensureSession({ ...binding, existingNativeSessionId: nativeSessionId });
+        const ensured: EnsuredSession = await driver.ensureSession({ ...binding, existingNativeSessionId: nativeSessionId, existingBridgeMeta });
         nativeSessionId = ensured.nativeSessionId;
+        existingBridgeMeta = ensured.bridgeMeta;
         const result = await driver.runTurn({ ...binding, nativeSessionId: ensured.nativeSessionId, attemptId: 'fixture-'+turn, prompt: 'go' },
           event => events.push(event));
         assert.equal(result.text, 'done');
@@ -105,6 +157,9 @@ for (const kind of ['acp-stdio', 'codex-app-server'] as const) {
       }
       if (driver instanceof AcpStdioDriver) {
         assert.equal(events.filter(event => event.toolId === 'acp-mcp-degraded').length, 2);
+      } else {
+        const catalog = JSON.parse((await fs.readFile(path.join(cwd, 'codex-catalogs'), 'utf8')).split('\n')[0]);
+        assert.deepEqual(catalog.map((tool: { name: string }) => tool.name), ['hub_task_manage']);
       }
       const child = Number((await fs.readFile(path.join(cwd, 'launches'), 'utf8')).trim());
       assert.ok(Number.isInteger(child) && child > 0);
@@ -312,6 +367,161 @@ test('Stable MCP scope authorizes only the live attempt and its filtered tools',
     mcp.close();
   }
 });
+
+test('Inline task operations preserve the template and reconcile a late deletion once', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-late-task-action-'));
+  const app = new DuolaWorkApp({ dbPath: path.join(root, 'test.sqlite'), autoImportAgentHub: false, agentHubDir: root });
+  try {
+    const member = fixtureMember('mock');
+    app.db.upsertMember(member);
+    const thread = app.threads.createThread({ title: 'Bridge fallback', activeOwnerMemberId: member.id });
+    const task = app.tasks.createOrUpdateTask({
+      sourceThreadId: thread.id, title: 'Original', kind: 'scheduled', cronExpr: '0 4 1 1 *',
+      leadMemberId: member.id, spec: { goal: 'Fixture' }
+    }).task;
+    const tag = (args: object) => '<duolawork_task>' + JSON.stringify({ taskId: task.id, ...args }) + '</duolawork_task>';
+    app.registry.mockDriver.handlers.set(member.name, async () => ({ text: tag({ title: 'Updated' }) }));
+    await app.threads.sendUserMessage({ threadId: thread.id, body: 'Update' });
+    assert.equal(app.tasks.getTask(task.id)?.title, 'Updated');
+    assert.equal(app.tasks.getTask(task.id)?.cronExpr, task.cronExpr);
+    app.registry.mockDriver.handlers.set(member.name, async () => ({ text: tag({ action: 'pause' }) }));
+    await app.threads.sendUserMessage({ threadId: thread.id, body: 'Pause' });
+    assert.equal(app.tasks.getTask(task.id)?.status, 'paused');
+    app.registry.mockDriver.handlers.set(member.name, async () => ({ text: 'Original delivery' }));
+    const { agentMessage } = await app.threads.sendUserMessage({ threadId: thread.id, body: 'Delete' });
+    app.db.sqlite.prepare('UPDATE v2_dispatch_attempts SET response_text = ? WHERE id = ?').run(tag({ action: 'delete' }), agentMessage.attemptId);
+    app.db.sqlite.prepare('UPDATE v2_thread_messages SET inline_actions_applied = 0 WHERE id = ?').run(agentMessage.id);
+    app.threads.syncReconciledThreadTurns();
+    app.threads.syncReconciledThreadTurns();
+    for (let i = 0; i < 10 && !app.threads.getMessage(agentMessage.id)?.body.includes('已处理'); i++) await delay(10);
+    assert.equal(app.tasks.getTask(task.id), null);
+    assert.match(app.threads.getMessage(agentMessage.id)?.body ?? '', /已处理 1 项任务操作/);
+    assert.deepEqual(app.threads.syncReconciledThreadTurns(), []);
+  } finally {
+    await app.close();
+    await fs.rm(root, { force: true, recursive: true });
+  }
+});
+
+for (const kind of ['codex-app-server', 'remote-node'] as const) {
+  test(`${kind} uses the conversation tool catalog to manage only its own task family`, async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-task-tools-'));
+    const program = path.join(root, 'fixture.mjs');
+    await fs.writeFile(program, '#!' + process.execPath + '\n' + fakeRpc, { mode: 0o700 });
+    const app = new DuolaWorkApp({ dbPath: path.join(root, 'test.sqlite'), autoImportAgentHub: false, agentHubDir: root });
+    const id = 'task-fixture';
+    const events: string[] = [];
+    let node: DuolaWorkNodeRunner | undefined;
+    try {
+      const { url } = await app.listen(0, '127.0.0.1');
+      if (kind === 'remote-node') {
+        const { nodeToken } = app.nodeHub.pairNode({ code: app.nodeHub.createPairingCode().code });
+        node = new DuolaWorkNodeRunner({ serverUrl: url, nodeToken, name: 'task fixture', kind: 'cloud',
+          members: [{ id, name: 'fixture', platformId: 'antigravity', localDriverKind: 'acp-stdio',
+            config: { command: program, args: ['--accept-mcp'] } }] });
+        await node.start();
+      } else {
+        app.db.upsertMember({ ...fixtureMember(kind, { command: program }), id });
+      }
+
+      const main = app.threads.createThread({ title: 'Manager', activeOwnerMemberId: id });
+      const mate = app.workmates.create(main.id, { title: 'Mate', memberId: id }).thread;
+      const other = app.threads.createThread({ title: 'Separate', activeOwnerMemberId: id });
+      const existing = app.tasks.createOrUpdateTask({
+        sourceThreadId: other.id, title: 'Foreign', leadMemberId: id, kind: 'scheduled', cronExpr: '0 4 1 1 *',
+        spec: { goal: 'Fixture' }
+      }).task;
+      app.threads.subscribe(event => { if (event.taskId) events.push(event.type + ':' + event.taskId); });
+      const send = async (name: string, args: object, isTaskReceipt = false) => {
+        const bodyText = 'DWOPS ' + JSON.stringify({ name, args });
+        const { agentMessage } = isTaskReceipt
+          ? await app.threads.receiveTaskResult(mate.id, id, 'fixture-receipt', bodyText)
+          : await app.threads.sendUserMessage({ threadId: mate.id, body: bodyText });
+        assert.equal(agentMessage.turnStatus, 'completed', agentMessage.body);
+        const envelope = JSON.parse(agentMessage.body);
+        const body = (envelope.contentItems ?? envelope.content)[0].text;
+        const ok = envelope.success ?? !envelope.isError;
+        return { ok, body: ok ? JSON.parse(body) : body, attemptId: agentMessage.attemptId! };
+      };
+      const created = await send('task_create_or_update', {
+        title: 'Temporary', kind: 'scheduled', cronExpr: '0 4 1 1 *', timezone: 'UTC', leadMemberId: 'self', goal: 'Read only'
+      });
+      assert.equal(created.ok, true, created.body);
+      const taskId = created.body.task.id;
+      assert.equal(created.body.task.sourceThreadId, mate.id);
+      const listing = await send('task_manage', { action: 'list' });
+      assert.deepEqual(listing.body.tasks.map((task: { id: string }) => task.id), [taskId]);
+      assert.equal(listing.body.tasks[0].cronExpr, '0 4 1 1 *');
+      assert.match(app.tasks.getActiveTasksSummaryForThread(mate.id)[0], new RegExp(taskId + ' 状态=active'));
+
+      const updated = await send('task_create_or_update', { taskId, title: 'Updated' });
+      assert.equal(updated.body.task.id, taskId);
+      assert.equal(updated.body.task.title, 'Updated');
+      assert.equal(updated.body.task.cronExpr, '0 4 1 1 *');
+      assert.equal(updated.body.task.timezone, 'UTC');
+      assert.equal(updated.body.task.spec.goal, 'Read only');
+      assert.equal(app.tasks.listTasks({ sourceThreadId: mate.id }).length, 1);
+      for (const [action, expected] of [['pause', 'paused'], ['resume', 'active']]) {
+        const changed = await send('task_manage', { action, taskId });
+        assert.equal(changed.body.task.status, expected);
+        assert.equal(app.tasks.getTask(taskId)?.scheduleEnabled, expected === 'active');
+      }
+      const bad = await send('task_manage', { action: 'delete', taskId: existing.id });
+      assert.equal(bad.ok, false);
+      assert.match(bad.body, /不属于本组对话/);
+      const invalidUpdate = await send('task_create_or_update', { taskId: existing.id, title: 'Forbidden' });
+      assert.equal(invalidUpdate.ok, false);
+      assert.equal(app.tasks.getTask(existing.id)?.title, 'Foreign');
+      const receipt = await send('task_manage', { action: 'delete', taskId }, true);
+      assert.equal(receipt.ok, false);
+      assert.ok(app.tasks.getTask(taskId));
+
+      const authorize = async (claims: Parameters<typeof app.sandbox.issueScopedToken>[0], args: object) => {
+        const { token } = app.sandbox.issueScopedToken(claims);
+        return fetch(url + '/api/v2/agent-tools/call', { method: 'POST',
+          headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+          body: JSON.stringify({ toolName: 'task_manage', args }) });
+      };
+      const owner = { principalKind: 'thread_owner' as const, threadId: mate.id, memberId: id,
+        toolPolicy: 'duolabase_full' as const, attemptId: 'scope-fixture' };
+      assert.equal((await authorize(owner, { action: 'delete', taskId: existing.id })).status, 403);
+      assert.equal((await authorize({ ...owner, attemptId: receipt.attemptId }, { action: 'list' })).status, 403);
+      assert.equal((await authorize({ ...owner, principalKind: 'task_worker' }, { action: 'list' })).status, 403);
+
+      const run = app.tasks.instantiateRun({ taskId, plannedSlotAt: 'test', triggerType: 'manual' }).run;
+      const deleted = await send('task_manage', { action: 'delete', taskId });
+      assert.equal(deleted.body.deleted, true);
+      assert.equal(app.tasks.getTask(taskId), null);
+      assert.equal(app.tasks.getRun(run.id), null);
+      assert.equal(app.artifacts.getArtifact(run.finalArtifactId!)?.taskId, null);
+      assert.ok(events.includes('task.deleted:' + taskId));
+      assert.deepEqual((await send('task_manage', { action: 'list' })).body.tasks, []);
+
+      if (kind === 'codex-app-server') {
+        const workerRun = app.tasks.instantiateRun({ taskId: existing.id, plannedSlotAt: 'worker-catalog', triggerType: 'manual' }).run;
+        await app.tasks.driveRun(workerRun.id);
+      }
+      const logName = kind === 'codex-app-server' ? 'codex-catalogs' : 'acp-catalogs';
+      const catalogs = (await fs.readFile(path.join(root, logName), 'utf8')).trim().split('\n')
+        .map(row => (JSON.parse(row) as Array<{ name: string }>).map(tool => tool.name));
+      assert.ok(catalogs.every(names => new Set(names).size === names.length));
+      const wire = kind === 'codex-app-server' ? toCodexWireToolName : (name: string) => name.replace(':', '__');
+      assert.ok(catalogs.some(names => names.includes(wire('task_manage')) && names.includes(wire('duolabase:experience_suggest'))));
+      assert.ok(catalogs.some(names => !names.includes(wire('task_manage'))));
+      if (kind === 'codex-app-server') {
+        const worker = catalogs.find(names => names.includes(wire('step_submit_result')));
+        assert.ok(worker?.includes(wire('duolabase:memory_recall')) && !worker.includes(wire('task_manage')));
+      }
+      const sharedNames = SPACE_AND_DUOLABASE_TOOLS.map(tool => tool.name);
+      assert.equal(new Set(sharedNames).size, sharedNames.length);
+      assert.equal(new Set(sharedNames.map(toCodexWireToolName)).size, sharedNames.length);
+    } finally {
+      await node?.close();
+      await app.close();
+      await fs.rm(root, { force: true, recursive: true });
+    }
+  });
+}
 
 test('ACP reconciles read cache, write cache and reasoning without counting an inclusive input twice', () => {
   const receipt = parseAcpUsage({ inputTokens: 26119, cachedReadTokens: 21557, outputTokens: 2582, totalTokens: 50258 });

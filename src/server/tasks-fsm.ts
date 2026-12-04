@@ -31,6 +31,7 @@ import {
 } from '../shared/types.js';
 
 export class TaskEngine {
+  private readonly deletingTasks = new Set<string>();
   private readonly scopeBridgeMeta = new Map<string, Record<string, unknown>>();
   private readonly scopeNativeSession = new Map<string, string>();
   private readonly activeStepRuns = new Set<string>();
@@ -101,6 +102,7 @@ export class TaskEngine {
     };
     startImmediately?: boolean;
   }): { task: TaskRecord; initialRun: TaskRunRecord | null } {
+    if (input.taskId && this.deletingTasks.has(input.taskId)) throw badRequest('任务正在删除');
     const cleanTitle = String(input.title || '').trim();
     if (!cleanTitle) throw badRequest('任务标题不能为空');
 
@@ -318,6 +320,7 @@ export class TaskEngine {
     plannedSlotAt: string;
     triggerType: TaskRunRecord['triggerType'];
   }): { run: TaskRunRecord; created: boolean } {
+    if (this.deletingTasks.has(input.taskId)) throw badRequest('任务正在删除');
     const task = this.getTask(input.taskId);
     if (!task) throw new Error(`任务不存在: ${input.taskId}`);
 
@@ -443,6 +446,7 @@ export class TaskEngine {
   }
 
   public requestManualRun(taskId: string, retryFromRunId?: string) {
+    if (this.deletingTasks.has(taskId)) throw badRequest('任务正在删除');
     return this.db.inTransaction(() => {
       const task = this.getTask(taskId);
       if (!task) throw badRequest('任务不存在');
@@ -461,6 +465,7 @@ export class TaskEngine {
   }
 
   public setPaused(taskId: string, paused: boolean): TaskRecord {
+    if (this.deletingTasks.has(taskId)) throw badRequest('任务正在删除');
     const task = this.getTask(taskId);
     if (!task) throw badRequest('任务不存在');
     if (task.status === 'completed' || task.status === 'canceled') return task;
@@ -1749,7 +1754,9 @@ export class TaskEngine {
     return tasks.map((t) => {
       const latestRun = this.listRuns(t.id, true)[0];
       const leadName = this.db.getMember(t.leadMemberId)?.name || t.leadMemberId;
-      return `- 任务《${t.title}》(${t.kind === 'scheduled' ? '定时' : '单次'}, 负责人:${leadName}) 状态=${latestRun?.status ?? t.status}${latestRun?.waitingQuestion ? ` 待确认:${latestRun.waitingQuestion}` : ''}`;
+      const schedule = t.kind === 'scheduled'
+        ? ` 计划=${t.cronExpr ? t.cronExpr + ' ' + t.timezone : t.intervalSeconds + '秒'}` : '';
+      return `- 《${t.title}》 id=${t.id} 状态=${t.status}${schedule} 负责人=${leadName}${latestRun ? ` 最近运行=${latestRun.status}` : ''}${latestRun?.waitingQuestion ? ` 待确认:${latestRun.waitingQuestion}` : ''}`;
     });
   }
 
@@ -1769,7 +1776,7 @@ export class TaskEngine {
         .prepare(
           `UPDATE v2_task_runs
            SET status = 'canceled', waiting_question = NULL, summary = '已手动停止本轮执行', updated_at = ?
-           WHERE id = ? AND status IN ('running', 'waiting_user', 'paused')`
+           WHERE id = ? AND status IN ('running', 'waiting_user', 'waiting_node_online', 'paused')`
         )
         .run(now, runId);
       this.db.sqlite
@@ -1826,6 +1833,7 @@ export class TaskEngine {
    * Deletes a task and its runs/steps while safely detaching (never destroying) generated artifacts in Space.
    */
   public async deleteTask(taskId: string): Promise<{ deleted: true; sourceThreadId: string }> {
+    if (this.deletingTasks.has(taskId)) throw badRequest('任务正在删除');
     const task = this.getTask(taskId);
     if (!task) {
       const err = new Error(`任务不存在: ${taskId}`) as Error & { statusCode?: number };
@@ -1833,18 +1841,25 @@ export class TaskEngine {
       throw err;
     }
 
-    const runs = this.listRuns(taskId);
-    for (const r of runs) {
-      if (r.status === 'running' || r.status === 'paused' || r.status === 'waiting_user') {
-        await this.cancelRun(r.id);
-      }
-    }
+    this.deletingTasks.add(taskId);
+    try {
+      this.db.sqlite.prepare(`
+        UPDATE v2_tasks SET schedule_enabled = 0,
+          status = CASE WHEN status = 'active' THEN 'paused' ELSE status END, updated_at = ?
+        WHERE id = ?
+      `).run(new Date().toISOString(), taskId);
+      const activeRuns = this.listRuns(taskId).filter(run =>
+        ['running', 'paused', 'waiting_user', 'waiting_node_online'].includes(run.status));
+      await Promise.all(activeRuns.map(run => this.cancelRun(run.id)));
 
-    this.db.inTransaction(() => {
-      this.db.sqlite.prepare(`DELETE FROM v2_space_material_links WHERE task_id = ?`).run(taskId);
-      this.db.sqlite.prepare(`UPDATE v2_artifacts SET task_id = NULL, run_id = NULL WHERE task_id = ?`).run(taskId);
-      this.db.sqlite.prepare(`DELETE FROM v2_tasks WHERE id = ?`).run(taskId);
-    });
+      this.db.inTransaction(() => {
+        this.db.sqlite.prepare(`DELETE FROM v2_space_material_links WHERE task_id = ?`).run(taskId);
+        this.db.sqlite.prepare(`UPDATE v2_artifacts SET task_id = NULL, run_id = NULL WHERE task_id = ?`).run(taskId);
+        this.db.sqlite.prepare(`DELETE FROM v2_tasks WHERE id = ?`).run(taskId);
+      });
+    } finally {
+      this.deletingTasks.delete(taskId);
+    }
 
     this.threads.emit({ type: 'task.deleted', taskId, threadId: task.sourceThreadId });
     this.threads.emit({ type: 'thread.space_updated', threadId: task.sourceThreadId });

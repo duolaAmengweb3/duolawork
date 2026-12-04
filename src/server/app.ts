@@ -279,7 +279,7 @@ export class DuolaWorkApp {
 
     this.threads.actionHandler = {
       executeTool: (claims, toolName, args) => this.executeScopedAgentTool(claims, toolName, args),
-      createOrUpdateTaskSync: (claims, args) => this.createOrUpdateTaskForAgentSync(claims, args),
+      createOrUpdateTaskSync: (claims, args, newTaskId) => this.createOrUpdateTaskForAgentSync(claims, args, newTaskId),
       getActiveTasksSummaryForThread: (threadId) =>
         this.tasks.getActiveTasksSummaryForThread(threadId),
       getSpaceMaterialsSummaryForThread: (threadId, opts) =>
@@ -579,15 +579,47 @@ export class DuolaWorkApp {
     this.duolabase.setExternalCaller(fn);
   }
 
+  private requireTaskInConversation(claims: ScopedTurnClaims, taskId: string) {
+    this.sandbox.assertLeadPermission(claims, taskId);
+    const task = this.tasks.getTask(taskId);
+    if (!task) throw Object.assign(new Error('任务不存在'), { statusCode: 404 });
+    if (this.workmates.mainThreadId(task.sourceThreadId) !== this.workmates.mainThreadId(claims.threadId)) {
+      throw new SandboxForbiddenError('forbidden_task', '该任务不属于本组对话');
+    }
+    return task;
+  }
+
+  private async manageTaskForAgent(claims: ScopedTurnClaims, args: Record<string, unknown>) {
+    this.sandbox.assertThreadTaskPermission(claims);
+    const action = args.action;
+    if (action === 'list') {
+      const tasks = this.workmates.familyThreadIds(claims.threadId)
+        .flatMap(sourceThreadId => this.tasks.listTasks({ sourceThreadId }));
+      return { tasks: tasks.map(({ id, title, kind, status, cronExpr, intervalSeconds, timezone, leadMemberId, scheduleEnabled }) =>
+        ({ id, title, kind, status, cronExpr, intervalSeconds, timezone, leadMemberId, scheduleEnabled })) };
+    }
+    if (action !== 'pause' && action !== 'resume' && action !== 'delete') {
+      throw Object.assign(new Error('无效的任务操作'), { statusCode: 400 });
+    }
+    const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+    if (!taskId) throw Object.assign(new Error('请指定任务 ID'), { statusCode: 400 });
+    this.requireTaskInConversation(claims, taskId);
+    if (action === 'delete') return { taskId, ...await this.tasks.deleteTask(taskId) };
+    const { status, scheduleEnabled } = this.tasks.setPaused(taskId, action === 'pause');
+    return { task: { id: taskId, status, scheduleEnabled } };
+  }
+
   private createOrUpdateTaskForAgentSync(
     claims: ScopedTurnClaims,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    newTaskId?: string
   ) {
+    this.sandbox.assertThreadTaskPermission(claims);
     const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
-    this.sandbox.assertLeadPermission(claims, taskId || undefined);
-    const existing = taskId ? this.tasks.getTask(taskId) : null;
-    if (existing && this.workmates.mainThreadId(existing.sourceThreadId) !== this.workmates.mainThreadId(claims.threadId)) {
-      throw new SandboxForbiddenError('forbidden_task', '该任务不属于本组对话');
+    const existing = taskId ? this.requireTaskInConversation(claims, taskId) : null;
+    const kind = args.kind === 'scheduled' || args.kind === 'once' ? args.kind : existing?.kind ?? 'once';
+    if (existing && kind !== existing.kind) {
+      throw Object.assign(new Error('已有任务的类型不可更改'), { statusCode: 400 });
     }
     const assignment = this.workmates.taskAssignment(claims.threadId, claims.attemptId);
     const requested = typeof args.targetThreadId === 'string' ? args.targetThreadId.trim()
@@ -596,26 +628,32 @@ export class DuolaWorkApp {
     const executionThreadId = existing?.sourceThreadId ?? assignment?.target_thread_id ?? target?.id ?? claims.threadId;
     const originThreadId = assignment?.source_thread_id ?? claims.threadId;
     const rawLead = typeof args.leadMemberId === 'string' ? args.leadMemberId.trim() : '';
-    const kind = args.kind === 'scheduled' ? 'scheduled' : 'once';
     const startImmediately = kind === 'once' || args.startImmediately === true;
+    const cronExpr = typeof args.cronExpr === 'string' || args.cronExpr === null
+      ? args.cronExpr : typeof args.intervalSeconds === 'number' ? null : undefined;
+    const intervalSeconds = typeof args.intervalSeconds === 'number' || args.intervalSeconds === null
+      ? args.intervalSeconds : typeof args.cronExpr === 'string' ? null : undefined;
+    const outcome = parseOutcome(args.outcome);
+    const steps = Array.isArray(args.steps) ? args.steps
+      : outcome && existing?.spec.steps.length === 1 ? [{ ...existing.spec.steps[0], outcome }] : [];
     const created = this.db.inTransaction(() => {
       const result = this.tasks.createOrUpdateTask({
-        ...(typeof args.taskId === 'string' && args.taskId.trim() ? { taskId: args.taskId.trim() } : {}),
+        taskId: existing?.id ?? newTaskId,
         sourceThreadId: executionThreadId,
         requesterMemberId: target?.activeOwnerMemberId || claims.memberId,
-        title: String(args.title || '未命名任务'),
+        title: String(args.title ?? existing?.title ?? ''),
         kind,
-        cronExpr: typeof args.cronExpr === 'string' ? args.cronExpr : null,
-        intervalSeconds: typeof args.intervalSeconds === 'number' ? args.intervalSeconds : null,
+        cronExpr,
+        intervalSeconds,
         timezone:
-          typeof args.timezone === 'string' && args.timezone.trim() ? args.timezone.trim() : 'Asia/Shanghai',
+          typeof args.timezone === 'string' && args.timezone.trim() ? args.timezone.trim() : existing?.timezone,
         leadMemberId: rawLead === 'self' ? claims.memberId : rawLead || target?.activeOwnerMemberId || existing?.leadMemberId || claims.memberId,
         spec: {
-          outcome: parseOutcome(args.outcome),
-          goal: String(args.goal || args.title || ''),
+          outcome,
+          goal: String(args.goal ?? existing?.spec.goal ?? args.title ?? ''),
           acceptanceCriteria:
             typeof args.acceptanceCriteria === 'string' ? args.acceptanceCriteria : undefined,
-          steps: Array.isArray(args.steps) ? (args.steps as any[]) : []
+          steps
         },
         startImmediately
       });
@@ -751,17 +789,16 @@ export class DuolaWorkApp {
     }
 
     if (toolName === 'task_ask_clarification') {
-      if (claims.principalKind !== 'thread_owner') {
-        throw new SandboxForbiddenError(
-          'forbidden_clarification_tool',
-          '仅对话当前负责人可发起派单前需求确认卡片'
-        );
-      }
+      this.sandbox.assertThreadTaskPermission(claims);
       return { ok: true, recorded: true };
     }
 
     if (toolName === 'task_create_or_update') {
       return this.createOrUpdateTaskForAgentSync(claims, args);
+    }
+
+    if (toolName === 'task_manage') {
+      return this.manageTaskForAgent(claims, args);
     }
 
     if (toolName === 'task_review_step' || toolName === 'task_complete_run') {
