@@ -9,7 +9,7 @@ import { DuolaWorkApp } from '../../src/server/app.js';
 const png = await fs.readFile(new URL('../../src/web/public/brand/apple-touch-icon.png', import.meta.url));
 const caps = { supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: true, maxConcurrentRuns: 1 };
 
-test('390×844 mobile shell remembers workbenches, renders the full chat and protected media, switches and detects revocation', { timeout: 45_000 }, async t => {
+test('390×844 mobile shell restores sessions, keeps drafts offline, switches workbenches, and clears invalid or removed logins', { timeout: 60_000 }, async t => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-shell-ui-'));
   const app = (key: string, extra?: ConstructorParameters<typeof DuolaWorkApp>[0]) =>
     new DuolaWorkApp({ dbPath: path.join(temp, key + '.sqlite'), filesDir: path.join(temp, key + '-files'),
@@ -17,7 +17,7 @@ test('390×844 mobile shell remembers workbenches, renders the full chat and pro
   const shell = app('shell', { staticWebDir: path.resolve('dist') });
   const { url: shellOrigin } = await shell.listen(0);
   const first = app('first', { auth: { required: true, adminPasswordPlain: 'portable-fixture-passphrase', mobileOrigins: [shellOrigin] } });
-  const second = app('second', { auth: { required: false, mobileOrigins: [shellOrigin] } });
+  const second = app('second', { auth: { required: true, mobileOrigins: [shellOrigin] } });
   t.after(async () => {
     await Promise.all([first.close(), second.close(), shell.close()]);
     await fs.rm(temp, { recursive: true, force: true });
@@ -58,7 +58,15 @@ test('390×844 mobile shell remembers workbenches, renders the full chat and pro
     page.on('response', r => { if (r.url().includes('/api/v2/')) wire.push(r.status() + ' ' + new URL(r.url()).pathname); });
     page.on('requestfailed', r => wire.push(String(r.failure()?.errorText) + ' ' + new URL(r.url()).pathname));
     let mediaAuthorization = false;
-    page.on('console', message => { if (message.type() === 'error') problems.push(message.text()); });
+    let simulatedOutage = false;
+    page.on('console', message => {
+      if (message.type() !== 'error') return;
+      const location = message.location().url;
+      if (simulatedOutage && message.text().includes('ERR_INTERNET_DISCONNECTED')) return;
+      // The members page probes this optional desktop-only endpoint on cloud servers.
+      if (location.endsWith('/api/v2/nodes/desktop-ssh') && message.text().includes('404')) return;
+      problems.push(message.text() + ' (' + location + ')');
+    });
     page.on('pageerror', failure => problems.push(failure.message));
     page.on('request', request => {
       if (request.url().includes(assetUrl)) mediaAuthorization ||= !!request.headers().authorization;
@@ -72,23 +80,48 @@ test('390×844 mobile shell remembers workbenches, renders the full chat and pro
     const add = async (name: string, address: string) => {
       await page.getByRole('button', { name: '＋ 添加工作台' }).click();
       await page.getByLabel('工作台名称').fill(name);
-      await page.getByLabel('服务器地址').fill(address + '/');
+      await page.getByLabel('服务器地址').fill(address.replace(/^http:\/\//, '') + '/');
       await page.getByRole('button', { name: '检测连通性' }).click();
       await page.getByText('连接正常', { exact: false }).waitFor();
-      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await page.getByRole('button', { name: '保存并连接', exact: true }).click();
     };
     await add('团队工作台', bases[0].url);
-    await add('本机工作台', bases[1].url);
-    await capture('mobile-workbenches');
-    await page.getByRole('button', { name: '连接 团队工作台' }).click();
     await page.getByRole('heading', { name: '登录工作台' }).waitFor();
+    const stored = () => page.evaluate(() => ({
+      last: localStorage.getItem('lastActiveProfileId'),
+      tokens: Object.keys(localStorage).filter(key => key.startsWith('dw-mobile-session-v1:')).length
+    }));
     await capture('mobile-sign-in');
-    await page.getByLabel('密码', { exact: true }).fill('portable-fixture-passphrase');
+    const password = page.getByLabel('密码', { exact: true });
+    await password.fill('portable-fixture-passphrase');
+    assert.equal(await password.getAttribute('type'), 'password');
+    await page.getByRole('button', { name: '显示密码' }).click();
+    assert.equal(await password.getAttribute('type'), 'text');
+    await page.getByRole('button', { name: '隐藏密码' }).click();
+    assert.equal(await password.getAttribute('type'), 'password');
     await page.getByRole('button', { name: '登录', exact: true }).click();
     await page.getByRole('heading', { name: '团队对话', level: 1 }).waitFor();
+    const activeSession = first.auth.listSessions()[0];
+    assert.equal(activeSession.deviceName, 'DuolaWork 浏览器预览');
+    const activeStorage = await stored();
+    assert.ok(activeStorage.last);
+    assert.equal(activeStorage.tokens, 1);
+    await page.reload();
+    await page.getByRole('heading', { name: '团队对话', level: 1 }).waitFor();
+    assert.equal(first.auth.listSessions()[0].id, activeSession.id);
     assert.equal(await page.locator('.comm-header h1').evaluate(el => getComputedStyle(el.parentElement!).display), 'flex');
     const composer = page.locator('.chat-composer textarea');
     await composer.fill('请验证手机端的实时对话');
+    simulatedOutage = true;
+    await page.context().setOffline(true);
+    await page.getByText('网络暂时中断，恢复后将自动重连').waitFor();
+    assert.equal(await composer.inputValue(), '请验证手机端的实时对话');
+    assert.deepEqual(await stored(), activeStorage);
+    await capture('mobile-offline');
+    await page.context().setOffline(false);
+    await page.getByText('网络暂时中断，恢复后将自动重连').waitFor({ state: 'hidden' });
+    simulatedOutage = false;
+    assert.equal(await composer.inputValue(), '请验证手机端的实时对话');
     await page.getByRole('button', { name: '发送消息', exact: true }).click();
     await page.getByText('移动端实时回传通过', { exact: true }).waitFor().catch(async error => {
       if (process.env.DUOLAWORK_NATIVE_CAPTURES) await page.screenshot({path: path.join(process.env.DUOLAWORK_NATIVE_CAPTURES,'debug-chat.png')});
@@ -112,14 +145,38 @@ test('390×844 mobile shell remembers workbenches, renders the full chat and pro
     assert.equal(copy.suggestedFilename(), '回执图片.png');
     assert.deepEqual(await fs.readFile((await copy.path())!), png);
     await page.getByRole('button', { name: '切换工作台' }).click();
-    await page.getByRole('button', { name: '连接 本机工作台' }).click();
+    await add('本机工作台', bases[1].url);
+    await page.getByRole('button', { name: '一次性登录码', exact: true }).click();
+    await page.getByLabel('登录码', { exact: true }).fill(second.auth.createMagicCode('login').code);
+    await page.getByRole('button', { name: '登录', exact: true }).click();
     await page.getByRole('heading', { name: '本机对话', level: 1 }).waitFor();
+    const secondStorage = await stored();
+    assert.ok(secondStorage.last && secondStorage.last !== activeStorage.last);
+    assert.equal(secondStorage.tokens, 2);
     assert.equal(await page.getByText('移动端实时回传通过', { exact: true }).count(), 0);
     await page.getByRole('button', { name: '切换工作台' }).click();
+    await capture('mobile-workbenches');
     await page.getByRole('button', { name: '连接 团队工作台' }).click();
     await page.getByText('移动端实时回传通过', { exact: true }).waitFor();
+    const bothSaved = { last: activeStorage.last, tokens: 2 };
+    assert.deepEqual(await stored(), bothSaved);
+    assert.deepEqual(problems, []);
+
+    // An unreachable workbench at cold start keeps the session and lets the user retry.
+    const healthUrl = bases[0].url + '/api/v2/health';
+    simulatedOutage = true;
+    await page.route(healthUrl, route => route.abort('internetdisconnected'));
+    await page.reload();
+    await page.getByRole('button', { name: '重试连接' }).waitFor();
+    assert.deepEqual(await stored(), bothSaved);
+    await capture('mobile-retry');
+    await page.unroute(healthUrl);
+    simulatedOutage = false;
+    const streamConnected = page.waitForResponse(response => response.url().endsWith('/api/v2/events') && response.ok());
+    await page.getByRole('button', { name: '重试连接' }).click();
+    await page.getByText('移动端实时回传通过', { exact: true }).waitFor();
     // Revoking through the admin route sends auth.revoked before the TCP stream closes.
-    const activeSession = first.auth.listSessions()[0];
+    await streamConnected;
     const short = first.auth.createMagicCode('login');
     const admin = await fetch(bases[0].url + '/api/v2/auth/magic-login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: short.code, tokenAuth: true })
@@ -128,17 +185,85 @@ test('390×844 mobile shell remembers workbenches, renders the full chat and pro
       method: 'DELETE', headers: { Authorization: 'Bearer ' + admin.sessionToken }
     });
     assert.equal(revoke.status, 200);
-    await page.getByText('此工作台的登录已失效，请重新连接。').waitFor();
+    await page.getByText('此工作台的登录已失效，请重新登录').waitFor();
+    await page.waitForFunction(() => localStorage.getItem('lastActiveProfileId') === null &&
+      Object.keys(localStorage).filter(key => key.startsWith('dw-mobile-session-v1:')).length === 1);
     await capture('mobile-reconnect');
     await page.reload();
     await page.getByRole('button', { name: '连接 团队工作台' }).waitFor();
     await page.getByRole('button', { name: '连接 本机工作台' }).waitFor();
-    const mobileCode = first.auth.createMagicCode('login').code;
+    const mobileCode = first.auth.createMagicCode('login', { deviceName: '新设备' }).code;
     await page.getByRole('button', { name: '连接 团队工作台' }).click();
     await page.getByRole('button', { name: '一次性登录码', exact: true }).click();
-    await page.getByLabel('登录码', { exact: true }).fill(mobileCode);
+    await page.getByLabel('登录码', { exact: true }).fill(` ${mobileCode.slice(0, 3)} - ${mobileCode.slice(3)} `);
     await page.getByRole('button', { name: '登录', exact: true }).click();
     await page.getByRole('heading', { name: '团队对话', level: 1 }).waitFor();
+    assert.ok(first.auth.listSessions().some(session => session.deviceName === 'DuolaWork 浏览器预览'));
+
+    // The members page uses the regular workbench sign-out action.
+    await page.goto(shellOrigin + '/?view=members');
+    await page.getByRole('button', { name: '退出', exact: true }).click();
+    await page.getByRole('heading', { name: '登录工作台' }).waitFor();
+    await page.waitForFunction(() => !localStorage.getItem('lastActiveProfileId'));
+    assert.deepEqual(await stored(), { last: null, tokens: 1 });
+
+    await page.getByRole('button', { name: '管理员密码', exact: true }).click();
+    await password.fill('portable-fixture-passphrase');
+    await page.getByRole('button', { name: '登录', exact: true }).click();
+    await page.getByRole('button', { name: '切换工作台' }).waitFor();
+    assert.deepEqual(await stored(), bothSaved);
+
+    // Revoke while the app is closed, so cold start learns of it from auth/status.
+    const closingSession = first.auth.listSessions().find(session => session.deviceName === 'DuolaWork 浏览器预览')!;
+    await page.goto('about:blank');
+    assert.equal(first.auth.revokeSession(closingSession.id), true);
+    await page.goto(shellOrigin);
+    await page.getByText('此工作台的登录已失效，请重新登录').waitFor();
+    assert.deepEqual(await stored(), { last: null, tokens: 1 });
+    await password.fill('portable-fixture-passphrase');
+    await page.getByRole('button', { name: '登录', exact: true }).click();
+    await page.getByRole('button', { name: '切换工作台' }).waitFor();
+
+    await page.getByRole('button', { name: '切换工作台' }).click();
+    await page.getByRole('button', { name: '编辑 团队工作台' }).click();
+    await page.getByRole('button', { name: '移除工作台' }).click();
+    await page.getByRole('button', { name: '连接 本机工作台' }).waitFor();
+    assert.deepEqual(await stored(), { last: null, tokens: 1 });
+    await page.reload();
+    await page.getByRole('button', { name: '连接 本机工作台' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: '连接 团队工作台' }).count(), 0);
+    await page.getByRole('button', { name: '连接 本机工作台' }).click();
+    await page.getByRole('heading', { name: '本机对话', level: 1 }).waitFor();
+
+    // Simulate an authorization completed in the external browser while the app was inactive.
+    await page.route(bases[1].url + '/api/v2/bootstrap', async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      await route.fulfill({ response, json: { ...data, duolabase: { ...data.duolabase, enabled: true, hasToken: true } } });
+    });
+    let connectorName = '测试连接 · 待授权';
+    await page.route(bases[1].url + '/api/v2/duolabase/connectors**', route => route.fulfill({
+      headers: { 'Access-Control-Allow-Origin': shellOrigin },
+      json: { items: [{ id: 'fixture-connector', name: connectorName, status: 'active' }] }
+    }));
+    await page.goto(shellOrigin);
+    await page.getByRole('button', { name: '打开侧边导航' }).click();
+    await page.locator('#workbench-sidebar').getByRole('button', { name: /^连接器/ }).click();
+    await page.getByText(connectorName, { exact: true }).waitFor();
+    connectorName = '测试连接 · 已授权';
+    const resumed = page.evaluate(() => new Promise<void>(resolve => {
+      window.addEventListener('dw-connectors-refresh', () => resolve(), { once: true });
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }));
+    try {
+      await page.getByText(connectorName, { exact: true }).waitFor();
+      await resumed;
+    } catch (error) {
+      throw new Error('Connector refresh after foreground failed: ' + JSON.stringify({
+        requests: wire.slice(-20), problems
+      }), { cause: error });
+    }
     assert.deepEqual(problems, []);
   } finally { await browser.close(); }
 });

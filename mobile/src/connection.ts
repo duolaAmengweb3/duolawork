@@ -20,13 +20,23 @@ function privateAddress(hostname: string) {
 export function normalizeWorkbenchAddress(input: string) {
   const trimmed = input.trim();
   if (!trimmed) throw new Error('请输入工作台地址');
-  let url: URL;
-  try { url = new URL(trimmed); } catch { throw new Error('请输入完整的工作台地址，例如 https://work.example.com'); }
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('工作台地址必须使用 HTTPS 或局域网 HTTP');
-  if (url.username || url.password || url.search || url.hash || /[^/]/.test(url.pathname)) {
+  const explicitScheme = /^https?:\/\//i.test(trimmed);
+  const authority = trimmed.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (!authority || /[\s\\/?#@]/.test(authority)) {
     throw new Error('请填写工作台根地址，地址中无需账号、路径或查询参数');
   }
-  if (url.protocol === 'http:' && !privateAddress(url.hostname)) throw new Error('公网工作台必须使用 HTTPS。HTTP 仅用于局域网。');
+  let url: URL;
+  try { url = new URL(explicitScheme ? trimmed : 'https://' + authority); }
+  catch { throw new Error('请输入工作台地址，例如 https://work.example.com'); }
+  const local = privateAddress(url.hostname);
+  if (!explicitScheme) {
+    if (!local && !url.hostname.includes('.') && !url.hostname.startsWith('[')) {
+      throw new Error('请输入完整的工作台域名或局域网地址');
+    }
+    // Reparse instead of changing URL.protocol so an explicit HTTPS default port is retained under HTTP.
+    if (local) url = new URL('http://' + authority);
+  }
+  if (url.protocol === 'http:' && !local) throw new Error('公网工作台必须使用 HTTPS。HTTP 仅用于局域网。');
   return url.origin;
 }
 
@@ -46,13 +56,26 @@ export async function pingWorkbench(address: string): Promise<Health> {
   return health as Health;
 }
 
-export async function signIn(address: string, method: 'password' | 'code', value: string): Promise<string> {
+export async function readSessionStatus(response: Response): Promise<boolean> {
+  if (response.status === 401) return false;
+  const data = await response.json().catch(() => null);
+  if (!response.ok || typeof data?.authenticated !== 'boolean') {
+    throw new Error('暂时无法验证工作台的登录状态，请重试。');
+  }
+  return data.authenticated;
+}
+
+export function normalizeLoginCode(input: string) {
+  return input.replace(/[\s-]/g, '');
+}
+
+export async function signIn(address: string, method: 'password' | 'code', value: string, deviceName: string): Promise<string> {
   let response: Response;
   try {
     response = await clientRequest(address, method === 'code' ? '/api/v2/auth/magic-login' : '/api/v2/auth/login', {
       method: 'POST', signal: AbortSignal.timeout(12_000),
       headers: { 'Content-Type': 'application/json', 'X-DuolaWork-Client': 'mobile-app' },
-      body: JSON.stringify({ [method]: value, tokenAuth: true })
+      body: JSON.stringify({ [method]: method === 'code' ? normalizeLoginCode(value) : value, deviceName, tokenAuth: true })
     });
   } catch { throw new Error('登录请求未送达。请检查网络并确认工作台已升级到支持手机端的版本。'); }
   const data = await response.json().catch(() => null);

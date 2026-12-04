@@ -119,17 +119,22 @@ export function ConnectorsPage({
 
   useEffect(() => {
     let active = true;
-    setLoading(enabled && !views.peek(url));
-    setError('');
-    void read()
-      .catch((err) => {
-        if (active) setError(err.message);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    const load = () => {
+      setLoading(enabled && !views.peek(url));
+      setError('');
+      void read()
+        .catch((err) => {
+          if (active) setError(err.message);
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    };
+    load();
+    window.addEventListener('dw-connectors-refresh', load);
     return () => {
       active = false;
+      window.removeEventListener('dw-connectors-refresh', load);
     };
   }, [enabled, read, url, views]);
 

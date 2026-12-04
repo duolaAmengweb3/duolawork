@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App as NativeApp } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
 import { Preferences } from '@capacitor/preferences';
 import type { PopoutTarget } from '../../src/web/lib/popout.js';
-import { clientRequest, normalizeWorkbenchAddress, pingWorkbench, signIn, type Health, type WorkbenchProfile } from './connection.js';
+import { clientRequest, normalizeLoginCode, normalizeWorkbenchAddress, pingWorkbench, readSessionStatus, signIn, type WorkbenchProfile } from './connection.js';
+import { SecureSession } from './secure-session.js';
 import { installTransport } from './transport.js';
 import '../../src/web/styles.css';
 import '../../src/web/styles/reader.css';
@@ -15,13 +17,27 @@ import './shell.css';
 const Workbench = React.lazy(() => import('../../src/web/App.js').then(module => ({ default: module.App })));
 const Reader = React.lazy(() => import('../../src/web/DocumentPopoutView.js').then(module => ({ default: module.DocumentPopoutView })));
 const profileKey = 'workbench-profiles-v1';
+const lastProfileKey = 'lastActiveProfileId';
 const native = Capacitor.isNativePlatform();
 const initialEditor = { id: '', name: '', address: '' };
+const expired = '此工作台的登录已失效，请重新登录';
 type ProfileEditor = typeof initialEditor;
-type Login = { profile: WorkbenchProfile; health: Health };
+type IsCurrent = () => boolean;
+
+async function readPreference(key: string) {
+  return native ? (await Preferences.get({ key })).value : localStorage.getItem(key);
+}
+
+async function writePreference(key: string, value: string | null) {
+  if (native) {
+    if (value === null) await Preferences.remove({ key });
+    else await Preferences.set({ key, value });
+  } else if (value === null) localStorage.removeItem(key);
+  else localStorage.setItem(key, value);
+}
 
 async function readProfiles(): Promise<WorkbenchProfile[]> {
-  const raw = native ? (await Preferences.get({ key: profileKey })).value : localStorage.getItem(profileKey);
+  const raw = await readPreference(profileKey);
   const items = JSON.parse(raw || '[]') as WorkbenchProfile[];
   return Array.isArray(items) ? items.filter(profile => {
     try { return typeof profile.id === 'string' && typeof profile.name === 'string' &&
@@ -29,120 +45,195 @@ async function readProfiles(): Promise<WorkbenchProfile[]> {
   }) : [];
 }
 
-function storeProfiles(profiles: WorkbenchProfile[]) {
-  const value = JSON.stringify(profiles);
-  if (native) return Preferences.set({ key: profileKey, value });
-  localStorage.setItem(profileKey, value);
-  return Promise.resolve();
-}
-
 function MobileShell() {
   const [profiles, setProfiles] = useState<WorkbenchProfile[]>();
+  const profileList = useRef<WorkbenchProfile[]>([]);
   const [editor, setEditor] = useState<ProfileEditor | null>(null);
   const [active, setActive] = useState<WorkbenchProfile>();
   const [reader, setReader] = useState<PopoutTarget>();
-  const [login, setLogin] = useState<Login>();
+  const [login, setLogin] = useState<WorkbenchProfile>();
+  const [retry, setRetry] = useState<WorkbenchProfile>();
   const [method, setMethod] = useState<'password' | 'code'>('password');
   const [credential, setCredential] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [restoring, setRestoring] = useState(true);
+  const [reconnecting, setReconnecting] = useState(false);
   const [error, setError] = useState('');
   const [check, setCheck] = useState('');
-  const sessionByAddress = useRef(new Map<string, string>());
   const transport = useRef<ReturnType<typeof installTransport> | undefined>(undefined);
   const storageQueue = useRef(Promise.resolve());
   const requestId = useRef(0);
+  const running = useRef(false);
 
-  const updateProfiles = (next: WorkbenchProfile[]) => {
-    setProfiles(next);
-    storageQueue.current = storageQueue.current.catch(() => {}).then(() => storeProfiles(next)).catch(() => {
-      setError('工作台列表暂时无法保存。');
-    });
+  const storage = <T,>(job: () => Promise<T>) => {
+    const operation = storageQueue.current.then(job);
+    storageQueue.current = operation.then(() => {}, () => {});
+    return operation;
   };
+  const showProfiles = (next: WorkbenchProfile[]) => {
+    profileList.current = next;
+    setProfiles(next);
+  };
+  const saveProfiles = async (next: WorkbenchProfile[]) => {
+    await writePreference(profileKey, JSON.stringify(next));
+    showProfiles(next);
+  };
+  const clearSession = (profile: WorkbenchProfile) => storage(async () => {
+    // Clear auto-resume even if the native store reports an error removing its entry.
+    try { await SecureSession.removeToken(profile); }
+    finally {
+      if (await readPreference(lastProfileKey) === profile.id) await writePreference(lastProfileKey, null);
+    }
+  });
 
-  useEffect(() => {
-    void readProfiles().then(setProfiles).catch(() => {
-      setProfiles([]);
-      setError('无法读取先前保存的工作台。');
-    });
-    return () => transport.current?.close();
-  }, []);
-
-  const returnToProfiles = (message = '') => {
+  const returnToProfiles = () => {
     requestId.current++;
+    running.current = false;
     transport.current?.close();
     transport.current = undefined;
     setActive(undefined);
     setReader(undefined);
     setLogin(undefined);
+    setRetry(undefined);
     setCredential('');
+    setShowPassword(false);
     setEditor(null);
     setBusy(false);
+    setRestoring(false);
+    setReconnecting(false);
     setCheck('');
-    setError(message);
+    setError('');
     try { sessionStorage.removeItem('dw2-thread'); } catch { /* Optional browser storage. */ }
   };
 
-  const attach = (profile: WorkbenchProfile, token: string | null) => {
-    if (token) sessionByAddress.current.set(profile.address, token);
+  const run = async (job: (current: IsCurrent) => Promise<void>, keepMessage = false) => {
+    if (running.current) return;
+    running.current = true;
+    const id = ++requestId.current;
+    const current = () => requestId.current === id;
+    setBusy(true);
+    if (!keepMessage) setError('');
+    try { await job(current); }
+    catch (cause) { if (current()) setError((cause as Error).message); }
+    finally {
+      if (current()) {
+        running.current = false;
+        setBusy(false);
+      }
+    }
+  };
+
+  const showLogin = (profile: WorkbenchProfile, message = '') => {
+    setMethod('password');
+    setCredential('');
+    setShowPassword(false);
+    setRetry(undefined);
+    setLogin(profile);
+    setError(message);
+  };
+
+  const attach = async (profile: WorkbenchProfile, token: string | null, current: IsCurrent, saveToken = false) => {
+    await storage(async () => {
+      if (!current()) return;
+      if (saveToken && token) {
+        try { await SecureSession.setToken(profile, token); }
+        catch {
+          // Revoke the newly issued session if the device could not store it.
+          await clientRequest(profile.address, '/api/v2/auth/logout', {
+            method: 'POST', headers: { Authorization: 'Bearer ' + token, 'X-DuolaWork-Client': 'mobile-app' },
+            signal: AbortSignal.timeout(4_000)
+          }).catch(() => {});
+          throw new Error('暂时无法安全保存登录，请重试。');
+        }
+      }
+      await saveProfiles(profileList.current.map(item => item.id === profile.id
+        ? { ...item, lastConnectedAt: new Date().toISOString() } : item));
+      await writePreference(lastProfileKey, profile.id);
+    });
+    if (!current()) return;
     let next: ReturnType<typeof installTransport>;
     const isCurrent = () => transport.current === next;
     next = installTransport(profile.address, token, {
-      revoked: () => {
+      ended: reason => {
         if (!isCurrent()) return;
-        sessionByAddress.current.delete(profile.address);
-        returnToProfiles('此工作台的登录已失效，请重新连接。');
+        returnToProfiles();
+        showLogin(profile, reason === 'revoked' ? expired : '');
+        void run(async () => {
+          try { await clearSession(profile); }
+          catch { throw new Error('暂时无法清除设备上的登录记录，请重新登录。'); }
+        }, true);
       },
-      disconnected: () => {
-        if (isCurrent()) returnToProfiles('连接已中断，请选择工作台重新连接。');
+      connectionChanged: online => {
+        if (isCurrent()) setReconnecting(!online);
       },
       openReader: setReader,
       closeReader: () => setReader(undefined),
       error: setError
     });
     transport.current = next;
-    updateProfiles((profiles ?? []).map(item => item.id === profile.id ? { ...item, lastConnectedAt: new Date().toISOString() } : item));
     setActive(profile);
     setLogin(undefined);
     setCredential('');
+    setShowPassword(false);
+    setRetry(undefined);
     setError('');
   };
 
-  const run = async (job: (current: () => boolean) => Promise<void>) => {
-    if (busy) return;
-    const id = ++requestId.current;
-    const current = () => requestId.current === id;
-    setBusy(true);
-    setError('');
-    try { await job(current); }
-    catch (cause) { if (current()) setError((cause as Error).message); }
-    finally { if (current()) setBusy(false); }
-  };
-
-  const connect = (profile: WorkbenchProfile) => void run(async current => {
-    const health = await pingWorkbench(profile.address);
-    if (!current()) return;
-    if (!health.authRequired) { attach(profile, null); return; }
-    const token = sessionByAddress.current.get(profile.address);
-    if (token) {
-      const session = await clientRequest(profile.address, '/api/v2/auth/status', {
-        headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(8_000)
-      }).then(res => res.json()).catch(() => null);
+  const connect = async (profile: WorkbenchProfile, current: IsCurrent) => {
+    try {
+      const health = await pingWorkbench(profile.address);
       if (!current()) return;
-      if (session?.authenticated) { attach(profile, token); return; }
-      sessionByAddress.current.delete(profile.address);
+      if (!health.authRequired) { await attach(profile, null, current); return; }
+      const token = await storage(() => SecureSession.getToken(profile)).catch(() => {
+        throw new Error('暂时无法读取此设备的安全登录记录，请重试。');
+      });
+      if (!current()) return;
+      if (!token) { showLogin(profile); return; }
+      const response = await clientRequest(profile.address, '/api/v2/auth/status', {
+        headers: { Authorization: 'Bearer ' + token, 'X-DuolaWork-Client': 'mobile-app' },
+        signal: AbortSignal.timeout(8_000)
+      }).catch(() => { throw new Error('暂时无法验证工作台的登录状态，请重试。'); });
+      const authenticated = await readSessionStatus(response);
+      if (!current()) return;
+      if (authenticated) await attach(profile, token, current);
+      else {
+        await clearSession(profile);
+        if (current()) showLogin(profile, expired);
+      }
+    } catch (cause) {
+      if (current()) setRetry(profile);
+      throw cause;
     }
-    setMethod('password');
-    setCredential('');
-    setLogin({ profile, health });
-  });
+  };
+
+  useEffect(() => {
+    void run(async current => {
+      try {
+        const [saved, last] = await Promise.all([readProfiles(), readPreference(lastProfileKey)]);
+        if (!current()) return;
+        showProfiles(saved);
+        const profile = saved.find(item => item.id === last);
+        if (profile) await connect(profile, current);
+      } catch (cause) {
+        if (!profileList.current.length && current()) {
+          showProfiles([]);
+          throw new Error('无法读取先前保存的工作台。');
+        }
+        throw cause;
+      } finally {
+        if (current()) setRestoring(false);
+      }
+    });
+    return () => transport.current?.close();
+  }, []);
 
   const foreground = (isActive: boolean) => {
     const current = transport.current;
     if (!current) return;
     if (!isActive) current.pause();
-    else void current.resume().catch(() => {
-      if (transport.current === current && navigator.onLine === false) returnToProfiles('连接已中断，请选择工作台重新连接。');
-    });
+    else if (!navigator.onLine) setReconnecting(true);
+    else void current.resume();
   };
   const handleBack = () => {
     // Radix menus honor Escape. Non-Radix overlays expose a visible close action.
@@ -157,7 +248,7 @@ function MobileShell() {
     }
     const event = new Event('dw-native-back', { cancelable: true });
     if (!window.dispatchEvent(event)) return;
-    if (active || login || editor) { returnToProfiles(); return; }
+    if (active || login || editor || retry || restoring) { returnToProfiles(); return; }
     if (native && Capacitor.getPlatform() === 'android' && window.confirm('退出 DuolaWork？')) void NativeApp.exitApp();
   };
   const actions = useRef({ foreground, handleBack });
@@ -165,15 +256,23 @@ function MobileShell() {
 
   useEffect(() => {
     const visibility = () => actions.current.foreground(!document.hidden);
-    const goOffline = () => { if (transport.current) returnToProfiles('网络已断开，请重新连接工作台。'); };
+    const goOffline = () => {
+      if (!transport.current) return;
+      transport.current.pause();
+      setReconnecting(true);
+    };
+    const goOnline = () => actions.current.foreground(true);
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('offline', goOffline);
+    window.addEventListener('online', goOnline);
     const handles = native ? [
       NativeApp.addListener('appStateChange', state => actions.current.foreground(state.isActive)),
-      NativeApp.addListener('backButton', () => actions.current.handleBack())
+      NativeApp.addListener('backButton', () => actions.current.handleBack()),
+      Browser.addListener('browserFinished', goOnline)
     ] : [];
     return () => {
       window.removeEventListener('offline', goOffline);
+      window.removeEventListener('online', goOnline);
       document.removeEventListener('visibilitychange', visibility);
       void Promise.allSettled(handles).then(results => results.forEach(result => {
         if (result.status === 'fulfilled') void result.value.remove();
@@ -188,6 +287,10 @@ function MobileShell() {
       </button>
       <span title={active.name}>{active.name}</span>
     </nav>
+    {reconnecting && <div role="status" className="native-reconnect">
+      <span>网络暂时中断，恢复后将自动重连</span>
+      <button type="button" onClick={() => void transport.current?.resume()}>立即重试</button>
+    </div>}
     {error && <div role="alert" className="native-notice">{error}<button onClick={() => setError('')}>关闭</button></div>}
     <React.Suspense fallback={<div className="native-loading" role="status">正在加载工作台…</div>}>
       <div className="native-content" hidden={Boolean(reader)}><Workbench key={active.address} /></div>
@@ -201,22 +304,38 @@ function MobileShell() {
       <span>DuolaWork</span>
     </header>
     <h1>{login ? '登录工作台' : '连接工作台'}</h1>
-    {login ? <>
-      <div className="connect-server"><strong>{login.profile.name}</strong><span>{login.profile.address}</span></div>
+    {restoring ? <p role="status" className="connect-feedback">正在恢复工作台…</p> : retry ? <>
+      <div className="connect-server"><strong>{retry.name}</strong><span>{retry.address}</span></div>
+      <div className="connect-actions">
+        <button type="button" className="connect-primary" disabled={busy} onClick={() => void run(current => connect(retry, current))}>重试连接</button>
+        <button type="button" onClick={returnToProfiles}>切换工作台</button>
+      </div>
+    </> : login ? <>
+      <div className="connect-server"><strong>{login.name}</strong><span>{login.address}</span></div>
       <div className="connect-segment" role="group" aria-label="登录方式">
-        <button type="button" aria-pressed={method === 'password'} onClick={() => { setMethod('password'); setCredential(''); setError(''); }}>管理员密码</button>
-        <button type="button" aria-pressed={method === 'code'} onClick={() => { setMethod('code'); setCredential(''); setError(''); }}>一次性登录码</button>
+        <button type="button" disabled={busy} aria-pressed={method === 'password'} onClick={() => { setMethod('password'); setCredential(''); setShowPassword(false); setError(''); }}>管理员密码</button>
+        <button type="button" disabled={busy} aria-pressed={method === 'code'} onClick={() => { setMethod('code'); setCredential(''); setError(''); }}>一次性登录码</button>
       </div>
       <form className="connect-form" onSubmit={event => {
         event.preventDefault();
         void run(async current => {
-          const token = await signIn(login.profile.address, method, credential);
-          if (current()) attach(login.profile, token);
+          const { deviceName } = await SecureSession.getDeviceInfo().catch(() => {
+            throw new Error('暂时无法读取此设备的信息，请重试。');
+          });
+          if (!current()) return;
+          const token = await signIn(login.address, method, credential, deviceName);
+          if (current()) await attach(login, token, current, true);
         });
       }}>
-        <label>{method === 'code' ? '登录码' : '密码'}<input value={credential} onChange={event => setCredential(event.target.value)}
-          type={method === 'code' ? 'text' : 'password'} inputMode={method === 'code' ? 'numeric' : 'text'}
-          autoComplete={method === 'code' ? 'one-time-code' : 'current-password'} required /></label>
+        {method === 'code' ? <>
+          <label>登录码<input value={credential} onChange={event => setCredential(normalizeLoginCode(event.target.value))}
+            inputMode="numeric" autoComplete="one-time-code" aria-describedby="mobile-code-help" required /></label>
+          <p id="mobile-code-help" className="connect-hint">在已登录设备的「成员与用量 → 手机登录码」生成。</p>
+        </> : <div className="connect-password">
+          <label>密码<input value={credential} onChange={event => setCredential(event.target.value)}
+            type={showPassword ? 'text' : 'password'} autoComplete="current-password" required /></label>
+          <button type="button" onClick={() => setShowPassword(!showPassword)}>{showPassword ? '隐藏密码' : '显示密码'}</button>
+        </div>}
         <div className="connect-actions">
           <button type="button" onClick={() => returnToProfiles()}>返回</button>
           <button className="connect-primary" disabled={busy || !credential.trim()}>登录</button>
@@ -231,7 +350,7 @@ function MobileShell() {
           </div>
           <div className="connect-list-actions">
             <button type="button" aria-label={`编辑 ${profile.name}`} disabled={busy} onClick={() => { setEditor(profile); setCheck(''); setError(''); }}>编辑</button>
-            <button type="button" aria-label={`连接 ${profile.name}`} className="connect-primary" disabled={busy} onClick={() => connect(profile)}>连接</button>
+            <button type="button" aria-label={`连接 ${profile.name}`} className="connect-primary" disabled={busy} onClick={() => void run(current => connect(profile, current))}>连接</button>
           </div>
         </li>)}
       </ul> : profiles && !editor && <p className="connect-empty">添加服务器地址，连接自己的或团队的工作台。</p>}
@@ -239,39 +358,42 @@ function MobileShell() {
         onClick={() => { setEditor(initialEditor); setError(''); setCheck(''); }}>＋ 添加工作台</button>}
       {editor && <form className="connect-form" onSubmit={event => {
         event.preventDefault();
-        try {
+        void run(async current => {
           const address = normalizeWorkbenchAddress(editor.address);
-          const existing = profiles?.find(item => item.address === address);
+          const existing = profileList.current.find(item => item.address === address);
           const id = editor.id || existing?.id || Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('');
           if (existing && existing.id !== id) throw new Error('这个地址已经保存，请直接连接。');
-          const prior = profiles?.find(item => item.id === id);
-          if (prior && prior.address !== address) sessionByAddress.current.delete(prior.address);
-          const next = { id, address, name: editor.name.trim() || new URL(address).host, lastConnectedAt: prior?.lastConnectedAt };
-          updateProfiles(prior ? (profiles || []).map(item => item.id === id ? next : item) : [...(profiles || []), next]);
+          const prior = profileList.current.find(item => item.id === id);
+          if (prior && prior.address !== address) await clearSession(prior);
+          const next = { id, address, name: editor.name.trim() || new URL(address).host,
+            lastConnectedAt: prior?.address === address ? prior.lastConnectedAt : undefined };
+          await storage(() => saveProfiles(prior ? profileList.current.map(item => item.id === id ? next : item) : [...profileList.current, next]));
+          if (!current()) return;
           setEditor(null);
           setCheck('');
-          setError('');
-        } catch (cause) { setError((cause as Error).message); }
+          await connect(next, current);
+        });
       }}>
         <label>工作台名称<input value={editor.name} onChange={event => setEditor({ ...editor, name: event.target.value })} maxLength={70} placeholder="我的工作台" /></label>
         <label>服务器地址<input value={editor.address} onChange={event => { setEditor({ ...editor, address: event.target.value }); setCheck(''); }}
-          type="url" autoCapitalize="none" autoCorrect="off" autoComplete="url" required placeholder="https://work.example.com" /></label>
+          inputMode="url" autoCapitalize="none" autoCorrect="off" autoComplete="url" required placeholder="https://work.example.com" /></label>
         <div className="connect-actions">
           <button type="button" disabled={busy || !editor.address.trim()} onClick={() => void run(async current => {
             const health = await pingWorkbench(normalizeWorkbenchAddress(editor.address));
             if (current()) setCheck(`连接正常 · v${health.version}`);
           })}>检测连通性</button>
           <button type="button" onClick={() => returnToProfiles()}>取消</button>
-          <button className="connect-primary" disabled={busy}>保存</button>
+          <button className="connect-primary" disabled={busy}>保存并连接</button>
         </div>
-        {editor.id && <button type="button" className="connect-remove" onClick={() => {
-          sessionByAddress.current.delete(profiles?.find(item => item.id === editor.id)?.address || '');
-          updateProfiles((profiles ?? []).filter(item => item.id !== editor.id));
-          returnToProfiles();
-        }}>移除工作台</button>}
+        {editor.id && <button type="button" className="connect-remove" disabled={busy} onClick={() => void run(async current => {
+          const prior = profileList.current.find(item => item.id === editor.id);
+          if (prior) await clearSession(prior);
+          await storage(() => saveProfiles(profileList.current.filter(item => item.id !== editor.id)));
+          if (current()) returnToProfiles();
+        })}>移除工作台</button>}
       </form>}
     </>}
-    {busy && <p role="status" className="connect-feedback">连接中…</p>}
+    {busy && !restoring && <p role="status" className="connect-feedback">连接中…</p>}
     {check && <p role="status" className="connect-feedback connect-healthy">{check}</p>}
     {error && <p role="alert" className="connect-feedback connect-error">{error}</p>}
   </main>;

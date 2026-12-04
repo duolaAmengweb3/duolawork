@@ -1101,6 +1101,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         void views.json(pendingApprovalsUrl(cur.activeThreadId), 0).catch(() => {});
       } else if (cur.viewMode === 'task' && cur.activeTaskId) {
         void cur.loadTaskDetail(cur.activeTaskId, cur.activeRunId);
+      } else if (cur.viewMode === 'connectors') {
+        window.dispatchEvent(new Event('dw-connectors-refresh'));
       }
       if (!documentEditingRef.current && cur.spaceSelection?.kind === 'document' && cur.spaceSelection.id) {
         void cur.loadArtifactDetail(cur.spaceSelection.id, true);

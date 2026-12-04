@@ -1,11 +1,12 @@
 # DuolaWork Mobile
 
-Android and iOS load the same DuolaWork workbench from `src/web` in a Capacitor shell. Users enter a compatible workbench address on first launch. The app preserves a list of addresses and connection times on the device. It keeps their session tokens in memory, so a cold launch may require sign-in again.
+Android and iOS load the same DuolaWork workbench from `src/web` in a Capacitor shell. Users enter a compatible workbench address on first launch. The app saves the last workbench and can resume authorized sessions after a cold launch. Android sessions use AES-256-GCM with a key managed by Android Keystore. iOS sessions stay in the device-only Keychain. Browser previews use a separate localStorage namespace for test sessions.
 
 - Use HTTPS for a public workbench. A self-hosted service on a trusted local network can use HTTP, for example `http://192.168.1.100:8780`. Use the server's root address.
 - Install a backend release that supports `sessionToken`, revocable Bearer sessions and the Capacitor CORS origins. Regular browser sessions continue to use an HttpOnly Cookie.
 - For development, set `DUOLAWORK_MOBILE_ORIGINS=http://localhost:5173` on your test backend to allow the Vite shell preview. Production native apps use the packaged Capacitor origins.
 - Image and file attachments use the device picker. Saving a protected file in the native shell opens the system sharing panel so the user can choose where to save it.
+- If the network drops while the workbench is open, it keeps the current view and draft and reconnects when the network returns.
 
 ## Build and test
 

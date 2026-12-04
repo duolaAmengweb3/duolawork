@@ -47,7 +47,7 @@ export class SseParser {
 export function makeEventSource(
   request: (url: string, init?: RequestInit) => Promise<Response>,
   revoked: () => void,
-  disconnected: () => void
+  connectionChanged: (online: boolean) => void
 ) {
   const streams = new Set<WorkbenchEventSource>();
 
@@ -81,11 +81,11 @@ export function makeEventSource(
       if (this.readyState !== this.CLOSED) this.readyState = this.CONNECTING;
     }
 
-    resume() {
+    resume(refresh = false) {
       if (this.readyState === this.CLOSED) return;
       this.pause();
       this.failures = 0;
-      void this.connect();
+      void this.connect(refresh);
     }
 
     close() {
@@ -101,19 +101,22 @@ export function makeEventSource(
       if (event.type === 'open') this.onopen?.(event);
     }
 
-    private async connect() {
+    private async connect(refresh = false) {
       this.controller = new AbortController();
       const controller = this.controller;
       const headers = new Headers({ Accept: 'text/event-stream' });
       if (this.lastId) headers.set('Last-Event-ID', this.lastId);
-      const timeout = setTimeout(() => controller.abort('connect_timeout'), 12_000);
+      let timeout = setTimeout(() => controller.abort('network_timeout'), 12_000);
       try {
         const response = await request(this.url, { headers, signal: controller.signal });
         clearTimeout(timeout);
+        if (controller.signal.aborted) return;
         if (response.status === 401) { this.close(); revoked(); return; }
         if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new Error('SSE unavailable');
         this.readyState = this.OPEN;
+        connectionChanged(true);
         this.emit(new Event('open'));
+        if (refresh) this.emit(new MessageEvent('message', { data: '{"type":"sync.full_refresh"}' }));
         const parser = new SseParser(this.lastId, frame => {
           if (controller.signal.aborted) return;
           let revokedMessage = frame.type === 'auth.revoked';
@@ -121,32 +124,35 @@ export function makeEventSource(
             try { revokedMessage = JSON.parse(frame.data).type === 'auth.revoked'; } catch { /* SSE can contain plain text. */ }
           }
           if (revokedMessage) { this.close(); revoked(); return; }
-          this.failures = 0;
           this.emit(new MessageEvent(frame.type, { data: frame.data, lastEventId: frame.id }));
         }, ms => { this.retryMs = Math.max(300, Math.min(20_000, ms)); });
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         try {
           while (!controller.signal.aborted) {
+            timeout = setTimeout(() => controller.abort('network_timeout'), 50_000);
             const { done, value } = await reader.read();
+            clearTimeout(timeout);
             if (done) break;
+            this.failures = 0;
             parser.push(decoder.decode(value, { stream: true }));
             this.lastId = parser.lastId;
           }
         } finally { reader.releaseLock(); }
       } catch { /* The owner cancels the stream when paused, closed, or switching servers. */ }
       finally { clearTimeout(timeout); }
-      if (this.controller !== controller || (controller.signal.aborted && controller.signal.reason !== 'connect_timeout') || this.readyState === this.CLOSED) return;
+      if (this.controller !== controller || (controller.signal.aborted && controller.signal.reason !== 'network_timeout') || this.readyState === this.CLOSED) return;
       this.readyState = this.CONNECTING;
       this.emit(new Event('error'));
-      if (++this.failures >= 4) { this.close(); disconnected(); return; }
-      this.timer = setTimeout(() => void this.connect(), Math.min(10_000, this.retryMs * 2 ** (this.failures - 1)));
+      connectionChanged(false);
+      this.failures = Math.min(this.failures + 1, 6);
+      this.timer = setTimeout(() => void this.connect(refresh), Math.min(10_000, this.retryMs * 2 ** (this.failures - 1)));
     }
   }
 
   return {
     EventSource: WorkbenchEventSource,
-    start: () => streams.forEach(stream => stream.resume()),
+    start: () => streams.forEach(stream => stream.resume(true)),
     pause: () => streams.forEach(stream => stream.pause()),
     close: () => streams.forEach(stream => stream.close())
   };

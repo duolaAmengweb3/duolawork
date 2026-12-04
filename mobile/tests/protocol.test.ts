@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeWorkbenchAddress } from '../src/connection.js';
+import { normalizeLoginCode, normalizeWorkbenchAddress, readSessionStatus } from '../src/connection.js';
 import { SseParser, makeEventSource } from '../src/sse.js';
 
 test('Only HTTPS and private-network HTTP workstation origins are accepted', () => {
@@ -8,11 +8,26 @@ test('Only HTTPS and private-network HTTP workstation origins are accepted', () 
   assert.equal(normalizeWorkbenchAddress('http://192.168.1.100:8780/'), 'http://192.168.1.100:8780');
   assert.equal(normalizeWorkbenchAddress('http://[fd00::7]:8780/'), 'http://[fd00::7]:8780');
   assert.equal(normalizeWorkbenchAddress('http://localhost:8780/'), 'http://localhost:8780');
+  assert.equal(normalizeWorkbenchAddress('work.example.com'), 'https://work.example.com');
+  assert.equal(normalizeWorkbenchAddress('work.example.com:8443'), 'https://work.example.com:8443');
+  assert.equal(normalizeWorkbenchAddress('192.168.1.100:8780'), 'http://192.168.1.100:8780');
+  assert.equal(normalizeWorkbenchAddress('localhost:8780'), 'http://localhost:8780');
+  assert.equal(normalizeWorkbenchAddress('[::1]:443'), 'http://[::1]:443');
   for (const address of ['http://example.com', 'https://user:name@example.com/', 'ftp://example.com',
     'http://192.168.1.100.example.com', 'http://[::ffff:cb00:7101]', 'https://example.com/path',
-    'https://example.com/?token=sample', 'file:///tmp/file', 'https://work.example.com/#/login']) {
+    'https://example.com/?token=sample', 'file:///tmp/file', 'https://work.example.com/#/login',
+    'example.com/hidden/..', 'javascript:123', 'example.com?', 'user@example.com', 'example.com:123/hidden']) {
     assert.throws(() => normalizeWorkbenchAddress(address), Error, address);
   }
+});
+
+test('Only explicit session rejection is treated as invalid, and code separators are ignored', async () => {
+  assert.equal(await readSessionStatus(Response.json({ authenticated: true })), true);
+  assert.equal(await readSessionStatus(Response.json({ authenticated: false })), false);
+  assert.equal(await readSessionStatus(new Response(null, { status: 401 })), false);
+  await assert.rejects(readSessionStatus(Response.json({ authenticated: false }, { status: 503 })));
+  await assert.rejects(readSessionStatus(Response.json({ error: 'maintenance' })));
+  assert.equal(normalizeLoginCode(' 12- 34\t-56 '), '123456');
 });
 
 test('SSE handles split CRLF, multiline data, named events, comments, ID resets and reconnect hints', () => {
@@ -33,7 +48,7 @@ test('SSE handles split CRLF, multiline data, named events, comments, ID resets 
 
 test('SSE reconnect sends Last-Event-ID and ignores further frames after revocation', async () => {
   let visits = 0;
-  let disconnected = false;
+  const states: boolean[] = [];
   const stream = (text: string) => new Response(text, { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('No revocation frame received')), 3000);
@@ -46,12 +61,38 @@ test('SSE reconnect sends Last-Event-ID and ignores further frames after revocat
       clearTimeout(timer);
       assert.equal(es.readyState, es.CLOSED);
       resolve();
-    }, () => { disconnected = true; });
+    }, online => { states.push(online); });
     const es = new events.EventSource('/api/v2/events');
     es.onmessage = event => {
       if (event.data !== 'first') reject(new Error('Unexpected public message: ' + event.data));
     };
   });
   assert.equal(visits, 2);
-  assert.equal(disconnected, false);
+  assert.deepEqual(states, [true, false, true]);
+});
+
+test('SSE keeps retrying through a sustained outage and recovers after the server returns', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let visits = 0;
+  const states: boolean[] = [];
+  const messages: string[] = [];
+  const events = makeEventSource(async () => {
+    if (++visits <= 5) throw new Error('network unavailable');
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('data: recovered\n\n')); }
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  }, () => assert.fail('Outage should not revoke the session'), online => states.push(online));
+  const stream = new events.EventSource('/api/v2/events');
+  stream.onmessage = event => messages.push(event.data);
+  try {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(stream.readyState, stream.CONNECTING);
+      t.mock.timers.tick(10_000);
+    }
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(visits, 6);
+    assert.deepEqual(states, [false, false, false, false, false, true]);
+    assert.deepEqual(messages, ['recovered']);
+  } finally { stream.close(); }
 });

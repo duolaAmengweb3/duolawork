@@ -44,6 +44,9 @@ html, body { padding: 0; margin: 0; }
   padding: 0 9px; font: 400 16px/1.2 system-ui, sans-serif; color: #172338; background: #fff;
 }
 .connect-form input:focus-visible, .connect-screen button:focus-visible { outline: 2px solid #4d73d0; outline-offset: 2px; }
+.connect-password { display: flex; align-items: flex-end; gap: 6px; }
+.connect-password label { flex: 1; min-width: 0; }
+.connect-hint { color: #546683; margin: -4px 0 0; font-size: 12px; }
 .connect-actions, .connect-list-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .connect-form .connect-remove { justify-self: start; color: #9c282c; }
 .connect-feedback { margin: 14px 0 0; overflow-wrap: anywhere; }
@@ -63,3 +66,9 @@ html, body { padding: 0; margin: 0; }
 }
 .native-loading, .native-notice { padding: 10px 14px; font-size: 13px; color: var(--foreground); }
 .native-notice { display: flex; justify-content: space-between; gap: 8px; background: var(--card); }
+.native-reconnect {
+  display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 2px 12px; border-bottom: 1px solid var(--border);
+  color: var(--foreground); background: var(--muted); font-size: 12px;
+}
+.native-reconnect button { min-height: 44px; flex: none; color: var(--info-foreground); }
