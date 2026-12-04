@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { isExcludedClaudeVps, type WorkMateFlowMode, type WorkMateFlowRecord, type WorkMateRecord, type WorkMateWatchRecord } from '../shared/types.js';
+import { isExcludedClaudeVps, type MemberRecord, type WorkMateFlowMode, type WorkMateFlowRecord, type WorkMateRecord, type WorkMateWatchRecord } from '../shared/types.js';
 import type { DuolaWorkDatabase } from './db.js';
 import { computeMessageRevision } from './handoff.js';
 import type { SpaceStore } from './space.js';
 import type { TaskEngine } from './tasks-fsm.js';
 import { supportsAcpObservation } from './drivers/acp-driver.js';
+import { remoteObservationSshHost } from './drivers/remote-observation.js';
 import type { ThreadEngine } from './threads.js';
-import { listWorkMateConflicts, listWorkMateFileChanges, listWorkMateFiles, readWorkMateFile, recordWorkMateFileChange, writeWorkMateFile } from './workmate-workspace.js';
+import { listWorkMateConflicts, listWorkMateFileChanges, listWorkMateFiles, readWorkMateFile, recordWorkMateFileChange, resolveWorkMateConflict, writeWorkMateFile } from './workmate-workspace.js';
 
 type FlowRow = {
   id: string;
@@ -37,8 +38,14 @@ type WatchRow = {
 
 const runnable = (status: string) => status === 'running' || status === 'queued';
 const pendingRun = (status: string) => ['running', 'waiting_user', 'waiting_node_online', 'paused'].includes(status);
-type Target = { id: string; threadId: string; active: boolean; completed: boolean; body: string; request: string; revision: string };
+type Target = { id: string; threadId: string; active: boolean; completed: boolean; body: string; request: string; revision: string; label: string; startedAt: string };
 const maxReworks = 3;
+
+function canObserve(member: MemberRecord | null) {
+  if (!member) return false;
+  return ['codex-app-server', 'claude-cli', 'mock'].includes(member.driverKind) ||
+    (member.driverKind === 'acp-stdio' && supportsAcpObservation(member)) || Boolean(remoteObservationSshHost(member));
+}
 
 export class WorkMateEngine {
   private processing = new Set<string>();
@@ -87,7 +94,10 @@ export class WorkMateEngine {
       SELECT w.thread_id, w.is_default FROM v2_workmates w JOIN v2_threads t ON t.id = w.thread_id
       WHERE w.main_thread_id = ? AND t.status = 'active' ORDER BY w.is_default DESC, t.created_at
     `).all(mainThreadId) as Array<{ thread_id: string; is_default: number }>;
-    return rows.map(row => ({ thread: this.threads.getThread(row.thread_id)!, mainThreadId, isDefault: Boolean(row.is_default) }));
+    return rows.map(row => {
+      const thread = this.threads.getThread(row.thread_id)!;
+      return { thread, mainThreadId, isDefault: Boolean(row.is_default), canObserve: canObserve(this.db.getMember(thread.activeOwnerMemberId)) };
+    });
   }
 
   public create(threadId: string, input: { title?: string; memberId?: string; isDefault?: boolean }): WorkMateRecord {
@@ -156,6 +166,7 @@ export class WorkMateEngine {
   private flowView(row: FlowRow): WorkMateFlowRecord {
     let status = row.status;
     let error = row.error;
+    let completed = false;
     if (status === 'delivered' || status === 'applied') {
       const current = this.threads.getRequestMessage(row.target_thread_id, this.flowKey(row.id));
       if (current?.activity?.phase === 'queued') status = 'slot_queued';
@@ -163,9 +174,12 @@ export class WorkMateEngine {
         status = 'failed';
         error = current.body || '目标回合未完成';
       }
-      if (current?.turnStatus === 'completed') status = 'applied';
+      if (current?.turnStatus === 'completed') {
+        status = 'applied';
+        completed = true;
+      }
     }
-    return { id: row.id, sourceThreadId: row.source_thread_id, targetThreadId: row.target_thread_id, mode: row.mode, kind: row.kind, status, error };
+    return { id: row.id, sourceThreadId: row.source_thread_id, targetThreadId: row.target_thread_id, mode: row.mode, kind: row.kind, status, error, completed };
   }
 
   private flowKey(id: string) {
@@ -225,7 +239,12 @@ export class WorkMateEngine {
       LEFT JOIN v2_workmate_reworks r ON r.watch_id = n.id
       WHERE w.main_thread_id = ? ORDER BY n.rowid DESC LIMIT 50
     `).all(this.mainThreadId(threadId)) as unknown as WatchRow[];
-    return rows.map(mapWatch);
+    return rows.map(row => this.mapWatch(row));
+  }
+
+  public canRework(threadId: string) {
+    const thread = this.threads.getThread(threadId);
+    return Boolean(thread && ['codex-app-server', 'claude-cli', 'mock'].includes(this.db.getMember(thread.activeOwnerMemberId)?.driverKind ?? ''));
   }
 
   public watch(input: {
@@ -239,6 +258,13 @@ export class WorkMateEngine {
     if (!mate || !target || this.mainThreadId(target.threadId) !== mate.main_thread_id || target.threadId === input.mateThreadId) {
       throw new Error('请选择同组的具体执行回合或任务');
     }
+    const observer = this.threads.getThread(input.mateThreadId);
+    if (!observer || !canObserve(this.db.getMember(observer.activeOwnerMemberId))) {
+      throw new Error('该 Mate 的成员暂未接入只读唤醒，请选择支持的 Mate');
+    }
+    if (input.autoRework && !this.canRework(target.threadId)) {
+      throw new Error('当前执行成员不支持自动返工，可单独安排检查或验收');
+    }
     const interval = input.intervalSeconds ?? null;
     if (interval !== null && (!Number.isInteger(interval) || interval < 15 || interval > 86_400)) {
       throw new Error('定时检查间隔须为 15 秒至 24 小时');
@@ -250,7 +276,7 @@ export class WorkMateEngine {
     const instructions = (input.instructions ?? '').trim().slice(0, 5000);
     const initialRevision = interval === null ? null : this.snapshot(target).revision;
     const id = 'watch_' + randomUUID();
-    this.db.sqlite.prepare(`
+    const saved = this.db.sqlite.prepare(`
       INSERT INTO v2_workmate_watches
         (id, mate_thread_id, target_message_id, target_run_id, interval_seconds, review, instructions, next_check_at, last_revision)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -261,6 +287,7 @@ export class WorkMateEngine {
         OR (v2_workmate_watches.review = 0 AND excluded.review = 1)
     `).run(id, input.mateThreadId, messageId, runId, interval, Number(Boolean(input.review)), instructions,
       interval === null ? null : Date.now() + interval * 1000, initialRevision);
+    if (!saved.changes) throw new Error('此回合的完工验收已触发，可在 Mate 中查看结果');
     const row = this.db.sqlite.prepare('SELECT * FROM v2_workmate_watches WHERE mate_thread_id = ? AND target_message_id IS ? AND target_run_id IS ?')
       .get(input.mateThreadId, messageId, runId) as unknown as WatchRow;
     if (input.autoRework && input.review) {
@@ -271,7 +298,7 @@ export class WorkMateEngine {
     }
     this.changed(input.mateThreadId);
     this.kick();
-    return mapWatch({ ...row, auto_rework: Number(Boolean(input.autoRework && input.review)) });
+    return this.mapWatch({ ...row, auto_rework: Number(Boolean(input.autoRework && input.review)) }, target);
   }
 
   public cancelWatch(threadId: string, id: string) {
@@ -326,11 +353,12 @@ export class WorkMateEngine {
     return { current: this.workspaceRead(threadId, item.originalPath), proposed: this.workspaceRead(threadId, item.path) };
   }
 
-  public workspaceWrite(threadId: string, file: string, base: string | null, content: string) {
+  public workspaceWrite(threadId: string, file: string, base: string | null, content: string, conflictPath?: string) {
     const root = this.workspacePath(threadId);
     if (!root) throw new Error('主会话尚未绑定工作目录');
     const result = writeWorkMateFile(root, file, base, content, this.threads.getThread(threadId)?.title || 'mate');
     recordWorkMateFileChange(this.db, root, file, result);
+    if (conflictPath && !result.conflict) resolveWorkMateConflict(this.db, root, conflictPath, file);
     this.changed(threadId);
     return result;
   }
@@ -388,6 +416,7 @@ export class WorkMateEngine {
       if (!run || !task) return null;
       const steps = this.tasks.listSteps(runId).map(step => ({ title: step.title, status: step.status }));
       return { id: run.id, threadId: task.sourceThreadId, active: pendingRun(run.status), completed: run.status === 'completed',
+        label: task.title, startedAt: run.createdAt,
         body: JSON.stringify({ summary: run.summary, steps, finalArtifactId: run.finalArtifactId }),
         request: (run.spec?.goal ?? task.spec.goal) + '\n' + (run.spec?.acceptanceCriteria ?? task.spec.acceptanceCriteria),
         revision: JSON.stringify([run.status, run.deliveryStage, steps]) };
@@ -397,6 +426,7 @@ export class WorkMateEngine {
     const request = this.threads.listMessages(message.threadId, { fromSeq: Math.max(1, message.seq - 8), toSeq: message.seq - 1 })
       .findLast(item => item.authorKind === 'user' || item.authorKind === 'task_receipt');
     return { id: message.id, threadId: message.threadId, active: runnable(message.turnStatus), completed: message.turnStatus === 'completed',
+      label: request?.body.trim().split('\n')[0]?.slice(0, 100) || '', startedAt: message.createdAt,
       body: message.body, request: request?.body ?? '', revision: computeMessageRevision(message) };
   }
 
@@ -409,10 +439,15 @@ export class WorkMateEngine {
     return { target, files, items, revision };
   }
 
-  private watchBody(watch: WatchRow, snapshot: ReturnType<WorkMateEngine['snapshot']>, review: boolean) {
+  private watchBody(watch: WatchRow, snapshot: ReturnType<WorkMateEngine['snapshot']>, review: boolean, observer: MemberRecord | null) {
     const root = this.workspacePath(snapshot.target.threadId);
+    const remote = observer?.driverKind === 'remote-bridge';
+    const mentioned = [snapshot.target.request, snapshot.target.body, watch.instructions].join('\n').toLowerCase();
+    const started = Date.parse(snapshot.target.startedAt);
+    const relevant = (name: string, modified: number) => !remote || mentioned.includes(name.toLowerCase()) || modified >= started;
     let inlineBudget = 24_000;
-    const files = snapshot.files.map(file => {
+    const files = snapshot.files.filter(file => relevant(file.path, file.modifiedAt) ||
+      (remote && relevant(file.path.split('/').at(-1)!, file.modifiedAt))).map(file => {
       let content: string | undefined;
       if (root && file.size <= inlineBudget && file.size <= 12_000) {
         try {
@@ -422,7 +457,7 @@ export class WorkMateEngine {
       }
       return { path: file.path, size: file.size, ...(content !== undefined && { content }) };
     });
-    const documents = snapshot.items.slice(0, 15).map(item => {
+    const documents = snapshot.items.filter(item => relevant(item.title, Date.parse(item.updatedAt))).slice(0, 15).map(item => {
       if (item.kind === 'link' || inlineBudget < 1000) return item;
       let body: string | undefined;
       try {
@@ -514,10 +549,13 @@ export class WorkMateEngine {
           .run(watch.interval_seconds === null ? null : now + watch.interval_seconds * 1000, snapshot?.revision ?? null, watch.id);
       }
       if (snapshot && (review || (!terminal && changed))) {
+        const mate = this.threads.getThread(watch.mate_thread_id);
+        const observer = mate && this.db.getMember(mate.activeOwnerMemberId);
         this.send({
           sourceThreadId: target.threadId, targetThreadId: watch.mate_thread_id,
           eventId: review ? watch.id + ':review' : watch.id + ':check:' + String(watch.next_check_at),
-          kind: review ? 'review' : 'check', watchId: watch.id, body: this.watchBody(watch, snapshot, review)
+          kind: review ? 'review' : 'check', watchId: watch.id, memberId: observer?.id,
+          body: this.watchBody(watch, snapshot, review, observer)
         });
       }
     });
@@ -531,11 +569,12 @@ export class WorkMateEngine {
       this.setFlow(row, 'failed', '目标协作窗口已归档');
       return;
     }
+    const assigned = this.db.sqlite.prepare('SELECT member_id FROM v2_workmate_flow_members WHERE flow_id = ?')
+      .get(row.id) as { member_id: string } | undefined;
     if (row.kind === 'check' || row.kind === 'review') {
-      const member = this.db.getMember(target.activeOwnerMemberId);
-      if (!member || (!['codex-app-server', 'claude-cli', 'mock'].includes(member.driverKind) &&
-          !(member.driverKind === 'acp-stdio' && supportsAcpObservation(member)))) {
-        this.setFlow(row, 'failed', '该成员的驱动暂未提供只读验收，请切换至本机支持巡检的成员');
+      const member = this.db.getMember(assigned?.member_id ?? target.activeOwnerMemberId);
+      if (!canObserve(member) || (member?.driverKind === 'remote-bridge' && !assigned)) {
+        this.setFlow(row, 'failed', '该 Mate 的成员暂未接入只读唤醒，请选择支持的 Mate');
         return;
       }
     }
@@ -578,11 +617,9 @@ export class WorkMateEngine {
     const current = this.db.sqlite.prepare('SELECT status FROM v2_workmate_flows WHERE id = ?').get(row.id) as { status: string };
     if (current.status === 'failed') return;
     this.setFlow(row, 'delivered');
-    const planner = this.db.sqlite.prepare('SELECT member_id FROM v2_workmate_flow_members WHERE flow_id = ?')
-      .get(row.id) as { member_id: string } | undefined;
     void this.threads.sendUserMessage({
       threadId: target.id, body: row.body, idempotencyKey: key,
-      receiptMemberId: planner?.member_id,
+      receiptMemberId: assigned?.member_id,
       workMate: row.kind === 'message' || row.kind === 'rework' ? row.kind : 'observe'
     }).then(sent => {
       if (this.closed) return;
@@ -603,12 +640,12 @@ export class WorkMateEngine {
   private changed(threadId: string) {
     this.threads.emit({ type: 'workmate.updated', threadId: this.mainThreadId(threadId) });
   }
-}
 
-function mapWatch(row: WatchRow): WorkMateWatchRecord {
-  return {
-    id: row.id, mateThreadId: row.mate_thread_id, targetMessageId: row.target_message_id, targetRunId: row.target_run_id,
-    intervalSeconds: row.interval_seconds, review: Boolean(row.review), autoRework: Boolean(row.auto_rework),
-    instructions: row.instructions, status: row.status
-  };
+  private mapWatch(row: WatchRow, target = this.target(row.target_message_id, row.target_run_id)): WorkMateWatchRecord {
+    return {
+      id: row.id, mateThreadId: row.mate_thread_id, targetMessageId: row.target_message_id, targetRunId: row.target_run_id,
+      intervalSeconds: row.interval_seconds, nextCheckAt: row.next_check_at, targetLabel: target?.label ?? '',
+      review: Boolean(row.review), autoRework: Boolean(row.auto_rework), instructions: row.instructions, status: row.status
+    };
+  }
 }

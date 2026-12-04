@@ -66,6 +66,11 @@ export function listWorkMateConflicts(db: DuolaWorkDatabase, workspace: string |
   `).all(fs.realpathSync(workspace)) as Array<{ path: string; originalPath: string }>;
 }
 
+export function resolveWorkMateConflict(db: DuolaWorkDatabase, workspace: string, conflictPath: string, originalPath: string) {
+  db.sqlite.prepare('DELETE FROM v2_workmate_conflicts WHERE workspace = ? AND path = ? AND original_path = ?')
+    .run(fs.realpathSync(workspace), conflictPath, originalPath);
+}
+
 // All managed writes are synchronous in the workbench server. Each write checks the
 // version it was based on and stages complete bytes before publishing to the shared path.
 export function writeWorkMateFile(workspace: string, relativePath: string, baseSha256: string | null, content: string, writer: string, identity?: string) {
@@ -113,7 +118,7 @@ export function writeWorkMateFile(workspace: string, relativePath: string, baseS
 
 export function listWorkMateFiles(workspace: string | null) {
   if (!workspace) return [];
-  const files: Array<{ path: string; size: number; revision: string }> = [];
+  const files: Array<{ path: string; size: number; revision: string; modifiedAt: number }> = [];
   let visited = 0;
   let hashBudget = 2 * 1024 * 1024;
   function walk(dir: string, depth: number) {
@@ -130,7 +135,7 @@ export function listWorkMateFiles(workspace: string | null) {
           revision = digest(fs.readFileSync(full, { flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW }));
           hashBudget -= stat.size;
         }
-        files.push({ path: path.relative(workspace!, full), size: stat.size, revision });
+        files.push({ path: path.relative(workspace!, full), size: stat.size, revision, modifiedAt: stat.mtimeMs });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }

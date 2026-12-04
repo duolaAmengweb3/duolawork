@@ -13,7 +13,7 @@ export function WorkMateConflicts({ threadId, conflicts }: { threadId: string; c
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const url = '/api/v2/threads/' + encodeURIComponent(threadId) + '/workmates/file';
-  if (!conflicts.length) return null;
+  if (!conflicts.length) return status ? <p className="workmate-watch-status" role="status">{status}</p> : null;
   async function compare(conflict: WorkMateConflict) {
     setStatus('');
     setEditing(false);
@@ -32,10 +32,11 @@ export function WorkMateConflicts({ threadId, conflicts }: { threadId: string; c
     setBusy(true);
     try {
       const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: detail.current.path, content: draft, baseSha256: detail.current.baseSha256 }) });
+        body: JSON.stringify({ path: detail.current.path, content: draft, baseSha256: detail.current.baseSha256,
+          conflictPath: detail.proposed.path }) });
       const result = await response.json();
       if (!response.ok || result.conflict) throw new Error(result.error || L('原件又有变化，已保留合并草稿。请重新对比。', 'The original changed. Your draft was preserved. Compare again.'));
-      setDetail({ ...detail, current: { ...detail.current, content: draft, baseSha256: result.baseSha256 } });
+      setDetail(null);
       setEditing(false);
       setStatus(L('已保存合并结果', 'Merged version saved'));
     } catch (error) { setStatus((error as Error).message); }

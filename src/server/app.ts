@@ -1955,10 +1955,11 @@ export class DuolaWorkApp {
             return sendJson(res, 200, {
               mates: this.workmates.list(threadId), flows: this.workmates.flows(threadId), watches: this.workmates.watches(threadId),
               conflicts: this.workmates.workspaceConflicts(threadId),
-              execution: this.workmates.execution(mainId), tasks: this.workmates.familyThreadIds(mainId)
+              execution: this.workmates.execution(mainId), canReworkMain: this.workmates.canRework(mainId), tasks: this.workmates.familyThreadIds(mainId)
                 .flatMap(id => this.tasks.listTasks({ sourceThreadId: id }).map(task => {
                   const latestRun = this.tasks.listRuns(task.id, true)[0] ?? null;
-                  return { ...task, latestRun, slotQueued: Boolean(latestRun && this.registry.hasQueuedMemberSlotForRun(latestRun.id)) };
+                  return { ...task, latestRun, canRework: this.workmates.canRework(id),
+                    slotQueued: Boolean(latestRun && this.registry.hasQueuedMemberSlotForRun(latestRun.id)) };
                 }))
             });
           }
@@ -1997,7 +1998,8 @@ export class DuolaWorkApp {
               return sendJson(res, 200, { ok: true });
             }
             if (action === 'file' && (body.baseSha256 === null || typeof body.baseSha256 === 'string') && typeof body.content === 'string') {
-              return sendJson(res, 200, this.workmates.workspaceWrite(threadId, String(body.path || ''), body.baseSha256, body.content));
+              return sendJson(res, 200, this.workmates.workspaceWrite(threadId, String(body.path || ''), body.baseSha256, body.content,
+                typeof body.conflictPath === 'string' ? body.conflictPath : undefined));
             }
           }
           return sendJson(res, 400, { error: '无效的 WorkMate 请求' });

@@ -12,8 +12,11 @@ type WorkMateView = {
   watches: WorkMateWatchRecord[];
   conflicts?: WorkMateConflict[];
   execution: ThreadMessageRecord | null;
-  tasks: Array<TaskRecord & { latestRun: TaskRunRecord | null; slotQueued?: boolean }>;
+  canReworkMain: boolean;
+  tasks: Array<TaskRecord & { latestRun: TaskRunRecord | null; canRework: boolean; slotQueued?: boolean }>;
 };
+
+const targetKey = (watch: WorkMateWatchRecord) => watch.targetRunId ? 'run:' + watch.targetRunId : 'message:' + watch.targetMessageId;
 
 export async function workMateRequest<T>(url: string, method = 'GET', body?: unknown, respondAsync = false): Promise<T> {
   const response = await fetch(url, {
@@ -51,14 +54,20 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
   const mateId = mate?.thread.id ?? '';
   const selectedTask = view?.tasks.find(task => task.id === selectedTaskId && task.sourceThreadId === mateId);
   const draft = drafts[mateId] || '';
-  const watch = view?.watches.find(item => item.mateThreadId === mateId && (item.status === 'active' || item.autoRework));
+  const mateWatches = view?.watches.filter(item => item.mateThreadId === mateId) ?? [];
+  const activeWatches = mateWatches.filter(item => item.status === 'active' || item.autoRework);
   const task = view?.execution;
-  const targetChoices = [
+  const currentTargets = [
     ...(task && ['running', 'queued', 'completed'].includes(task.turnStatus) ? [{ id: 'message:' + task.id,
-      label: L('主会话当前回合', 'Main conversation turn'), completed: task.turnStatus === 'completed' }] : []),
+      label: L('主会话当前回合', 'Main conversation turn'), completed: task.turnStatus === 'completed', canRework: Boolean(view?.canReworkMain) }] : []),
     ...(view?.tasks ?? []).flatMap(item => item.sourceThreadId !== mateId && item.latestRun &&
       ['running', 'waiting_user', 'waiting_node_online', 'paused', 'completed'].includes(item.latestRun.status)
-      ? [{ id: 'run:' + item.latestRun.id, label: item.title, completed: item.latestRun.status === 'completed' }] : [])
+      ? [{ id: 'run:' + item.latestRun.id, label: item.title, completed: item.latestRun.status === 'completed', canRework: item.canRework }] : [])
+  ];
+  const targetChoices = [
+    ...currentTargets.filter(choice => !mateWatches.some(watch => targetKey(watch) === choice.id && watch.status === 'finished' && watch.review)),
+    ...activeWatches.flatMap(watch => watch.status === 'active' && !currentTargets.some(choice => choice.id === targetKey(watch))
+      ? [{ id: targetKey(watch), label: watch.targetLabel, completed: false, canRework: Boolean(view?.canReworkMain) }] : [])
   ];
   const target = targetChoices.find(choice => choice.id === watchTarget);
   const lastReply = messages.findLast(message => message.authorKind === 'agent' && message.turnStatus === 'completed');
@@ -96,6 +105,7 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
 
   useEffect(() => {
     setMessages([]);
+    setEditing(null);
     void refreshMessages();
     return () => { messagesRequest.current += 1; };
   }, [refreshMessages]);
@@ -161,6 +171,16 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
     });
   }
 
+  function chooseWatchTarget(id: string) {
+    const saved = mateWatches.find(item => targetKey(item) === id && item.status === 'active');
+    setWatchTarget(id);
+    setCheck(Boolean(saved?.intervalSeconds));
+    setReview(saved?.review ?? true);
+    setAutoRework(saved?.autoRework ?? false);
+    setInstructions(saved?.instructions ?? '');
+    setMinutes(String((saved?.intervalSeconds ?? 600) / 60));
+  }
+
   const flowStatus: Record<WorkMateFlowRecord['status'], string> = {
     queued: L('已排队', 'Queued'), stopping: L('等待旧回合退出', 'Waiting for previous turn'),
     delivered: L('已投递', 'Delivered'), slot_queued: L('等待成员槽位', 'Waiting for an agent slot'),
@@ -205,17 +225,29 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
     {mate && <div className="workmate-actions">
       <span>{members.find(member => member.id === mate.thread.activeOwnerMemberId)?.name}</span>
       <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" onClick={() => {
-        setCheck(Boolean(watch?.intervalSeconds)); setReview(watch?.review ?? true);
-        setAutoRework(watch?.autoRework ?? false);
-        setInstructions(watch?.instructions ?? ''); setMinutes(String((watch?.intervalSeconds ?? 600) / 60));
-        setWatchTarget(watch?.targetRunId ? 'run:' + watch.targetRunId : watch?.targetMessageId ? 'message:' + watch.targetMessageId : targetChoices[0]?.id ?? '');
+        chooseWatchTarget(targetChoices.find(choice => !activeWatches.some(watch => targetKey(watch) === choice.id))?.id ?? targetChoices[0]?.id ?? '');
         setEditing(editing === 'watch' ? null : 'watch');
-      }} disabled={!targetChoices.length && !watch}>
-        <Clock size={14} />{watch ? L('管理唤醒', 'Manage wake-up') : L('安排唤醒', 'Schedule wake-up')}
+      }} disabled={!targetChoices.length || mate.canObserve === false}>
+        <Clock size={14} />{L('安排唤醒', 'Schedule wake-up')}
       </button>
-      {watch && <button className="dw-btn dw-btn-ghost dw-btn-sm" type="button" disabled={pending}
-        onClick={() => void act(() => workMateRequest(base + '/watch', 'DELETE', { id: watch.id }))}>{L('取消唤醒', 'Cancel wake-up')}</button>}
     </div>}
+    {mate?.canObserve === false && <p className="workmate-watch-status">{L('当前成员暂不支持只读唤醒。可新建 Mate 并选择支持的成员。', 'This agent cannot run read-only wake-ups. Choose a supported agent in a new Mate.')}</p>}
+    {activeWatches.length > 0 && <ul className="workmate-flows workmate-watch-list" aria-label={L('已安排的唤醒', 'Scheduled wake-ups')}>
+      {activeWatches.map(watch => <li key={watch.id}>
+        <div>
+          <strong>{watch.targetLabel || L('主会话回合', 'Main conversation turn')}</strong>
+          <small>{[watch.nextCheckAt ? L('下次检查 ', 'Next check ') + new Date(watch.nextCheckAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+            watch.review ? L('完工验收', 'Completion review') : '', watch.autoRework ? L('已授权返工', 'Revisions allowed') : ''].filter(Boolean).join(' · ')}</small>
+        </div>
+        {watch.status === 'active' && mate?.canObserve !== false && <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" disabled={pending}
+          onClick={() => { chooseWatchTarget(targetKey(watch)); setEditing('watch'); }}>{L('编辑', 'Edit')}</button>}
+        <button className="dw-btn dw-btn-ghost dw-btn-sm" type="button" disabled={pending}
+          onClick={() => void act(async () => {
+            await workMateRequest(base + '/watch', 'DELETE', { id: watch.id });
+            if (watchTarget === targetKey(watch)) setEditing(null);
+          })}>{watch.status === 'active' ? L('取消唤醒', 'Cancel wake-up') : L('停止返工', 'Stop revisions')}</button>
+      </li>)}
+    </ul>}
 
     {editing === 'watch' && <form className="workmate-form" onSubmit={event => {
       event.preventDefault();
@@ -224,19 +256,20 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
         await workMateRequest(base + '/watch', 'POST', {
           mateThreadId: mateId, targetMessageId: watchTarget.startsWith('message:') ? watchTarget.slice(8) : undefined,
           targetRunId: watchTarget.startsWith('run:') ? watchTarget.slice(4) : undefined,
-          intervalSeconds: check && !target.completed ? Number(minutes) * 60 : null, review, autoRework: review && autoRework, instructions
+          intervalSeconds: check && !target.completed ? Number(minutes) * 60 : null, review,
+          autoRework: review && target.canRework && autoRework, instructions
         });
         setEditing(null);
       });
     }}>
       <fieldset className="workmate-options"><legend>{L('检查哪次执行', 'Execution to watch')}</legend>
         {targetChoices.map(choice => <label key={choice.id}><input type="radio" name="mate-watch-target" checked={choice.id === watchTarget}
-          onChange={() => setWatchTarget(choice.id)} /> {choice.label}</label>)}
+          onChange={() => chooseWatchTarget(choice.id)} /> {choice.label}</label>)}
       </fieldset>
       <label><input type="checkbox" checked={check && !target?.completed} disabled={!target || target.completed} onChange={event => setCheck(event.target.checked)} /> {L('定时检查', 'Periodic check')}</label>
       {check && !target?.completed && <label>{L('间隔（分钟）', 'Interval in minutes')} <input className="dw-input" type="number" min="0.25" max="1440" step="0.25" value={minutes} onChange={event => setMinutes(event.target.value)} /></label>}
       <label><input type="checkbox" checked={review} onChange={event => setReview(event.target.checked)} /> {L('完工后自动验收', 'Review on completion')}</label>
-      {review && <label><input type="checkbox" checked={autoRework} onChange={event => setAutoRework(event.target.checked)} />
+      {review && target?.canRework && <label><input type="checkbox" checked={autoRework} onChange={event => setAutoRework(event.target.checked)} />
         {L('允许自动返工（最多 3 轮）', 'Allow automatic revisions (up to 3 rounds)')}</label>}
       <textarea className="dw-input" value={instructions} onChange={event => setInstructions(event.target.value)} placeholder={L('检查或验收要求', 'Check or review criteria')} rows={2} />
       <button type="submit" className="dw-btn dw-btn-primary dw-btn-sm" disabled={pending || !target || (!review && (!check || target.completed))}>{L('保存本次唤醒', 'Save for this run')}</button>
@@ -248,7 +281,7 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
       {relevantFlows.map(flow => <li key={flow.id}>
         <span>{flow.kind === 'review' ? L('完工验收', 'Review') : flow.kind === 'check' ? L('定时检查', 'Check')
           : flow.kind === 'rework' ? L('返工', 'Revision') : L('协作转发', 'Handoff')}</span>
-        <span title={flow.error ?? undefined}>{flowStatus[flow.status]}{flow.error ? ' · ' + flow.error : ''}</span>
+        <span title={flow.error ?? undefined}>{flow.completed ? L('已完成', 'Completed') : flowStatus[flow.status]}{flow.error ? ' · ' + flow.error : ''}</span>
       </li>)}
     </ul>}
     {view?.tasks.some(taskItem => taskItem.sourceThreadId === mateId) && <div className="workmate-tasks">

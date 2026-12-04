@@ -1461,6 +1461,10 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
 .workmate-flows { padding: 4px 14px; margin: 0; list-style: none; font-size: 11px; }
 .workmate-flows li { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; overflow-wrap: anywhere; }
 .workmate-flows li span:last-child { color: var(--color-muted-foreground, #536580); text-align: end; }
+.workmate-watch-list li { align-items: center; }
+.workmate-watch-list li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.workmate-watch-list small { display: block; color: var(--color-muted-foreground, #536580); }
+.workmate-watch-status { margin: 0; padding: 4px 12px; color: var(--color-muted-foreground, #536580); font-size: 0.8rem; }
 .workmate-error { padding: 6px 14px; margin: 0; font-size: 12px; color: var(--color-destructive, #bd3434); }
 .workmate-tasks { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 14px; }
 .workmate-tasks button small { color: var(--color-muted-foreground, #536580); }

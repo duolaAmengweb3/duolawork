@@ -25,6 +25,97 @@ function findChromeExecutable(): string | undefined {
   return candidates.find((p) => fs.existsSync(p));
 }
 
+test('WorkMate manages two wake-ups independently and shows a completed review', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dw-mate-wake-ui-'));
+  const app = new DuolaWorkApp({ dbPath: path.join(tmp, 'ui.sqlite'), filesDir: path.join(tmp, 'files'),
+    worktreesRoot: path.join(tmp, 'wt'), staticWebDir: path.join(projectRoot, 'dist', 'web'), autoImportAgentHub: false });
+  const capabilities = { supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: true, maxConcurrentRuns: 2 };
+  for (const id of ['主流程成员', '复核成员']) {
+    app.db.upsertMember({ id, name: id, platformId: 'mock', driverKind: 'mock', location: 'local', capabilities,
+      status: 'ready', statusMessage: '', config: {} });
+  }
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  app.registry.mockDriver.handlers.set('主流程成员', async () => { await gate; return { text: '交付正文' }; });
+  app.registry.mockDriver.handlers.set('复核成员', async () => ({ text: '确认交付正文符合要求。' }));
+  const workspace = path.join(tmp, 'workspace');
+  fs.mkdirSync(workspace);
+  const root = app.threads.createThread({ title: '双唤醒测试', activeOwnerMemberId: '主流程成员', workspacePath: workspace });
+  app.workmates.create(root.id, { title: '我的复核 Mate', memberId: '复核成员' });
+  app.workmates.workspaceWrite(root.id, 'report.md', null, '当前报告正文');
+  const preserved = app.workmates.workspaceWrite(root.id, 'report.md', null, '冲突保留正文');
+  const { initialRun } = app.tasks.createOrUpdateTask({ sourceThreadId: root.id, leadMemberId: '主流程成员',
+    title: '第二条任务', spec: { goal: '交付第二份结果' }, startImmediately: true });
+  assert.ok(initialRun);
+  const { url } = await app.listen(0);
+  const main = app.threads.sendUserMessage({ threadId: root.id, body: '第一条执行' });
+  const run = app.tasks.driveRun(initialRun.id);
+  const browser = await chromium.launch({ headless: true, executablePath: findChromeExecutable() });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(url);
+    const sidebarMate = page.locator('.thread-mate-list').getByRole('button', { name: '我的复核 Mate' });
+    await sidebarMate.click();
+    const panel = page.getByRole('complementary', { name: 'WorkMate' });
+    await page.getByRole('heading', { name: '双唤醒测试' }).waitFor();
+    await panel.getByRole('button', { name: '全宽显示' }).click();
+    await panel.getByRole('button', { name: '并排显示' }).click();
+
+    const schedule = panel.getByRole('button', { name: '安排唤醒' });
+    const save = panel.getByRole('button', { name: '保存本次唤醒' });
+    const active = panel.getByRole('list', { name: '已安排的唤醒' });
+    await schedule.click();
+    await panel.getByRole('radio', { name: '主会话当前回合' }).check();
+    await panel.getByRole('checkbox', { name: '定时检查' }).check();
+    await panel.getByPlaceholder('检查或验收要求').fill('第一条只核对正文');
+    await save.click();
+    const first = active.getByRole('listitem').filter({ hasText: '第一条执行' });
+    await first.getByText(/下次检查/).waitFor();
+
+    await schedule.click();
+    await panel.getByRole('radio', { name: '第二条任务' }).check();
+    assert.equal(await panel.getByRole('checkbox', { name: '定时检查' }).isChecked(), false);
+    await save.click();
+    const second = active.getByRole('listitem').filter({ hasText: '第二条任务' });
+    await second.waitFor();
+    await first.getByRole('button', { name: '编辑' }).click();
+    assert.equal(await panel.getByPlaceholder('检查或验收要求').inputValue(), '第一条只核对正文');
+    await second.getByRole('button', { name: '取消唤醒' }).click();
+    await second.waitFor({ state: 'detached' });
+    await first.waitFor();
+
+    release();
+    await main;
+    const results = panel.getByRole('list', { name: '协作投递状态' });
+    await results.getByRole('listitem').filter({ hasText: '完工验收' }).getByText('已完成', { exact: true }).waitFor();
+    await panel.getByText('确认交付正文符合要求。', { exact: true }).waitFor();
+
+    const conflicts = panel.getByRole('region', { name: '共享文件冲突' });
+    await conflicts.getByRole('button', { name: '对比 report.md' }).click();
+    await conflicts.getByText('当前报告正文', { exact: true }).waitFor();
+    await conflicts.getByText('冲突保留正文', { exact: true }).waitFor();
+    await conflicts.getByRole('button', { name: '编辑并合并' }).click();
+    await conflicts.getByRole('textbox', { name: '合并内容' }).fill('人工确认合并正文');
+    await conflicts.getByRole('button', { name: '保存合并结果' }).click();
+    await panel.getByText('已保存合并结果', { exact: true }).waitFor();
+    await conflicts.waitFor({ state: 'detached' });
+    assert.equal(fs.readFileSync(path.join(workspace, 'report.md'), 'utf8'), '人工确认合并正文');
+    assert.equal(fs.readFileSync(path.join(workspace, preserved.path), 'utf8'), '冲突保留正文');
+
+    const forwarded = page.locator('.chat-message').filter({ hasText: '第一条执行' }).getByRole('button', { name: '转发', exact: true });
+    await forwarded.click();
+    await page.getByRole('radio', { name: '我的复核 Mate', exact: true }).check();
+    await page.getByRole('button', { name: '排队投递' }).click();
+    await results.getByRole('listitem').filter({ hasText: '协作转发' }).getByText('已完成', { exact: true }).waitFor();
+  } finally {
+    release();
+    await Promise.allSettled([main, run]);
+    await browser.close();
+    await app.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, per-thread isolation, multi-run artifact switching, and accurate origin-thread return', async () => {
   const distWeb = path.join(projectRoot, 'dist', 'web');
   assert.ok(fs.existsSync(path.join(distWeb, 'index.html')), 'Built dist/web/index.html must exist');

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { RemoteObservation, remoteObservationSshHost } from './remote-observation.js';
 import {
   isExcludedClaudeVps,
   type DispatchAttemptRecord,
@@ -123,6 +124,7 @@ export function evaluateHubChannelMemberHealth(
 export class RemoteBridgeDriver implements AgentDriver {
   public readonly kind = 'remote-bridge' as const;
   private readonly abortedAttempts = new Set<string>();
+  private readonly observer = new RemoteObservation();
 
   private loadHubCredentials(member: Pick<MemberRecord, 'config'>): HubConfigFile {
     const explicitPath =
@@ -234,6 +236,11 @@ export class RemoteBridgeDriver implements AgentDriver {
   public async ensureSession(input: SessionBindingInput): Promise<EnsuredSession> {
     if (isExcludedClaudeVps(input.member)) {
       throw new Error('禁止连接被排除的 VPS Claude Code 实例');
+    }
+    if (input.readOnly) {
+      if (!remoteObservationSshHost(input.member)) throw new Error('远端成员尚未配置只读巡检连接');
+      // The observer creates its own fresh native session for the prompt.
+      return { nativeSessionId: `remote-observation:${randomUUID()}`, resumed: false };
     }
     const remoteMode = input.member.config.remoteMode === 'hub-channel' ? 'hub-channel' : 'native-runtime';
     const existingChannelId =
@@ -392,6 +399,7 @@ export class RemoteBridgeDriver implements AgentDriver {
     if (isExcludedClaudeVps(input.member)) {
       throw new Error('禁止连接被排除的 VPS Claude Code 实例');
     }
+    if (input.readOnly) return this.observer.run(input, onEvent);
     const creds = this.loadHubCredentials(input.member);
     const bridgeChannelId = String(input.bridgeMeta?.bridgeChannelId || '');
     if (!bridgeChannelId) {
@@ -607,6 +615,7 @@ export class RemoteBridgeDriver implements AgentDriver {
   }
 
   public async abortTurn(_member: MemberRecord, attempt: DispatchAttemptRecord): Promise<boolean> {
+    if (!attempt.bridgeMeta?.bridgeChannelId) return this.observer.abort(attempt.id);
     this.abortedAttempts.add(attempt.id);
     return true;
   }

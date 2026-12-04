@@ -517,7 +517,7 @@ export class DriverRegistry {
           // Immediately free the slot so the same member can execute the next Run!
           this.releaseMemberSlot(input.member.id, attemptId);
           const attempt = this.getAttempt(attemptId)!;
-          if (attempt.targetKind === 'thread_message' && ['remote-node', 'remote-bridge', 'webhook-bot'].includes(driver.kind)) {
+          if (!input.readOnly && attempt.targetKind === 'thread_message' && ['remote-node', 'remote-bridge', 'webhook-bot'].includes(driver.kind)) {
             // Read the existing receipt once. Looking it up must never post the original prompt again.
             void driver.reconcileAttempt(input.member, attempt).then(receipt => {
               if (receipt.state === 'completed') this.recoverLateThreadReply(attempt, receipt);

@@ -145,6 +145,10 @@ node dist/node-runner/index.mjs
 
 </details>
 
+### Remote WorkMate checks and reviews
+
+For an existing Antigravity native bridge member, configure `~/.config/duolawork-desktop/remote-observers.json` on the DuolaWork server as `{"member ID":"SSH host alias"}`. The alias needs an existing non-interactive SSH connection to a host with a signed-in `/usr/local/bin/agy` that supports streaming JSON and strict tool permissions. The member's Mate can run periodic checks and completion reviews independently. The DuolaWork server schedules each wake-up, and the remote runtime reviews a copy of the relevant evidence in a fresh session.
+
 ## Current scope & honest boundaries
 
 - **Single-workspace primary storage**: Designed for individual developers, small teams, and self-hosted single-tenant SQLite deployments (`node:sqlite` + local file store), not multi-tenant SaaS clusters.
