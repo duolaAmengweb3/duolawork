@@ -727,7 +727,7 @@ export function MembersUsagePage({
                       value={commandOrUrl}
                       onChange={(e) => setCommandOrUrl(e.target.value)}
                       placeholder={
-                        driverKind === 'webhook-bot' ? 'https://...' : '/Users/.../.local/bin/codex'
+                        driverKind === 'webhook-bot' ? 'https://hooks.example.com' : 'codex'
                       }
                     />
                   </label>

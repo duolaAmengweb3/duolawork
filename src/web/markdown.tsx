@@ -1,3 +1,4 @@
+import { useWorkbenchMedia } from './lib/mobile-runtime.js';
 import React, { useState } from 'react';
 import {
   AlertCircle,
@@ -374,6 +375,7 @@ function ChatImageCard({
   actions?: MarkdownImageActions;
 }): React.JSX.Element {
   const { L } = useI18n();
+  const displaySource = useWorkbenchMedia(src);
   const spaceFileId = extractSpaceFileId(src);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>(
     spaceFileId ? 'saved' : 'idle'
@@ -417,7 +419,7 @@ function ChatImageCard({
     <>
       <figure className="dw-chat-image-card" data-testid="chat-image-card">
         <button type="button" className="dw-chat-image-stage" onClick={() => setLightboxOpen(true)} aria-label={L(`查看大图：${label || '图片'}`, `View image: ${label || 'image'}`)} title={L('点击查看大图', 'Click to expand')}>
-          <img src={src} alt={label || L('图片', 'Image')} loading="lazy" />
+          <img src={displaySource} alt={label || L('图片', 'Image')} loading="lazy" />
           <span className="dw-chat-image-zoom" aria-hidden="true">
             <Maximize2 size={12} />
           </span>
@@ -489,7 +491,7 @@ function ChatImageCard({
             >
               <X size={18} />
             </button>
-            <img src={src} alt={label || L('大图预览', 'Image preview')} />
+            <img src={displaySource} alt={label || L('大图预览', 'Image preview')} />
             <div className="dw-image-lightbox-bar">
               {label && <span>{label}</span>}
               <div className="dw-chat-image-actions">

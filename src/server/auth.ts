@@ -18,6 +18,7 @@ export interface CloudAuthOptions {
   adminPasswordPlain?: string | null;
   apiBearerToken?: string | null;
   publicOrigins?: string[];
+  mobileOrigins?: string[];
 }
 
 export interface AuthCheckResult {
@@ -56,6 +57,7 @@ export class CloudAuthManager {
   private readonly envPasswordHash: string | null;
   private readonly apiBearerTokenHash: string | null;
   private readonly allowedOrigins: Set<string>;
+  private readonly mobileOrigins: Set<string>;
   private readonly failedAttempts = new Map<string, { count: number; lockedUntil: number }>();
   private readonly magicFailedByIp = new Map<
     string,
@@ -93,6 +95,23 @@ export class CloudAuthManager {
       ...(process.env.DUOLAWORK_PUBLIC_ORIGIN ? [process.env.DUOLAWORK_PUBLIC_ORIGIN.trim()] : [])
     ];
     this.allowedOrigins = new Set(origins.map((o) => o.replace(/\/+$/, '')));
+    this.mobileOrigins = new Set([
+      'https://localhost', 'http://localhost', 'capacitor://localhost',
+      ...(options.mobileOrigins ?? []), ...(process.env.DUOLAWORK_MOBILE_ORIGINS ?? '').split(',')
+    ].map(origin => origin.trim()).filter(origin => /^(?:https?|capacitor):\/\/[^/?#*@\s]+$/.test(origin)));
+
+  }
+
+  public allowsMobileOrigin(origin: string): boolean {
+    return this.mobileOrigins.has(origin);
+  }
+
+  public needsSessionToken(req: http.IncomingMessage, explicit: unknown): boolean {
+    const requested = explicit === true || req.headers['x-duolawork-client'] === 'mobile-app';
+    if (!requested) return false;
+    const origin = req.headers.origin;
+    if (origin && !this.allowsMobileOrigin(origin)) this.assertCsrfOrigin(req);
+    return true;
   }
 
   public notificationOrigin(): string {
@@ -153,40 +172,36 @@ export class CloudAuthManager {
     }
 
     const authHeader = String(req.headers.authorization || '').trim();
-    if (authHeader.toLowerCase().startsWith('bearer ') && this.apiBearerTokenHash) {
-      const token = authHeader.slice(7).trim();
-      const digest = sha256Hex(token);
-      if (safeEqualHex(digest, this.apiBearerTokenHash)) {
+    const bearer = /^Bearer ([^\s]+)$/i.exec(authHeader)?.[1];
+    if (bearer) {
+      const digest = sha256Hex(bearer);
+      if (this.apiBearerTokenHash && safeEqualHex(digest, this.apiBearerTokenHash)) {
         return { authenticated: true, via: 'bearer' };
       }
+      const sessionId = this.touchSession(digest);
+      if (sessionId) return { authenticated: true, via: 'bearer', sessionId };
     }
 
-    const cookies = parseCookies(String(req.headers.cookie || ''));
-    const rawSession = cookies[SESSION_COOKIE_NAME];
-    if (rawSession) {
-      const tokenHash = sha256Hex(rawSession);
-      const nowIso = new Date().toISOString();
-      const row = this.db.sqlite
-        .prepare(
-          `SELECT id, expires_at FROM v2_auth_sessions
-           WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?`
-        )
-        .get(tokenHash, nowIso) as { id: string; expires_at: string } | undefined;
-      if (row) {
-        // Sliding session refresh if remaining < 15 days
-        const remainingMs = Date.parse(row.expires_at) - Date.now();
-        const nextExpires =
-          remainingMs < SESSION_TTL_MS / 2
-            ? new Date(Date.now() + SESSION_TTL_MS).toISOString()
-            : row.expires_at;
-        this.db.sqlite
-          .prepare(`UPDATE v2_auth_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?`)
-          .run(nowIso, nextExpires, row.id);
-        return { authenticated: true, via: 'cookie', sessionId: row.id };
-      }
-    }
-
+    const rawSession = parseCookies(String(req.headers.cookie || ''))[SESSION_COOKIE_NAME];
+    const sessionId = rawSession && this.touchSession(sha256Hex(rawSession));
+    if (sessionId) return { authenticated: true, via: 'cookie', sessionId };
     return { authenticated: false, via: 'none' };
+  }
+
+  private touchSession(tokenHash: string): string | undefined {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const row = this.db.sqlite.prepare(
+      `SELECT id, expires_at FROM v2_auth_sessions
+       WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?`
+    ).get(tokenHash, nowIso) as { id: string; expires_at: string } | undefined;
+    if (!row) return undefined;
+    const expires = Date.parse(row.expires_at) - now < SESSION_TTL_MS / 2
+      ? new Date(now + SESSION_TTL_MS).toISOString()
+      : row.expires_at;
+    this.db.sqlite.prepare('UPDATE v2_auth_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?')
+      .run(nowIso, expires, row.id);
+    return row.id;
   }
 
   public assertCsrfOrigin(req: http.IncomingMessage): void {
@@ -211,7 +226,8 @@ export class CloudAuthManager {
     userAgent: string;
     deviceName?: string;
     secureCookie: boolean;
-  }): { session: AuthSessionRecord; setCookie: string } {
+    tokenAuth?: boolean;
+  }): { session: AuthSessionRecord; setCookie: string; sessionToken?: string } {
     const now = Date.now();
     const lock = this.failedAttempts.get(input.ip);
     if (lock && lock.lockedUntil > now) {
@@ -244,7 +260,8 @@ export class CloudAuthManager {
       ip: input.ip,
       userAgent: input.userAgent,
       deviceName: input.deviceName,
-      secureCookie: input.secureCookie
+      secureCookie: input.secureCookie,
+      tokenAuth: input.tokenAuth
     });
   }
 
@@ -370,7 +387,8 @@ export class CloudAuthManager {
     userAgent: string;
     deviceName?: string;
     secureCookie: boolean;
-  }): { session: AuthSessionRecord; setCookie: string } {
+    tokenAuth?: boolean;
+  }): { session: AuthSessionRecord; setCookie: string; sessionToken?: string } {
     const payload = this.consumeMagicCode('login', input.code, input.ip);
     if (!payload) {
       const err = new Error('一次性登录码无效或已过期');
@@ -381,7 +399,8 @@ export class CloudAuthManager {
       ip: input.ip,
       userAgent: input.userAgent,
       deviceName: input.deviceName || (typeof payload.deviceName === 'string' ? payload.deviceName : undefined),
-      secureCookie: input.secureCookie
+      secureCookie: input.secureCookie,
+      tokenAuth: input.tokenAuth
     });
   }
 
@@ -390,7 +409,8 @@ export class CloudAuthManager {
     userAgent: string;
     deviceName?: string;
     secureCookie: boolean;
-  }): { session: AuthSessionRecord; setCookie: string } {
+    tokenAuth?: boolean;
+  }): { session: AuthSessionRecord; setCookie: string; sessionToken?: string } {
     const id = 'ses_' + randomUUID().slice(0, 12);
     const rawToken = randomBytes(32).toString('base64url');
     const tokenHash = sha256Hex(rawToken);
@@ -420,7 +440,8 @@ export class CloudAuthManager {
         lastSeenAt: nowIso,
         current: true
       },
-      setCookie
+      setCookie,
+      ...(input.tokenAuth ? { sessionToken: rawToken } : {})
     };
   }
 

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">DuolaWork</string>
+    <string name="title_activity_main">DuolaWork</string>
+    <string name="package_name">com.duolawork.mobile</string>
+    <string name="custom_url_scheme">com.duolawork.mobile</string>
+</resources>

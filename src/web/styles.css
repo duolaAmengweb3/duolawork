@@ -10,6 +10,9 @@
 @import "./styles/schedules.css";
 @import "./styles/agent-usage.css";
 
+/* The Capacitor Vite root is outside this directory. Keep shared utilities in both builds. */
+@source "./";
+
 @layer base {
   html,
   body,

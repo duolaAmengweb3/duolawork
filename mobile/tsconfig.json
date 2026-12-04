@@ -1,0 +1,4 @@
+{
+  "extends": "../tsconfig.json",
+  "include": ["src", "tests", "capacitor.config.ts", "vite.config.ts", "../src/web/vite-env.d.ts"]
+}

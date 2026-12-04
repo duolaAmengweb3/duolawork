@@ -294,7 +294,7 @@ export function ConnectorsPage({
               <form onSubmit={handleSaveGatewayConfig} className="flex flex-col gap-3.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <strong className="text-sm font-semibold text-foreground">{L('DuolaBase 网关设置', 'DuolaBase Gateway')}</strong>
-                  <a
+                  {duolabaseStatus.consoleUrl && <a
                     href={duolabaseStatus.consoleUrl}
                     target="_blank"
                     rel="noreferrer"
@@ -302,7 +302,7 @@ export function ConnectorsPage({
                   >
                     <span>{L('打开 DuolaBase 控制台', 'Open DuolaBase Console')}</span>
                     <ExternalLink size={12} />
-                  </a>
+                  </a>}
                 </div>
                 <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
                   <label className="flex flex-col gap-1.5">

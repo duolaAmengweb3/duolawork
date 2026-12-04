@@ -303,7 +303,10 @@ test('Mobile cloud session jumps to cards, queues a message and revokes devices;
     await dispatch.waitFor();
     assert.ok((await dispatch.boundingBox())!.height >= 44);
     await shot(page, 'mobile-clarification-light');
+    const streamConnected = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v2/events' && response.ok());
     await page.goto(url + '/?view=members');
+    await streamConnected;
     await page.getByRole('button', { name: '通知设置', exact: true }).click();
     const quiet = page.getByLabel('免打扰开始');
     await quiet.fill('23:30');
@@ -316,17 +319,27 @@ test('Mobile cloud session jumps to cards, queues a message and revokes devices;
     await shot(page, 'mobile-notifications-light');
     assert.equal(app.db.getSetting<{ dndStart: string }>('notifications', { dndStart: '' }).dndStart, '23:30');
     await page.context().grantPermissions(['notifications'], { origin: url });
-    await page.evaluate(() => Object.defineProperty(document, 'hidden', { value: true, configurable: true }));
+    const displayedNotices: Array<{ title: string; target: string }> = [];
+    await page.exposeFunction('recordWorkbenchNotice', (title: string, target: string) => {
+      displayedNotices.push({ title, target });
+    });
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register('/workbench-notifications.js');
+      await navigator.serviceWorker.ready;
+      // Observe Chrome's notification request independently of OS delivery settings.
+      const { recordWorkbenchNotice } = window as unknown as {
+        recordWorkbenchNotice: (title: string, target: string) => Promise<void>;
+      };
+      ServiceWorkerRegistration.prototype.showNotification = (title, options) =>
+        recordWorkbenchNotice(title, String(options?.data ?? ''));
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    });
     const settings = await (await page.request.get(url + '/api/v2/settings/notifications')).json();
     assert.equal((await page.request.put(url + '/api/v2/settings/notifications', {
       data: { ...settings, browser: true, dndStart: '', dndEnd: '' }
     })).status(), 200);
     app.threads.emit({ type: 'approval.created', threadId: home.id, payload: { id: 'notice-only', kind: 'command' } });
-    const systemNotice = await eventually(() => page.evaluate(async () => {
-      const worker = await navigator.serviceWorker.getRegistration();
-      const shown = await worker?.getNotifications();
-      return shown?.[0] && { title: shown[0].title, target: shown[0].data };
-    }));
+    const systemNotice = await eventually(() => displayedNotices.find(notice => notice.target.includes('card=notice-only')));
     assert.match(systemNotice.title, /待确认/);
     assert.match(systemNotice.target, /card=notice-only/);
 

@@ -1,3 +1,4 @@
+import { mobileRuntime } from './mobile-runtime.js';
 export interface PopoutTarget {
   kind: 'document' | 'file';
   id: string;
@@ -102,6 +103,8 @@ function tryFocusExistingWebReader(target: PopoutTarget): Promise<boolean> {
 
 export async function openMaterialPopout(target: PopoutTarget): Promise<void> {
   if (typeof window === 'undefined') return;
+  const mobile = mobileRuntime();
+  if (mobile) { mobile.openReader(target); return; }
   const relPath = buildPopoutPath(target);
   const title = target.title || (target.kind === 'document' ? '文档阅读器' : '文件预览');
   const bridge = getPopoutDesktopBridge();

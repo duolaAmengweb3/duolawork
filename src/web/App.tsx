@@ -1,3 +1,4 @@
+import { mobileRuntime, useWorkbenchMedia } from './lib/mobile-runtime.js';
 import type { MobileTarget } from '../shared/notification-types.js';
 import { ViewCache, ViewCacheContext, useViewCache, useViewData } from './view-cache.js';
 import { Toaster } from 'sonner';
@@ -302,11 +303,15 @@ function makeClientRequestId(threadId: string): string {
 
 const DEFAULT_DB_STATUS: DuolaBasePublicStatus = {
   enabled: true,
-  endpoint: 'https://duolabase.manyaitool.com/mcp',
+  endpoint: '',
   hasToken: false,
   tokenSource: 'none',
-  consoleUrl: 'https://duolabase.manyaitool.com'
+  consoleUrl: ''
 };
+
+function ComposerImage({ source, name }: { source: string; name: string }) {
+  return <img src={useWorkbenchMedia(source)} alt={name} />;
+}
 
 export function App(): React.JSX.Element {
   const [session, setSession] = useState(0);
@@ -616,7 +621,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     const bridge = getDesktopBridge();
     if (bridge?.setTheme) {
       void bridge.setTheme(dark ? 'dark' : 'light').catch(() => {});
-    } else if (authState.checked && authState.authenticated && !cloudMode) {
+    } else if (authState.checked && authState.authenticated && !cloudMode && !mobileRuntime()) {
       void fetch('/api/v2/desktop/theme', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1543,6 +1548,20 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     setActiveThreadId(threadId);
     setMobileSidebarOpen(false);
   };
+
+  useEffect(() => {
+    if (!mobileRuntime()) return;
+    const back = (event: Event) => {
+      if (event.defaultPrevented || document.querySelector('.native-reader')) return;
+      if (mobileSidebarOpen) setMobileSidebarOpen(false);
+      else if (spaceOpen) setSpaceOpen(false);
+      else if (viewMode !== 'thread') setViewMode('thread');
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener('dw-native-back', back);
+    return () => window.removeEventListener('dw-native-back', back);
+  }, [mobileSidebarOpen, spaceOpen, viewMode]);
 
   const handleCreateMate = async (rootId: string) => {
     if (creatingMateFor) return;
@@ -4370,7 +4389,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                     <div className="composer-image-strip" data-testid="composer-image-strip">
                       {(draftImagesByThread[activeThread.id] || []).map((img) => (
                         <div key={img.id} className="composer-image-thumb">
-                          <img src={img.url} alt={img.name} />
+                          <ComposerImage source={img.url} name={img.name} />
                           <span title={img.name}>{img.name}</span>
                           <button
                             type="button"

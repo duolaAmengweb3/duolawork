@@ -1,3 +1,4 @@
+import { useWorkbenchMedia } from './lib/mobile-runtime.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ChevronDown, ExternalLink, RotateCw, Square } from 'lucide-react';
 import type { PreviewState, PreviewTheme, PreviewViewport } from '../shared/preview-protocol.js';
@@ -130,6 +131,7 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
       else views.put(endpoint, await workMateRequest<Shared>(endpoint, 'PATCH', { url }));
     } catch (error) { setError((error as Error).message); }
   };
+  const snapshot = useWorkbenchMedia(shared?.snapshotUrl ?? undefined);
   const savedAddress = state.url || shared?.url || '';
   const target = /^https?:\/\//i.test(savedAddress) ? savedAddress : null;
   const viewLabels = { fit: L('自适应','Fit'), desktop: L('桌面 1280','Desktop 1280'), mobile: L('手机 390','Mobile 390') };
@@ -170,7 +172,7 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
       {target ? <><div className="truncate" title={target}>{target}</div>
         <a href={target} target="_blank" rel="noopener noreferrer">{L('在新标签页打开','Open in a new tab')} ↗</a></>
         : <p>{L('输入要预览的网页地址','Enter the webpage address')}</p>}
-      {shared?.snapshotUrl && <img src={shared.snapshotUrl} alt={L('最近的预览截图','Latest preview screenshot')} />}
+      {snapshot && <img src={snapshot} alt={L('最近的预览截图','Latest preview screenshot')} />}
     </div>}
     {shared?.agentAvailable && <label className="preview-agent">
       <input type="checkbox" checked={shared.agentEnabled} onChange={event => {

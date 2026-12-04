@@ -1,0 +1,26 @@
+{
+  "name": "duolawork-mobile",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "../node_modules/.bin/tsc -p tsconfig.json --noEmit",
+    "dev": "../node_modules/.bin/vite --host localhost",
+    "build": "../node_modules/.bin/vite build",
+    "sync": "npm run build && cap sync",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.6.11",
+    "@capacitor/app": "^7.0.0",
+    "@capacitor/browser": "^7.0.0",
+    "@capacitor/core": "7.6.11",
+    "@capacitor/filesystem": "^7.0.0",
+    "@capacitor/ios": "7.6.11",
+    "@capacitor/preferences": "^7.0.0",
+    "@capacitor/share": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.6.11"
+  }
+}

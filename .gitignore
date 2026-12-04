@@ -24,3 +24,15 @@ auth.json
 *.pem
 *.p12
 *.pfx
+
+# Capacitor local build output
+mobile/node_modules/
+mobile/dist/
+mobile/android/.gradle/
+mobile/android/.idea/
+mobile/android/local.properties
+mobile/android/app/build/
+mobile/android/build/
+mobile/ios/App/build/
+mobile/ios/DerivedData/
+release/*.apk

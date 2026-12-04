@@ -1,3 +1,4 @@
+import { useWorkbenchMedia } from './lib/mobile-runtime.js';
 import { useViewCache, useViewData } from './view-cache.js';
 import { outcomeStatus } from '../shared/task-progress.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -331,6 +332,10 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
     if (!selection) return null;
     return items.find((i) => i.kind === selection.kind && i.id === selection.id) ?? null;
   }, [items, selection]);
+
+  const selectedMedia = useWorkbenchMedia(selectedItem?.kind === 'file' &&
+    ['image', 'video', 'audio', 'pdf'].includes(selectedItem.previewKind || '')
+    ? `/api/v2/space/files/${encodeURIComponent(selectedItem.id)}` : undefined);
 
   const openFolder = useCallback((folderId: string | null) => {
     setShowTrash(false);
@@ -1668,20 +1673,21 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
 
             {selectedItem.previewKind === 'image' && (
               <div className="shared-media-preview large">
-                <img src={`/api/v2/space/files/${encodeURIComponent(selectedItem.id)}`} alt={selectedItem.title} />
+                <img src={selectedMedia} alt={selectedItem.title} />
               </div>
             )}
             {selectedItem.previewKind === 'video' && (
               <div className="shared-media-preview large">
-                <video src={`/api/v2/space/files/${encodeURIComponent(selectedItem.id)}`} controls />
+                <video src={selectedMedia} controls />
               </div>
             )}
             {selectedItem.previewKind === 'audio' && (
-              <audio src={`/api/v2/space/files/${encodeURIComponent(selectedItem.id)}`} controls className="w-full" />
+              <audio src={selectedMedia} controls className="w-full" />
             )}
             {selectedItem.previewKind === 'pdf' && (
               <iframe
-                src={`/api/v2/space/files/${encodeURIComponent(selectedItem.id)}`}
+                src={selectedMedia}
+                sandbox={selectedMedia?.startsWith('blob:') ? '' : undefined}
                 title={selectedItem.title}
                 className="material-pdf-frame"
               />

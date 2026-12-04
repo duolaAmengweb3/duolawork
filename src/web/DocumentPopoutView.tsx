@@ -1,3 +1,4 @@
+import { mobileRuntime, useWorkbenchMedia } from './lib/mobile-runtime.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -70,6 +71,7 @@ function tabIcon(t: PopoutTarget): React.ComponentType<{ size?: number; classNam
 const TABS_STORAGE_KEY = 'dw2_reader_open_tabs_v1';
 
 function loadInitialTabs(initialTarget: PopoutTarget): PopoutTarget[] {
+  if (mobileRuntime()) return [initialTarget];
   try {
     const raw = sessionStorage.getItem(TABS_STORAGE_KEY);
     if (raw) {
@@ -124,6 +126,8 @@ function ReaderTabPane({
   onMetaChange: (key: string, meta: TabMeta) => void;
 }): React.JSX.Element {
   const { locale, t, L } = useI18n();
+  const media = useWorkbenchMedia(active && target.kind === 'file' && ['image', 'video', 'audio', 'pdf'].includes(target.previewKind || '')
+    ? `/api/v2/space/files/${encodeURIComponent(target.id)}` : undefined);
   const tabKey = popoutTabKey(target);
   const [activeHeadingId, setActiveHeadingId] = useState<string>('');
   const [artifact, setArtifact] = useState<ArtifactRecord | null>(null);
@@ -690,7 +694,7 @@ function ReaderTabPane({
           ) : target.previewKind === 'image' ? (
             <div ref={imageViewport} className="dw-reader-canvas flex h-full w-full overflow-auto p-8 coss-scroll">
               <img
-                src={`/api/v2/space/files/${encodeURIComponent(target.id)}`}
+                src={media}
                 alt={displayTitle}
                 onLoad={event => {
                   const img = event.currentTarget;
@@ -702,14 +706,15 @@ function ReaderTabPane({
             </div>
           ) : target.previewKind === 'pdf' ? (
             <iframe
-              src={`/api/v2/space/files/${encodeURIComponent(target.id)}`}
+              src={media}
+              sandbox={media?.startsWith('blob:') ? '' : undefined}
               title={displayTitle}
               className="h-full w-full border-0"
             />
           ) : target.previewKind === 'video' ? (
             <div className="flex h-full items-center justify-center bg-black/90 p-6">
               <video
-                src={`/api/v2/space/files/${encodeURIComponent(target.id)}`}
+                src={media}
                 controls
                 className="max-h-full max-w-full rounded-lg"
               />
@@ -717,7 +722,7 @@ function ReaderTabPane({
           ) : target.previewKind === 'audio' ? (
             <div className="dw-reader-canvas flex h-full items-center justify-center p-8">
               <audio
-                src={`/api/v2/space/files/${encodeURIComponent(target.id)}`}
+                src={media}
                 controls
                 className="w-full max-w-lg"
               />
@@ -794,7 +799,7 @@ export function DocumentPopoutView({ target }: { target: PopoutTarget }): React.
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(tabs));
+      if (!mobileRuntime()) sessionStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(tabs));
     } catch {
       // ignore
     }
@@ -824,7 +829,7 @@ export function DocumentPopoutView({ target }: { target: PopoutTarget }): React.
   }, []);
 
   useLayoutEffect(() => {
-    if (activeTab) window.history.replaceState(null, '', buildPopoutPath(activeTab));
+    if (activeTab && !mobileRuntime()) window.history.replaceState(null, '', buildPopoutPath(activeTab));
   }, [activeTab]);
 
   const dirty = tabs.some(tab => metaByKey[popoutTabKey(tab)]?.dirty);
@@ -836,8 +841,22 @@ export function DocumentPopoutView({ target }: { target: PopoutTarget }): React.
   }, [dirty]);
 
   useEffect(() => {
-    if (!tabs.length) window.close();
+    if (!tabs.length) {
+      const runtime = mobileRuntime();
+      if (runtime) runtime.closeReader(); else window.close();
+    }
   }, [tabs.length]);
+
+  useEffect(() => {
+    const runtime = mobileRuntime();
+    if (!runtime) return;
+    const back = (event: Event) => {
+      event.preventDefault();
+      if (!dirty || window.confirm(L('文档有未保存的修改。关闭阅读器？', 'Close the reader with unsaved changes?'))) runtime.closeReader();
+    };
+    window.addEventListener('dw-native-back', back);
+    return () => window.removeEventListener('dw-native-back', back);
+  }, [dirty, L]);
 
   const closeTab = useCallback((key: string) => {
     if (metaByKey[key]?.dirty && !window.confirm(L('这份文档有未保存的修改。放弃修改并关闭标签？', 'Unsaved changes in this document. Discard and close tab?'))) return;

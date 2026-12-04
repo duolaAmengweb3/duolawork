@@ -128,7 +128,6 @@ export class DuolaWorkApp {
   private readonly sseClients = new Set<{
     res: http.ServerResponse;
     sessionId: string | null;
-    via: 'disabled' | 'cookie' | 'bearer' | 'none';
   }>();
   private sseKeepaliveTimer: NodeJS.Timeout | null = null;
 
@@ -227,12 +226,12 @@ export class DuolaWorkApp {
       const frame = `id: ${entry.id}\ndata: ${JSON.stringify(entry.event)}\n\n`;
       for (const client of this.sseClients) {
         if (
-          client.via === 'cookie' &&
+          client.sessionId &&
           this.auth.isAuthRequired() &&
           !this.auth.isSessionActive(client.sessionId)
         ) {
           try {
-            client.res.end();
+            client.res.end(`data: ${JSON.stringify({ type: 'auth.revoked' })}\n\n`);
           } catch {
             // ignore
           }
@@ -343,9 +342,7 @@ export class DuolaWorkApp {
     for (const client of this.sseClients) {
       if (client.sessionId === sessionId) {
         try {
-          client.res.write(`data: ${JSON.stringify({ type: 'auth.revoked', sessionId })}\n\n`);
-          client.res.end();
-          client.res.destroy?.();
+          client.res.end(`data: ${JSON.stringify({ type: 'auth.revoked', sessionId })}\n\n`);
         } catch {
           // ignore
         }
@@ -1230,13 +1227,12 @@ export class DuolaWorkApp {
       this.sseKeepaliveTimer = setInterval(() => {
         for (const client of this.sseClients) {
           if (
-            client.via === 'cookie' &&
+            client.sessionId &&
             this.auth.isAuthRequired() &&
             !this.auth.isSessionActive(client.sessionId)
           ) {
             try {
-              client.res.write(`data: ${JSON.stringify({ type: 'auth.revoked' })}\n\n`);
-              client.res.end();
+              client.res.end(`data: ${JSON.stringify({ type: 'auth.revoked' })}\n\n`);
             } catch {
               // ignore
             }
@@ -1396,6 +1392,25 @@ export class DuolaWorkApp {
     const pathname = url.pathname;
     const method = req.method || 'GET';
 
+    if (pathname.startsWith('/api/v2/')) {
+      res.setHeader('Vary', 'Origin');
+      const origin = req.headers.origin;
+      if (origin && this.auth.allowsMobileOrigin(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Last-Event-ID, X-DuolaWork-Client, Prefer');
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+        res.setHeader('Access-Control-Allow-Credentials', 'false');
+        if (method === 'OPTIONS') {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+      } else if (method === 'OPTIONS' && origin) {
+        return sendJson(res, 403, { error: 'origin_not_allowed' });
+      }
+    }
+
     try {
       if (pathname === NODE_BUNDLE_PATH && method === 'GET') {
         res.setHeader('Cache-Control', 'no-store');
@@ -1436,29 +1451,35 @@ export class DuolaWorkApp {
 
       if (pathname === '/api/v2/auth/login' && method === 'POST') {
         const body = await readJsonBody(req);
+        const tokenAuth = this.auth.needsSessionToken(req, body.tokenAuth);
         const out = this.auth.loginWithPassword({
           password: String(body.password || ''),
           ip: this.auth.getClientIp(req),
           userAgent: String(req.headers['user-agent'] || ''),
           deviceName: typeof body.deviceName === 'string' ? body.deviceName : undefined,
-          secureCookie: this.auth.isSecureRequest(req)
+          secureCookie: this.auth.isSecureRequest(req),
+          tokenAuth
         });
-        res.setHeader('Set-Cookie', out.setCookie);
-        sendJson(res, 200, { ok: true, session: out.session });
+        res.setHeader('Cache-Control', 'no-store');
+        if (!tokenAuth) res.setHeader('Set-Cookie', out.setCookie);
+        sendJson(res, 200, { ok: true, session: out.session, ...(out.sessionToken ? { sessionToken: out.sessionToken } : {}) });
         return;
       }
 
       if (pathname === '/api/v2/auth/magic-login' && method === 'POST') {
         const body = await readJsonBody(req);
+        const tokenAuth = this.auth.needsSessionToken(req, body.tokenAuth);
         const out = this.auth.redeemLoginMagicCode({
           code: String(body.code || ''),
           ip: this.auth.getClientIp(req),
           userAgent: String(req.headers['user-agent'] || ''),
           deviceName: typeof body.deviceName === 'string' ? body.deviceName : undefined,
-          secureCookie: this.auth.isSecureRequest(req)
+          secureCookie: this.auth.isSecureRequest(req),
+          tokenAuth
         });
-        res.setHeader('Set-Cookie', out.setCookie);
-        sendJson(res, 200, { ok: true, session: out.session });
+        res.setHeader('Cache-Control', 'no-store');
+        if (!tokenAuth) res.setHeader('Set-Cookie', out.setCookie);
+        sendJson(res, 200, { ok: true, session: out.session, ...(out.sessionToken ? { sessionToken: out.sessionToken } : {}) });
         return;
       }
 
@@ -1691,8 +1712,8 @@ export class DuolaWorkApp {
           Connection: 'keep-alive'
         });
         const rawLastId =
-          url.searchParams.get('lastEventId') ??
-          (typeof req.headers['last-event-id'] === 'string' ? req.headers['last-event-id'] : null);
+          (typeof req.headers['last-event-id'] === 'string' ? req.headers['last-event-id'] : null) ??
+          url.searchParams.get('lastEventId');
         const lastId = rawLastId ? Number(rawLastId) : 0;
 
         res.write(
@@ -1729,8 +1750,7 @@ export class DuolaWorkApp {
 
         const sseEntry = {
           res,
-          sessionId: authCheck.sessionId ?? null,
-          via: authCheck.via
+          sessionId: authCheck.sessionId ?? null
         };
         this.sseClients.add(sseEntry);
         req.on('close', () => {
