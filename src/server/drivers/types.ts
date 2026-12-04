@@ -279,6 +279,7 @@ export interface SessionBindingInput {
   attemptId?: string;
   readOnly?: boolean;
   workspaceOnly?: boolean;
+  permissionMode?: import('../../shared/types.js').PermissionMode;
   member: MemberRecord;
   scopeKey: string;
   cwd: string;
@@ -322,6 +323,7 @@ export interface TurnDispatchInput {
   allowEmptyReply?: boolean;
   readOnly?: boolean;
   workspaceOnly?: boolean;
+  permissionMode?: import('../../shared/types.js').PermissionMode;
   attemptId: string;
   member: MemberRecord;
   scopeKey: string;
@@ -335,6 +337,7 @@ export interface TurnDispatchInput {
   mcpServers?: McpHttpServerConfig[];
   images?: TurnImageAttachment[];
   onToolCall?: (toolName: string, args: Record<string, unknown>) => Promise<unknown>;
+  onApproval?: (request: import('../../shared/types.js').TurnApprovalRequest) => Promise<string | null>;
 }
 
 export interface GeneratedImage {
@@ -380,8 +383,11 @@ export interface AgentDriver {
     attempt: DispatchAttemptRecord
   ): Promise<ReconcileResult>;
   abortTurn(member: MemberRecord, attempt: DispatchAttemptRecord): Promise<boolean>;
+  steerTurn?(member: MemberRecord, attempt: DispatchAttemptRecord, text: string, clientMessageId: string): Promise<SteerResult>;
   disposeScope?(member: MemberRecord, bridgeMeta?: Record<string, unknown> | null): Promise<void>;
 }
+
+export type SteerResult = 'steered' | 'queued' | 'stop_and_send' | 'stop_unconfirmed';
 
 export const EMPTY_TURN_REPLY = '执行端已结束，但没有返回正文或可交付的图片';
 

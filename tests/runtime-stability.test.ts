@@ -46,6 +46,11 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     finishCodex(codexTaskCall, result);
     continue;
   }
+  if (id === 'fixture-acp-approval' && !method) {
+    log('approval-response', result);
+    write({ id: pending, result: { stopReason: 'end_turn' } });
+    continue;
+  }
   if (method === 'session/cancel') {
     fs.writeFileSync('cancelled','yes');
     if (pending) write({id:pending,result:{stopReason:'cancelled'}});
@@ -93,6 +98,14 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     case 'session/prompt': {
       if (process.argv.includes('--accept-mcp')) fs.appendFileSync('prompts', JSON.stringify(params.prompt[0].text)+'\n');
       if (params.prompt[0].text === 'cancel') { pending = id; break; }
+      if (params.prompt[0].text === 'permission') {
+        pending = id;
+        write({ id:'fixture-acp-approval', method:'session/request_permission', params:{
+          sessionId:'session', toolCall:{kind:'execute',title:'Fixture command'},
+          options:[{kind:'allow_once',optionId:'allow',name:'Allow'}, {kind:'reject_once',optionId:'deny',name:'Deny'}]
+        }});
+        break;
+      }
       const tool = command(params.prompt[0].text);
       if (tool) {
         const request = async (method, params) => {
@@ -129,6 +142,25 @@ function fixtureMember(driverKind: MemberRecord['driverKind'], config: Record<st
     createdAt: '', updatedAt: ''
   };
 }
+
+test('ACP reports a native permission denial when the provider ends without a reply', async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-acp-approval-'));
+  const script = path.join(cwd, 'agy');
+  await fs.writeFile(script, '#!' + process.execPath + '\n' + fakeRpc, { mode: 0o700 });
+  const driver = new AcpStdioDriver();
+  const binding = { member: fixtureMember('acp-stdio', { command: script }), cwd, scopeKey: 'fixture',
+    permissionMode: 'approval_required' as const };
+  try {
+    const { nativeSessionId } = await driver.ensureSession(binding);
+    await assert.rejects(driver.runTurn({ ...binding, nativeSessionId, attemptId: 'native-denial', prompt: 'permission',
+      onApproval: async approval => {
+        assert.equal(approval.kind, 'command');
+        return approval.options.find(option => !option.allow)?.id ?? null;
+      } }), /未获批准/);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(cwd, 'approval-response'), 'utf8')),
+      { outcome: { outcome: 'selected', optionId: 'deny' } });
+  } finally { await driver.close(); await fs.rm(cwd, { force: true, recursive: true }); }
+});
 
 for (const kind of ['acp-stdio', 'codex-app-server'] as const) {
   test(`${kind} reuses one child, rejects empty replies and cleans up native processes`, async () => {

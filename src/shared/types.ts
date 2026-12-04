@@ -200,6 +200,54 @@ export interface ThreeTierUsage {
 
 export type ToolPolicy = 'none' | 'duolabase_readonly' | 'duolabase_full';
 
+export const permissionModes = ['full_access', 'approval_required', 'read_only'] as const;
+export type PermissionMode = typeof permissionModes[number];
+export function isPermissionMode(value: unknown): value is PermissionMode {
+  return permissionModes.some(mode => mode === value);
+}
+
+export function supportsMemberPermissionMode(member: MemberRecord, mode: PermissionMode) {
+  const driver = resolveEffectiveDriverKind(member);
+  return mode === 'full_access' || driver === 'codex-app-server' || driver === 'acp-stdio' ||
+    (mode === 'read_only' && driver === 'claude-cli');
+}
+
+export interface QueuedThreadMessage {
+  id: string;
+  body: string;
+  position: number;
+  receiptMemberId: string | null;
+}
+
+export interface ThreadQueueSnapshot {
+  items: QueuedThreadMessage[];
+  pausedReason: string | null;
+}
+
+export interface TurnApprovalOption {
+  id: string;
+  label: string;
+  allow: boolean;
+}
+
+export interface TurnApprovalRequest {
+  kind: 'command' | 'file_change' | 'permission' | 'secret';
+  title: string;
+  summary: string;
+  detail?: string;
+  options: TurnApprovalOption[];
+}
+
+export interface TurnApproval extends TurnApprovalRequest {
+  id: string;
+  threadId: string;
+  messageId: string;
+  status: 'pending' | 'approved' | 'denied' | 'canceled' | 'expired';
+  chosenOption: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
 export interface ThreadRecord {
   id: string;
   projectId: string;
@@ -207,6 +255,9 @@ export interface ThreadRecord {
   workspaceNodeId?: string | null;
   title: string;
   activeOwnerMemberId: string;
+  permissionMode?: PermissionMode;
+  forkedFromThreadId?: string | null;
+  forkedFromMessageId?: string | null;
   boundArtifactId: string | null;
   status: 'active' | 'archived';
   pinnedAt: string | null;
@@ -257,7 +308,7 @@ export interface WorkMateWatchRecord {
 export type MessageAuthorKind = 'user' | 'agent' | 'system_task_card' | 'switch_notice' | 'task_receipt';
 export type TurnStatus = 'queued' | 'running' | 'completed' | 'failed' | 'canceled';
 
-export const turnPhases = ['processing', 'thinking', 'executing', 'writing', 'queued', 'waiting_reply', 'reconnecting'] as const;
+export const turnPhases = ['processing', 'thinking', 'executing', 'writing', 'queued', 'waiting_reply', 'waiting_approval', 'reconnecting'] as const;
 export type TurnPhase = typeof turnPhases[number];
 
 export interface TurnActivity {

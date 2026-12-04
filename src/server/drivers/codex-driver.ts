@@ -19,6 +19,7 @@ import {
   type GeneratedImage,
   type ReconcileResult,
   type SessionBindingInput,
+  type SteerResult,
   type TurnDispatchInput,
   type TurnExecutionResult,
   progressOnOutput,
@@ -29,6 +30,14 @@ interface ActiveCodexTurn {
   rpc: JsonRpcStdioClient;
   threadId: string;
   turnId: string | null;
+}
+
+function codexPermissions(input: Pick<SessionBindingInput, 'permissionMode' | 'readOnly' | 'workspaceOnly'>) {
+  const readOnly = input.readOnly || input.permissionMode === 'read_only';
+  return {
+    approvalPolicy: input.permissionMode === 'approval_required' || input.permissionMode === 'read_only' ? 'on-request' : 'never',
+    sandbox: readOnly ? 'read-only' : input.workspaceOnly || input.permissionMode === 'approval_required' ? 'workspace-write' : 'danger-full-access'
+  };
 }
 
 export function buildEnrichedPath(existingPath = process.env.PATH || ''): string {
@@ -151,7 +160,7 @@ export class CodexAppServerDriver implements AgentDriver {
   private clientKey(input: SessionBindingInput, sessionId: string) {
     return JSON.stringify([input.member.id, this.resolveBinary(input.member), input.member.config.args,
       input.scopeKey, input.cwd, Boolean(input.readOnly), Boolean(input.workspaceOnly),
-      toolsetSignature(input.dynamicTools ?? []), sessionId]);
+      input.permissionMode ?? 'full_access', toolsetSignature(input.dynamicTools ?? []), sessionId]);
   }
 
   public async close(): Promise<void> {
@@ -293,8 +302,7 @@ export class CodexAppServerDriver implements AgentDriver {
         const resumed = await rpc.call('thread/resume', {
           threadId: input.existingNativeSessionId,
           excludeTurns: true,
-          approvalPolicy: 'never',
-          sandbox: input.readOnly ? 'read-only' : input.workspaceOnly ? 'workspace-write' : 'danger-full-access'
+          ...codexPermissions(input)
         });
         const id = String(resumed?.thread?.id || input.existingNativeSessionId);
         this.preparedSessionClients.put(this.clientKey(input, id), { rpc });
@@ -308,8 +316,7 @@ export class CodexAppServerDriver implements AgentDriver {
     try {
       const created = await rpc.call('thread/start', {
         cwd: input.cwd,
-        approvalPolicy: 'never',
-        sandbox: input.readOnly ? 'read-only' : input.workspaceOnly ? 'workspace-write' : 'danger-full-access',
+        ...codexPermissions(input),
         serviceName: 'duolawork-v2',
         ...(dynamicTools.length > 0 ? { dynamicTools } : {})
       });
@@ -341,14 +348,12 @@ export class CodexAppServerDriver implements AgentDriver {
         await rpc.call('thread/resume', {
           threadId: sessionId,
           excludeTurns: true,
-          approvalPolicy: 'never',
-          sandbox: input.readOnly ? 'read-only' : input.workspaceOnly ? 'workspace-write' : 'danger-full-access'
+          ...codexPermissions(input)
         });
       } catch {
         const fresh = await rpc.call('thread/start', {
           cwd: input.cwd,
-          approvalPolicy: 'never',
-          sandbox: input.readOnly ? 'read-only' : input.workspaceOnly ? 'workspace-write' : 'danger-full-access',
+          ...codexPermissions(input),
           serviceName: 'duolawork-v2',
           ...(dynamicTools.length > 0 ? { dynamicTools } : {})
         });
@@ -387,6 +392,27 @@ export class CodexAppServerDriver implements AgentDriver {
     };
 
     rpc.onRequest = async (method, params) => {
+      if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval'].includes(method)) {
+        const kind = method.includes('commandExecution') ? 'command' : method.includes('fileChange') ? 'file_change' : 'permission';
+        const options = [
+          { id: 'accept', label: '允许这一次', allow: true },
+          { id: 'acceptForSession', label: '本次对话都允许', allow: true },
+          { id: 'decline', label: '拒绝', allow: false }
+        ];
+        const choice = input.permissionMode === 'approval_required' && !input.readOnly
+          ? await input.onApproval?.({
+            kind, title: kind === 'command' ? '执行命令' : kind === 'file_change' ? '修改文件' : '请求额外权限',
+            summary: String(params.reason ?? ''),
+            detail: kind === 'permission' ? JSON.stringify(params.permissions) : String(params.command ?? params.grantRoot ?? params.cwd ?? ''),
+            options
+          }) : 'decline';
+        if (kind === 'permission') return {
+          permissions: choice === 'accept' || choice === 'acceptForSession' ? params.permissions ?? {} : {},
+          scope: choice === 'acceptForSession' ? 'session' : 'turn'
+        };
+        return { decision: options.some(option => option.id === choice) ? choice : 'cancel' };
+      }
+      if (method === 'execCommandApproval' || method === 'applyPatchApproval') return { decision: 'denied' };
       if (method === 'item/tool/call' && typeof params.tool === 'string' && params.tool.startsWith('hub_')) {
         const shortName = tools.get(params.tool)?.name;
         if (!shortName) {
@@ -515,6 +541,12 @@ export class CodexAppServerDriver implements AgentDriver {
         }
         const started = await rpc.call('turn/start', {
           threadId: sessionId,
+          ...(input.permissionMode === 'read_only' ? {
+            approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalsReviewer: 'user'
+          } : input.permissionMode === 'approval_required' ? {
+            approvalPolicy: 'on-request', approvalsReviewer: 'user',
+            sandboxPolicy: { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
+          } : {}),
           ...(input.member.inference ? {model:input.member.inference.model,effort:input.member.inference.effort} : {}),
           input: turnInputs
         });
@@ -617,6 +649,21 @@ export class CodexAppServerDriver implements AgentDriver {
       return { state: 'not_found' };
     } finally {
       await rpc?.stop();
+    }
+  }
+
+  public async steerTurn(_member: MemberRecord, attempt: DispatchAttemptRecord, text: string, clientMessageId: string): Promise<SteerResult> {
+    const active = this.activeTurns.get(attempt.id);
+    if (!active?.turnId || active.rpc.isClosed) return 'queued';
+    try {
+      await active.rpc.call('turn/steer', {
+        threadId: active.threadId, expectedTurnId: active.turnId, clientUserMessageId: clientMessageId,
+        input: [{ type: 'text', text }]
+      }, 5000);
+      return 'steered';
+    } catch (error) {
+      return /no active turn|turn.*(?:not found|not active|already|mismatch|does not match)|expected turn/i.test((error as Error).message)
+        ? 'queued' : 'stop_unconfirmed';
     }
   }
 

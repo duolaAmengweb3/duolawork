@@ -1188,14 +1188,19 @@ test('DW2-16: Audit #1 late-arriving conclusion after owner switch is caught up 
     });
 
     // 1. Start slow Gemini turn (seq=1 user, seq=2 agent placeholder running)
-    const slowGeminiPromise = app.threads.sendUserMessage({
+    const slowGeminiTimeout = assert.rejects(app.threads.sendUserMessage({
       threadId: thread.id,
-      body: 'Gemini 请深入调研两套备选方案'
-    });
+      body: 'Gemini 请深入调研两套备选方案',
+      timeoutMs: 120
+    }), /ATTEMPT_TIMED_OUT/);
     await new Promise((r) => setTimeout(r, 25));
 
-    // 2. Switch to Codex while Gemini is still running & complete Turn 2 on Codex
+    // Switching the owner must not let Codex start while the first turn is active.
     app.threads.switchOwner(thread.id, 'mem_codex');
+    await assert.rejects(app.threads.sendUserMessage({
+      threadId: thread.id, body: 'Codex 先搭好脚手架'
+    }), { statusCode: 409 });
+    await slowGeminiTimeout;
     await app.threads.sendUserMessage({
       threadId: thread.id,
       body: 'Codex 先搭好脚手架'
@@ -1204,7 +1209,9 @@ test('DW2-16: Audit #1 late-arriving conclusion after owner switch is caught up 
 
     // 3. Gemini finishes Turn 1 AFTER Codex already moved last_seen_seq past seq=2!
     releaseGemini();
-    await slowGeminiPromise;
+    for (let count = 0; count < 30 && app.threads.listMessages(thread.id)[1].turnStatus !== 'completed'; count++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
 
     // 4. Turn 3 to Codex MUST catch up seq=2 late conclusion cleanly!
     const turn3 = await app.threads.sendUserMessage({

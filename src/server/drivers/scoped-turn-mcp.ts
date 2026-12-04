@@ -30,7 +30,7 @@ export class ScopedTurnMcp {
   async prepare(input: { attemptId: string; memberId: string; scopeKey: string; cwd: string;
     tools?: readonly DynamicToolDefinition[] }): Promise<McpHttpServerConfig | null> {
     const tools = (input.tools ?? []).filter(tool =>
-      SPACE_TOOL_NAMES.has(tool.name) || THREAD_TASK_TOOL_NAMES.has(tool.name) || externalTools.has(tool.name));
+      SPACE_TOOL_NAMES.has(tool.name) || THREAD_TASK_TOOL_NAMES.has(tool.name) || externalTools.has(tool.name) || tool.name === 'user_secret_request');
     if (!tools.length) return null;
     const port = await this.listen();
     const key = createHash('sha256').update(JSON.stringify([input.memberId, input.scopeKey, input.cwd, tools])).digest('hex');

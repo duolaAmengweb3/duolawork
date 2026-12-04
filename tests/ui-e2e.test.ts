@@ -163,7 +163,7 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
 
     await page.locator('.channel-open-btn').filter({ hasText: '双唤醒测试' }).click();
     await page.getByRole('button', { name: '唤醒', exact: true }).click();
-    await panel.getByRole('button', { name: '安排唤醒' }).click();
+    await panel.getByRole('button', { name: '安排唤醒', exact: true }).click();
     await panel.getByRole('radio', { name: '资料搭档下一轮', exact: true }).check();
     await panel.getByRole('checkbox', { name: '提交开发节点时检查' }).check();
     await panel.getByRole('button', { name: '保存本次唤醒' }).click();

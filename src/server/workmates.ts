@@ -801,6 +801,7 @@ export class WorkMateEngine {
     void this.threads.sendUserMessage({
       threadId: target.id, body: row.body, idempotencyKey: key,
       receiptMemberId: assigned?.member_id,
+      unattended: row.kind === 'task',
       workMate: row.kind === 'task' ? 'message' : row.kind === 'message' || row.kind === 'rework' ? row.kind : 'observe'
     }).then(sent => {
       if (this.closed) return;

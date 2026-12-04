@@ -36,6 +36,8 @@ import { DesktopNodeTunnels, desktopTunnelConfig } from './desktop-node-tunnels.
 import {
   isMemberQuotaSupported,
   isExcludedClaudeVps,
+  isPermissionMode,
+  supportsMemberPermissionMode,
   normalizeCompanionKeepalive,
   type DriverKind,
   type MaterialTaskRole,
@@ -1278,6 +1280,8 @@ export class DuolaWorkApp {
     }
     this.sseClients.clear();
     this.workmates.close();
+    this.threads.queue.close();
+    this.threads.approvals.close();
     this.scheduler.stop();
     this.registry.cancelAllActiveAttempts('SHUTDOWN');
     this.desktopNodeTunnels.close();
@@ -2162,6 +2166,69 @@ export class DuolaWorkApp {
         }
       }
 
+      if (pathname === '/api/v2/settings/default-permission-mode' && (method === 'GET' || method === 'PATCH')) {
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          if (!isPermissionMode(body.permissionMode)) return sendJson(res, 400, { error: '无效的权限档位' });
+          this.db.setSetting('default_permission_mode', body.permissionMode);
+        }
+        return sendJson(res, 200, { permissionMode: this.threads.defaultPermissionMode() });
+      }
+
+      if (pathname === '/api/v2/approvals' && method === 'GET') {
+        return sendJson(res, 200, { approvals: this.threads.approvals.list(url.searchParams.get('threadId') ?? undefined) });
+      }
+      const approvalMatch = pathname.match(/^\/api\/v2\/approvals\/([^/]+)\/(respond|secret)$/);
+      if (approvalMatch && method === 'POST') {
+        const id = decodeURIComponent(approvalMatch[1]);
+        res.setHeader('Cache-Control', 'no-store');
+        const body = await readJsonBody(req, 64 * 1024).catch(() => null);
+        if (!body) return sendJson(res, 400, { error: '无效的确认请求' });
+        if (approvalMatch[2] === 'secret') this.threads.approvals.submitSecret(id, body.value);
+        else this.threads.approvals.respond(id, body.optionId);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      const queueMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/queue(?:\/([^/]+))?(\/steer)?$/);
+      if (queueMatch) {
+        const threadId = decodeURIComponent(queueMatch[1]);
+        const itemId = queueMatch[2] && decodeURIComponent(queueMatch[2]);
+        const queue = this.threads.queue;
+        if (method === 'GET' && !itemId) return sendJson(res, 200, queue.snapshot(threadId));
+        if (method === 'POST' && !itemId) {
+          const id = queue.enqueue(threadId, await readJsonBody(req));
+          return sendJson(res, 202, { id, ...queue.snapshot(threadId) });
+        }
+        if (method === 'POST' && itemId === 'resume') {
+          queue.resume(threadId);
+          return sendJson(res, 202, queue.snapshot(threadId));
+        }
+        if (method === 'POST' && itemId && queueMatch[3]) {
+          const body = await readJsonBody(req);
+          const mode = await queue.steer(threadId, itemId, body.stopAndSend === true);
+          return sendJson(res, 200, { mode, ...queue.snapshot(threadId) });
+        }
+        if (method === 'PATCH' && itemId) {
+          queue.edit(threadId, itemId, await readJsonBody(req));
+          return sendJson(res, 200, queue.snapshot(threadId));
+        }
+        if (method === 'DELETE' && itemId) {
+          queue.remove(threadId, itemId);
+          return sendJson(res, 200, queue.snapshot(threadId));
+        }
+      }
+
+      const forkMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/fork$/);
+      if (forkMatch && method === 'POST') {
+        const body = await readJsonBody(req);
+        const thread = this.threads.forkThread(decodeURIComponent(forkMatch[1]), {
+          upToMessageId: String(body.upToMessageId || ''),
+          title: typeof body.title === 'string' ? body.title : undefined,
+          switchMemberId: typeof body.switchMemberId === 'string' ? body.switchMemberId : undefined
+        });
+        return sendJson(res, 201, { thread, messages: this.threads.listMessages(thread.id) });
+      }
+
       const threadMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)$/);
       if (threadMatch && method === 'GET') {
         const threadId = decodeURIComponent(threadMatch[1]);
@@ -2178,6 +2245,14 @@ export class DuolaWorkApp {
       if (threadMatch && method === 'PATCH') {
         const threadId = decodeURIComponent(threadMatch[1]);
         const body = await readJsonBody(req);
+        if (body.permissionMode !== undefined) {
+          if (!isPermissionMode(body.permissionMode)) return sendJson(res, 400, { error: '无效的权限档位' });
+          const thread = this.threads.getThread(threadId);
+          const member = thread && this.db.getMember(thread.activeOwnerMemberId);
+          if (member && !supportsMemberPermissionMode(member, body.permissionMode)) {
+            return sendJson(res, 409, { error: '当前接入方式不支持所选权限档位' });
+          }
+        }
         const mainThreadId = this.workmates.mainThreadId(threadId);
         const workspacePatch = {
           workspacePath: body.workspacePath === undefined ? undefined : body.workspacePath === null ? null : String(body.workspacePath),
@@ -2186,7 +2261,8 @@ export class DuolaWorkApp {
         const conversationPatch = {
           title: typeof body.title === 'string' ? body.title : undefined,
           status: body.status === 'active' || body.status === 'archived' ? body.status : undefined,
-          pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined
+          pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
+          permissionMode: isPermissionMode(body.permissionMode) ? body.permissionMode : undefined
         } as const;
         const updated = this.db.inTransaction(() => {
           if (mainThreadId === threadId) return this.threads.updateThread(threadId, { ...conversationPatch, ...workspacePatch });

@@ -32,10 +32,12 @@ import {
   type EnsuredSession,
   type ReconcileResult,
   type McpHttpServerConfig,
+  type TurnDispatchInput,
   type TurnExecutionResult,
   type TurnStreamEvent
 } from './types.js';
 import { WebhookBotDriver } from './webhook-bot-driver.js';
+import { TurnSecretFiles } from './turn-secrets.js';
 
 // Interactive chat gets a renewable inactivity window. Explicit task deadlines stay absolute.
 export const CHAT_IDLE_MS = 15 * 60_000;
@@ -263,7 +265,7 @@ export class DriverRegistry {
     text?: string; nativeSessionId?: string | null; nativeTurnId?: string | null;
     providerUsage?: TurnExecutionResult['providerUsage'];
   }): boolean {
-    if (attempt.targetKind !== 'thread_message' || !receipt.text?.trim()) return false;
+    if (attempt.targetKind !== 'thread_message' || !receipt.text?.trim() || this.hasTurnSecret(attempt.id)) return false;
     const usage = { ...attempt.usage, nativeTurns: 1, providerUsage: receipt.providerUsage ?? attempt.usage.providerUsage };
     const saved = this.db.sqlite.prepare(
       `UPDATE v2_dispatch_attempts SET status='succeeded', response_text=?, usage_json=?, error_message=NULL,
@@ -357,6 +359,9 @@ export class DriverRegistry {
   public async dispatchTurn(input: {
     readOnly?: boolean;
     workspaceOnly?: boolean;
+    permissionMode?: import('../../shared/types.js').PermissionMode;
+    onApproval?: TurnDispatchInput['onApproval'];
+    cancelApprovals?: () => void;
     attemptId?: string;
     idempotencyKey: string;
     targetKind: DispatchAttemptRecord['targetKind'];
@@ -467,6 +472,8 @@ export class DriverRegistry {
     const timeoutMs = input.timeoutMs ?? (interactive ? CHAT_MAX_MS : CHAT_IDLE_MS);
     let idleHandle: NodeJS.Timeout | undefined;
     let lastProgressAt = 0;
+    let waitingApprovals = 0;
+    const secrets = new TurnSecretFiles();
     const noteProgress = () => { lastProgressAt = Date.now(); };
     let timeoutHandle: NodeJS.Timeout | null = null;
 
@@ -481,6 +488,7 @@ export class DriverRegistry {
     this.activeAttemptCancels.set(attemptId, (reason) => {
       if (cancelReason) return;
       cancelReason = reason;
+      input.cancelApprovals?.();
       this.abortQueuedWaiter(input.member.id, attemptId, reason);
       rejectCancelRace(new Error(reason));
     });
@@ -513,6 +521,7 @@ export class DriverRegistry {
           existingBridgeMeta: input.existingBridgeMeta,
           readOnly: input.readOnly,
           workspaceOnly: input.workspaceOnly,
+          permissionMode: input.permissionMode,
           dynamicTools,
           ...(effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {})
         }),
@@ -589,6 +598,10 @@ export class DriverRegistry {
         if (interactive) {
           noteProgress();
           const checkIdle = () => {
+            if (waitingApprovals) {
+              idleHandle = setTimeout(checkIdle, CHAT_IDLE_MS).unref();
+              return;
+            }
             const remaining = CHAT_IDLE_MS - (Date.now() - lastProgressAt);
             if (remaining <= 0) expire('连续 15 分钟未收到执行进展');
             else idleHandle = setTimeout(checkIdle, Math.min(remaining, CHAT_IDLE_MS)).unref();
@@ -600,11 +613,28 @@ export class DriverRegistry {
 
       this.turnDirectories.set(attemptId, input.cwd);
       let imageDelivery: ChatImageDelivery | undefined;
+      const ask: TurnDispatchInput['onApproval'] = input.onApproval ? async request => {
+        if (timedOutReleased || cancelReason) return null;
+        if (++waitingApprovals === 1) input.onEvent?.({ kind: 'activity', phase: 'waiting_approval' });
+        try {
+          return await input.onApproval!({ ...request, title: secrets.redact(request.title), summary: secrets.redact(request.summary),
+            detail: request.detail && secrets.redact(request.detail) });
+        } finally {
+          noteProgress();
+          if (--waitingApprovals === 0) input.onEvent?.({ kind: 'activity', phase: 'processing' });
+        }
+      } : undefined;
       const callTool = input.onToolCall ? async (name: string, args: Record<string, unknown>) => {
         if (timedOutReleased || cancelReason) throw new Error('ATTEMPT_CANCELED');
         noteProgress();
         try {
-          return await input.onToolCall!(name, args, attemptId);
+          if (name === 'user_secret_request') {
+            if (!ask || driver.kind === 'remote-node' || !dynamicTools?.some(tool => tool.name === name)) {
+              throw new Error('当前回合没有私密输入权限');
+            }
+            return await secrets.request(args, ask);
+          }
+          return await input.onToolCall!(name, secrets.args(args), attemptId);
         } finally {
           noteProgress();
         }
@@ -627,14 +657,18 @@ export class DriverRegistry {
           fallbackFullPrompt,
           readOnly: input.readOnly,
           workspaceOnly: input.workspaceOnly,
+          permissionMode: input.permissionMode,
+          onApproval: ask,
           timeoutMs: timeoutMs + 5000,
           dynamicTools,
           ...(effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {}),
           ...(input.images && input.images.length > 0 ? { images: input.images } : {}),
           onToolCall: callTool
         },
-        (ev) => {
+        (rawEvent) => {
           if (timedOutReleased || cancelReason) return;
+          if (rawEvent.kind === 'activity' && rawEvent.phase === 'reconnecting') input.cancelApprovals?.();
+          const ev = secrets.event(rawEvent);
           if (ev.kind !== 'dispatched_meta' && (ev.kind !== 'delta' || ev.text)) noteProgress();
           if (ev.kind === 'started') {
             this.db.sqlite
@@ -659,12 +693,12 @@ export class DriverRegistry {
           input.onEvent?.(ev);
         },
         delivery => { imageDelivery = delivery; }
-      );
+      ).then(result => ({ ...result, text: secrets.redact(result.text) }));
 
       // Prevent unhandled rejection if execPromise finishes/fails after timeoutRace already rejected
       execPromise
         .then((lateRes) => {
-          if (!timedOutReleased) return;
+          if (!timedOutReleased || this.hasTurnSecret(attemptId)) return;
           if (input.targetKind === 'thread_message') {
             const attempt = this.getAttempt(attemptId);
             if (attempt) this.recoverLateThreadReply(attempt, lateRes);
@@ -754,7 +788,9 @@ export class DriverRegistry {
         deduplicated: false
       };
     } catch (err) {
-      const msg = redactSecrets((err as Error).message);
+      const rawMessage = (err as Error).message;
+      const safeMessage = secrets.redact(rawMessage);
+      const msg = redactSecrets(safeMessage);
       if (!timedOutReleased) {
         const isExplicitCancel = (Boolean(cancelReason) && cancelReason !== 'SHUTDOWN') || msg === 'ATTEMPT_CANCELED';
         const isDisconnect =
@@ -781,8 +817,10 @@ export class DriverRegistry {
           // Ignore if DB was already closed during shutdown.
         }
       }
-      throw err;
+      throw safeMessage === rawMessage ? err : new Error(safeMessage);
     } finally {
+      input.cancelApprovals?.();
+      await secrets.close();
       if (isMemberQuotaSupported(input.member)) this.invalidateMemberQuota(input.member.id);
       this.turnMcp.release(attemptId);
       this.turnDirectories.delete(attemptId);
@@ -795,6 +833,10 @@ export class DriverRegistry {
         this.releaseMemberSlot(input.member.id, attemptId);
       }
     }
+  }
+
+  private hasTurnSecret(attemptId: string) {
+    return Boolean(this.db.sqlite.prepare("SELECT 1 FROM v2_pending_approvals WHERE attempt_id = ? AND kind = 'secret' LIMIT 1").get(attemptId));
   }
 
   public hasPendingReconcileAttempts(): boolean {
@@ -857,7 +899,9 @@ export class DriverRegistry {
       const driver = this.getDriver(member.driverKind);
 
       const deadline = Date.now() + waitTimeoutMs;
-      const lookup = () => driver.reconcileAttempt(member, att).catch(() => ({
+      const lookup = () => this.hasTurnSecret(att.id)
+        ? Promise.resolve({ state: 'failed' as const, errorMessage: '私密回合已中断，无法重新读取未脱敏的执行结果' })
+        : driver.reconcileAttempt(member, att).catch(() => ({
         state: 'still_running' as const, errorMessage: '执行节点暂不可达'
       }));
       let rec: ReconcileResult = await lookup();

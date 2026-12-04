@@ -17,6 +17,7 @@ import { CodexAppServerDriver, resolveLocalProxyEnv } from '../server/drivers/co
 import { MockDriver } from '../server/drivers/mock-driver.js';
 import { readLegacyAgyHooks } from './legacy-hooks.js';
 import { ScopedTurnMcp } from '../server/drivers/scoped-turn-mcp.js';
+import { TurnSecretFiles } from '../server/drivers/turn-secrets.js';
 import {
   redactSecrets,
   requireTurnReply,
@@ -31,10 +32,12 @@ import {
   DEFAULT_COMPANION_KEEPALIVE,
   isMemberQuotaSupported,
   isExcludedClaudeVps,
+  isPermissionMode,
   normalizeCompanionKeepalive,
   type CompanionKeepalivePrefs,
   type DriverKind,
   type MemberRecord,
+  type TurnApprovalRequest,
   type WorkspaceFileEntry
 } from '../shared/types.js';
 
@@ -81,6 +84,7 @@ export class DuolaWorkNodeRunner {
   private readonly runningAttempts = new Map<string, { member: MemberRecord; driver: AgentDriver; cwd: string }>();
   private canResumeTools = false;
   private readonly pendingToolCalls = new Map<string, { frame: Record<string, unknown>; sent: boolean; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  private readonly pendingApprovals = new Map<string, { attemptId: string; resolve: (value: string | null) => void; timer: NodeJS.Timeout }>();
   private turnMcp = new ScopedTurnMcp();
   private ws: WebSocket | null = null;
   private stopped = false;
@@ -149,6 +153,7 @@ export class DuolaWorkNodeRunner {
   public stop(): void {
     this.stopped = true;
     this.controlPlaneSynced = false;
+    this.cancelApprovals();
     this.rejectPendingStart?.(new Error('NODE_STOPPED'));
     this.rejectPendingStart = undefined;
     if (this.reconnectTimer) {
@@ -290,6 +295,7 @@ export class DuolaWorkNodeRunner {
         resumesToolCalls: true,
         confirmsAbort: true,
         supportsMemberQuota: true,
+        supportsTurnControls: true,
         name: this.config.name,
         kind: this.config.kind,
         platform: process.platform,
@@ -349,6 +355,7 @@ export class DuolaWorkNodeRunner {
 
     ws.on('close', () => {
       if (this.ws === ws) {
+        this.cancelApprovals();
         this.ws = null;
         this.controlPlaneSynced = false;
       }
@@ -420,6 +427,16 @@ export class DuolaWorkNodeRunner {
       if (this.canResumeTools) this.send({ type: 'turn.tool_ack', attemptId: pending.frame.attemptId, callId });
       if (msg.ok) pending.resolve(msg.result);
       else pending.reject(new Error(String(msg.error || '工具调用被拒绝')));
+      return;
+    }
+
+    if (type === 'turn.approval_response') {
+      const callId = String(msg.callId ?? '');
+      const pending = this.pendingApprovals.get(callId);
+      if (!pending || pending.attemptId !== msg.attemptId) return;
+      this.pendingApprovals.delete(callId);
+      clearTimeout(pending.timer);
+      pending.resolve(typeof msg.value === 'string' ? msg.value : null);
       return;
     }
 
@@ -500,6 +517,7 @@ export class DuolaWorkNodeRunner {
           cwd: this.workingDirectory(msg.cwd, msg.scopeKey),
           readOnly: msg.readOnly === true,
           workspaceOnly: msg.workspaceOnly === true,
+          permissionMode: isPermissionMode(msg.permissionMode) ? msg.permissionMode : undefined,
           existingNativeSessionId: msg.existingNativeSessionId ?? null,
           existingBridgeMeta: msg.existingBridgeMeta ?? null,
           dynamicTools: Array.isArray(msg.dynamicTools) ? msg.dynamicTools : [],
@@ -557,8 +575,19 @@ export class DuolaWorkNodeRunner {
         return;
       }
       let imageDelivery: ChatImageDelivery | undefined;
+      const secrets = new TurnSecretFiles();
+      const ask = (request: TurnApprovalRequest) => msg.approvalsEnabled === true
+        ? this.requestApproval(attemptId, { ...request, title: secrets.redact(request.title), summary: secrets.redact(request.summary),
+          detail: request.detail && secrets.redact(request.detail) }) : Promise.resolve(null);
+      const callTool = (toolName: string, args: Record<string, unknown>) => {
+        if (toolName === 'user_secret_request') {
+          if (!dynamicTools.some(tool => tool.name === toolName)) return Promise.reject(new Error('当前回合没有私密输入权限'));
+          return secrets.request(args, ask);
+        }
+        return this.invokeCloudTool(attemptId, toolName, secrets.args(args));
+      };
       mcp.activate(attemptId, async (tool, args) => {
-        const receipt = await this.invokeCloudTool(attemptId, tool, args);
+        const receipt = await callTool(tool, args);
         imageDelivery?.toolResult(tool, args, receipt);
         return receipt;
       });
@@ -616,6 +645,8 @@ export class DuolaWorkNodeRunner {
             cwd,
             readOnly: msg.readOnly === true,
             workspaceOnly: msg.workspaceOnly === true,
+            permissionMode: isPermissionMode(msg.permissionMode) ? msg.permissionMode : undefined,
+            onApproval: ask,
             nativeSessionId: String(msg.nativeSessionId || ''),
             bridgeMeta: msg.bridgeMeta ?? null,
             prompt: promptWithImages,
@@ -624,9 +655,10 @@ export class DuolaWorkNodeRunner {
             dynamicTools,
             mcpServers: effectiveMcpServers,
             ...(hydratedImages.length > 0 ? { images: hydratedImages } : {}),
-            onToolCall: (toolName, args) => this.invokeCloudTool(attemptId, toolName, args)
+            onToolCall: callTool
           },
-          (ev) => {
+          (rawEvent) => {
+            const ev = secrets.event(rawEvent);
             if (ev.kind === 'started') {
               this.send({ type: 'turn.started', attemptId });
             } else if (ev.kind === 'progress') {
@@ -650,15 +682,18 @@ export class DuolaWorkNodeRunner {
             imageDelivery = delivery;
           }
         )
-        .then((res) => {
+        .then(async (res) => {
           if (!msg.allowEmptyReply) requireTurnReply(res.text);
+          const text = secrets.redact(res.text);
+          await secrets.close();
+          this.cancelApprovals(attemptId);
           this.runningAttempts.delete(attemptId);
           mcp.release(attemptId);
           cleanupTempImages();
           this.recordAndEmitOutbox({
             attemptId,
             ok: true,
-            text: res.text,
+            text,
             nativeSessionId: res.nativeSessionId,
             nativeTurnId: res.nativeTurnId,
             sessionReset: res.sessionReset,
@@ -666,17 +701,31 @@ export class DuolaWorkNodeRunner {
             createdAt: Date.now()
           });
         })
-        .catch((err) => {
+        .catch(async (err) => {
+          const errorMessage = redactSecrets(secrets.redact((err as Error).message || '节点执行失败'));
+          await secrets.close().catch(() => {});
+          this.cancelApprovals(attemptId);
           this.runningAttempts.delete(attemptId);
           mcp.release(attemptId);
           cleanupTempImages();
           this.recordAndEmitOutbox({
             attemptId,
             ok: false,
-            errorMessage: redactSecrets((err as Error).message || '节点执行失败'),
+            errorMessage,
             createdAt: Date.now()
           });
         });
+      return;
+    }
+
+    if (type === 'turn.steer') {
+      const attemptId = String(msg.attemptId ?? '');
+      const running = this.runningAttempts.get(attemptId);
+      const result = running?.driver.steerTurn
+        ? await running.driver.steerTurn(running.member, { id: attemptId } as any, String(msg.text ?? ''), String(msg.clientMessageId ?? ''))
+          .catch(() => 'stop_unconfirmed')
+        : running ? 'stop_and_send' : 'queued';
+      this.send({ type: 'rpc.result', reqId: msg.reqId, ok: true, result });
       return;
     }
 
@@ -821,6 +870,34 @@ export class DuolaWorkNodeRunner {
     const d = this.drivers.get(kind);
     if (!d) throw new Error(`节点不支持该本地驱动类型: ${kind}`);
     return d;
+  }
+
+  private requestApproval(attemptId: string, request: TurnApprovalRequest) {
+    if (!this.isControlPlaneConnected()) return Promise.resolve(null);
+    if (request.kind === 'secret') {
+      const server = new URL(this.config.serverUrl);
+      if (!['https:', 'wss:'].includes(server.protocol) && !['127.0.0.1', 'localhost', '[::1]'].includes(server.hostname)) {
+        return Promise.resolve(null);
+      }
+    }
+    const callId = randomUUID();
+    return new Promise<string | null>(resolve => {
+      const timer = setTimeout(() => {
+        this.pendingApprovals.delete(callId);
+        resolve(null);
+      }, 610_000).unref();
+      this.pendingApprovals.set(callId, { attemptId, resolve, timer });
+      this.send({ type: 'turn.approval_request', attemptId, callId, request });
+    });
+  }
+
+  private cancelApprovals(attemptId?: string) {
+    for (const [id, pending] of this.pendingApprovals) {
+      if (attemptId && attemptId !== pending.attemptId) continue;
+      clearTimeout(pending.timer);
+      this.pendingApprovals.delete(id);
+      pending.resolve(null);
+    }
   }
 
   private workingDirectory(cwd: unknown, scopeKey: unknown): string {

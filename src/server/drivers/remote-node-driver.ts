@@ -123,4 +123,9 @@ export class RemoteNodeDriver implements AgentDriver {
     if (!nodeId) return false;
     return this.nodeHub.abortTurn(nodeId, attempt.id);
   }
+
+  public async steerTurn(member: MemberRecord, attempt: DispatchAttemptRecord, text: string, clientMessageId: string) {
+    if (!this.nodeHub || isExcludedClaudeVps(member)) return 'stop_unconfirmed' as const;
+    return this.nodeHub.steerTurn(this.resolveNodeId(member), attempt.id, text, clientMessageId);
+  }
 }

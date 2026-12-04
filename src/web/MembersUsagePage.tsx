@@ -25,6 +25,7 @@ import {
   type MemberRecord,
   type MemberQuotaSnapshot,
   type MemberUsageSummary,
+  type PermissionMode,
   type ThreeTierUsage
 } from '../shared/types.js';
 import { AgentAvatar } from './AgentAvatar.js';
@@ -39,6 +40,10 @@ import { Tabs, TabsList, TabsTab } from './components/ui/tabs.js';
 import { CategoryBar, UsageProportionBar } from './components/ui/tremor.js';
 import { formatCompactTokens } from './lib/format.js';
 import { useI18n } from './lib/i18n.js';
+import { PermissionPicker } from './PermissionPicker.js';
+import { workMateRequest } from './WorkMatePanel.js';
+
+const defaultPermissionUrl = '/api/v2/settings/default-permission-mode';
 
 interface DiscoveredAgentCandidate {
   id: 'codex' | 'claude' | 'gemini';
@@ -113,6 +118,8 @@ export function MembersUsagePage({
   onSyncProtocolMemory?: () => Promise<{ version: string; memberCount: number } | null>;
 }): React.JSX.Element {
   const views = useViewCache();
+  const { data: defaultPermission, read: readDefaultPermission } = useViewData<{ permissionMode: PermissionMode }>(defaultPermissionUrl, 0);
+  useEffect(() => { void readDefaultPermission().catch(() => {}); }, [readDefaultPermission]);
   const usage = useViewData<{ summaries: MemberUsageSummary[]; recent: RecentAttempt[] }>(
     '/api/v2/members/usage',
     15000
@@ -1303,6 +1310,14 @@ export function MembersUsagePage({
               </FramePanel>
             </Frame>
           )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-y border-border py-2 text-sm">
+          <strong>{L('新对话默认权限', 'Default permissions for new conversations')}</strong>
+          <PermissionPicker value={defaultPermission?.permissionMode ?? 'full_access'} global onChange={async permissionMode => {
+            try { views.put(defaultPermissionUrl, await workMateRequest(defaultPermissionUrl, 'PATCH', { permissionMode })); }
+            catch (error) { toast.error((error as Error).message); }
+          }} />
         </div>
 
         {/* Desktop Companion Keepalive Switches (Default OFF) */}

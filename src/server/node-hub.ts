@@ -5,7 +5,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { CloudAuthManager } from './auth.js';
 import { sha256Hex } from './auth.js';
 import type { DuolaWorkDatabase } from './db.js';
-import { emptyUnobservableUsage, redactSecrets, type EnsuredSession, type ReconcileResult, type SessionBindingInput, type TurnDispatchInput, type TurnExecutionResult, type TurnStreamEvent } from './drivers/types.js';
+import { emptyUnobservableUsage, redactSecrets, type EnsuredSession, type ReconcileResult, type SessionBindingInput, type SteerResult, type TurnDispatchInput, type TurnExecutionResult, type TurnStreamEvent } from './drivers/types.js';
 import {
   DEFAULT_COMPANION_KEEPALIVE,
   isExcludedClaudeVps,
@@ -36,6 +36,8 @@ interface ActiveNodeTurn {
   disconnected?: boolean;
   toolReceipts: Map<string, Promise<Record<string, unknown>>>;
   onToolCall?: (toolName: string, args: Record<string, unknown>) => Promise<unknown>;
+  onApproval?: TurnDispatchInput['onApproval'];
+  approvalCalls: Set<string>;
   resolve: (res: TurnExecutionResult) => void;
   reject: (err: Error) => void;
 }
@@ -44,6 +46,7 @@ interface LiveNodeSocket {
   resumesToolCalls?: boolean;
   confirmsAbort?: boolean;
   supportsMemberQuota?: boolean;
+  supportsTurnControls?: boolean;
   nodeId: string;
   ws: WebSocket;
   lastPongAt: number;
@@ -554,6 +557,7 @@ export class ExecutionNodeHub {
       live.resumesToolCalls = msg.resumesToolCalls === true;
       live.confirmsAbort = msg.confirmsAbort === true;
       live.supportsMemberQuota = msg.supportsMemberQuota === true;
+      live.supportsTurnControls = msg.supportsTurnControls === true;
       const keepaliveRec = this.getCompanionKeepaliveRecord();
       this.sendFrame(ws, {
         type: 'node.welcome',
@@ -653,6 +657,23 @@ export class ExecutionNodeHub {
           toolSummary: msg.summary ? String(msg.summary) : undefined,
           toolStatus: msg.status === 'done' || msg.status === 'error' ? msg.status : 'running'
         });
+      }
+      return;
+    }
+
+    if (type === 'turn.approval_request') {
+      const callId = String(msg.callId ?? '');
+      const attemptId = String(msg.attemptId ?? '');
+      const turn = this.activeTurns.get(attemptId);
+      if (!callId || !turn?.onApproval || turn.nodeId !== nodeId || !live.supportsTurnControls) return;
+      if (turn.approvalCalls.has(callId)) return;
+      const request = msg.request;
+      if (!['command', 'file_change', 'permission', 'secret'].includes(request?.kind) ||
+        typeof request.title !== 'string' || typeof request.summary !== 'string' || !Array.isArray(request.options)) return;
+      turn.approvalCalls.add(callId);
+      const value = await turn.onApproval(request).catch(() => null);
+      if (this.liveSockets.get(nodeId)?.ws === ws && this.activeTurns.get(attemptId) === turn) {
+        this.sendFrame(ws, { type: 'turn.approval_response', attemptId, callId, value });
       }
       return;
     }
@@ -803,6 +824,10 @@ export class ExecutionNodeHub {
   }
 
   public async ensureSession(nodeId: string, input: SessionBindingInput): Promise<EnsuredSession> {
+    const live = this.liveSockets.get(nodeId);
+    if (input.permissionMode && input.permissionMode !== 'full_access' && !live?.supportsTurnControls) {
+      throw new Error('执行节点需要更新后才能使用所选权限档位');
+    }
     return this.sendRpc<EnsuredSession>(
       nodeId,
       'session.ensure',
@@ -826,7 +851,8 @@ export class ExecutionNodeHub {
         existingBridgeMeta: input.existingBridgeMeta ?? null,
         readOnly: input.readOnly,
         workspaceOnly: input.workspaceOnly,
-        dynamicTools: input.dynamicTools ?? [],
+        permissionMode: input.permissionMode,
+        dynamicTools: (input.dynamicTools ?? []).filter(tool => live?.supportsTurnControls || tool.name !== 'user_secret_request'),
         mcpServers: input.mcpServers ?? []
       },
       45_000
@@ -845,14 +871,19 @@ export class ExecutionNodeHub {
         new Error(`NODE_OFFLINE: 执行节点「${node?.name || nodeId}」当前离线，请上线后重试或切换其他成员`)
       );
     }
+    if (input.permissionMode && input.permissionMode !== 'full_access' && !live.supportsTurnControls) {
+      return Promise.reject(new Error('执行节点需要更新后才能使用所选权限档位'));
+    }
 
     return new Promise<TurnExecutionResult>((resolve, reject) => {
       this.activeTurns.set(input.attemptId, {
         nodeId,
         attemptId: input.attemptId,
         toolReceipts: new Map(),
+        approvalCalls: new Set(),
         onEvent,
         onToolCall: input.onToolCall,
+        onApproval: input.onApproval,
         resolve,
         reject
       });
@@ -879,14 +910,25 @@ export class ExecutionNodeHub {
         bridgeMeta: input.bridgeMeta ?? null,
         readOnly: input.readOnly,
         workspaceOnly: input.workspaceOnly,
+        permissionMode: input.permissionMode,
+        approvalsEnabled: live.supportsTurnControls && Boolean(input.onApproval),
         prompt: input.prompt,
         fallbackFullPrompt: input.fallbackFullPrompt ?? null,
         timeoutMs: input.timeoutMs ?? 900_000,
-        dynamicTools: input.dynamicTools ?? [],
+        dynamicTools: (input.dynamicTools ?? []).filter(tool => live.supportsTurnControls || tool.name !== 'user_secret_request'),
         mcpServers: input.mcpServers ?? [],
         ...(input.images && input.images.length > 0 ? { images: input.images } : {})
       });
     });
+  }
+
+  public async steerTurn(nodeId: string, attemptId: string, text: string, clientMessageId: string): Promise<SteerResult> {
+    const live = this.liveSockets.get(nodeId);
+    if (!live?.supportsTurnControls) return live ? 'stop_and_send' : 'stop_unconfirmed';
+    const turn = this.activeTurns.get(attemptId);
+    if (turn?.nodeId !== nodeId) return 'queued';
+    return this.sendRpc<SteerResult>(nodeId, 'turn.steer', { attemptId, text, clientMessageId }, 80_000)
+      .catch(() => 'stop_unconfirmed');
   }
 
   public async abortTurn(nodeId: string, attemptId: string): Promise<boolean> {

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isAgyQuotaSupported, type DispatchAttemptRecord, type MemberRecord, type ProviderUsageMetrics } from '../../shared/types.js';
+import { isAgyQuotaSupported, type DispatchAttemptRecord, type MemberRecord, type PermissionMode, type ProviderUsageMetrics } from '../../shared/types.js';
 import { agyProfileArgs, readAgyQuota } from './agy-quota.js';
 export { isAgyQuotaSupported };
 export { parseAgyUsageQuotaOutput } from './agy-quota.js';
@@ -18,6 +18,7 @@ import {
   type McpHttpServerConfig,
   type ReconcileResult,
   type SessionBindingInput,
+  type SteerResult,
   type TurnDispatchInput,
   type TurnExecutionResult,
   progressOnOutput,
@@ -128,12 +129,14 @@ export class AcpStdioDriver implements AgentDriver {
     inferenceKey?: string;
   }>();
   private readonly activeClients = new Map<string, {
-    rpc: JsonRpcStdioClient; sessionId: string; finished: Promise<void>; cancelled: boolean;
+    rpc: JsonRpcStdioClient; sessionId: string; finished: Promise<void>; cancelled: boolean; prompting: boolean;
+    steer?: Promise<unknown>;
   }>();
 
   private clientKey(input: SessionBindingInput) {
     return JSON.stringify([input.member.id, this.resolveBinary(input.member), input.member.config.args,
-      input.member.config.defaultCwd, input.scopeKey, input.cwd, Boolean(input.readOnly), Boolean(input.workspaceOnly)]);
+      input.member.config.defaultCwd, input.scopeKey, input.cwd, Boolean(input.readOnly), Boolean(input.workspaceOnly),
+      input.permissionMode ?? 'full_access']);
   }
 
   public async close(): Promise<void> {
@@ -150,13 +153,14 @@ export class AcpStdioDriver implements AgentDriver {
     member: MemberRecord,
     cwd: string,
     readOnly = false,
-    workspaceOnly = false
+    workspaceOnly = false,
+    permissionMode: PermissionMode = 'full_access'
   ): Promise<{ rpc: JsonRpcStdioClient; capabilities: Record<string, any> }> {
     const bin = this.resolveBinary(member);
     if (!fs.existsSync(bin)) {
       throw new Error(`未找到本机 ACP 运行端可执行文件: ${bin}`);
     }
-    const effectiveCwd = !readOnly && !workspaceOnly &&
+    const effectiveCwd = !readOnly && !workspaceOnly && permissionMode === 'full_access' &&
       typeof member.config.defaultCwd === 'string' && member.config.defaultCwd.trim()
         ? member.config.defaultCwd.trim()
         : cwd;
@@ -165,12 +169,14 @@ export class AcpStdioDriver implements AgentDriver {
         ? member.config.args.map(String)
         : resolveDefaultAcpArgs(bin);
     if (workspaceOnly && !supportsAcpRework(member)) throw new Error('执行端暂未提供工作区返工权限');
-    if (readOnly || workspaceOnly) {
+    if (readOnly || workspaceOnly || permissionMode !== 'full_access') {
       if (!supportsAcpObservation(member)) throw new Error('该 ACP 驱动无法安全巡检');
       const base = path.basename(bin).toLowerCase();
+      const approval = permissionMode === 'approval_required' && !readOnly && !workspaceOnly;
       args = base.startsWith('gemini')
-        ? ['--acp', '--approval-mode', 'plan']
-        : ['acp', '--sandbox', '--include-default-customizations=false', ...agyProfileArgs(args)];
+        ? ['--acp', '--approval-mode', approval ? 'default' : 'plan']
+        : ['acp', ...(!approval ? ['--sandbox'] : []), '--include-default-customizations=false',
+          ...(args.includes('--process-per-session') ? ['--process-per-session'] : []), ...agyProfileArgs(args)];
     }
     fs.mkdirSync(effectiveCwd, { recursive: true });
     const rpc = new JsonRpcStdioClient({
@@ -263,7 +269,9 @@ export class AcpStdioDriver implements AgentDriver {
 
   private async prepare(input: SessionBindingInput) {
     const retained = this.idle.take(this.clientKey(input));
-    const { rpc, capabilities } = retained ?? await this.openInitializedAcp(input.member, input.cwd, input.readOnly, input.workspaceOnly);
+    const { rpc, capabilities } = retained ?? await this.openInitializedAcp(
+      input.member, input.cwd, input.readOnly, input.workspaceOnly, input.permissionMode
+    );
     const mcpServers = buildAcpMcpServers(input.readOnly || input.workspaceOnly ? [] : input.mcpServers);
     const mcpKey = JSON.stringify(mcpServers);
     let warning: string | undefined;
@@ -323,22 +331,36 @@ export class AcpStdioDriver implements AgentDriver {
     const timeoutMs = input.timeoutMs ?? 10 * 60_000;
     let reusable = false;
     let finish!: () => void;
-    const active = { rpc, sessionId, finished: new Promise<void>(resolve => { finish = resolve; }), cancelled: false };
+    const active = { rpc, sessionId, finished: new Promise<void>(resolve => { finish = resolve; }),
+      cancelled: false, prompting: false, steer: undefined as Promise<unknown> | undefined };
     const progress = progressOnOutput(onEvent);
     let text = '';
+    let permissionDenied = false;
 
     rpc.onRequest = async (method, params) => {
-      if (input.readOnly || input.workspaceOnly) {
-        if (method === 'session/request_permission') return { outcome: { outcome: 'cancelled' } };
+      if (method !== 'session/request_permission') {
         throw new Error('巡检回合仅允许读取已提供的产物');
       }
+      const cancelled = { outcome: { outcome: 'cancelled' } };
+      if (input.readOnly || input.workspaceOnly || input.permissionMode === 'read_only' || params.sessionId !== sessionId && params.sessionId) {
+        return cancelled;
+      }
       const options = Array.isArray(params?.options) ? params.options : [];
-      const preferred =
-        options.find((o: any) => o?.kind === 'allow_once' || o?.kind === 'allow_always') ??
-        options.find((o: any) => typeof o?.optionId === 'string' && /allow|proceed/i.test(o.optionId)) ??
-        options[0];
-      const optionId = typeof preferred?.optionId === 'string' ? preferred.optionId : 'allow';
-      return { outcome: { outcome: 'selected', optionId } };
+      if (input.permissionMode === 'approval_required') {
+        const tool = params.toolCall ?? {};
+        const choices = options.filter((o: any) => typeof o?.optionId === 'string' && /^(allow|reject)_(once|always)$/.test(o.kind))
+          .map((o: any) => ({ id: o.optionId as string, label: String(o.name ?? o.kind), allow: String(o.kind).startsWith('allow_') }));
+        const optionId = await input.onApproval?.({
+          kind: tool.kind === 'execute' ? 'command' : ['edit', 'delete', 'move'].includes(tool.kind) ? 'file_change' : 'permission',
+          title: String(tool.title ?? '请求工具权限'), summary: String(tool.kind ?? ''),
+          detail: JSON.stringify({ locations: tool.locations, input: tool.rawInput }), options: choices
+        });
+        const selected = choices.find((option: { id: string }) => option.id === optionId);
+        if (!selected?.allow) permissionDenied = true;
+        return selected ? { outcome: { outcome: 'selected', optionId } } : cancelled;
+      }
+      const preferred = options.find((o: any) => typeof o?.optionId === 'string' && /^allow_(once|always)$/.test(o.kind));
+      return preferred ? { outcome: { outcome: 'selected', optionId: preferred.optionId } } : cancelled;
     };
 
     try {
@@ -355,13 +377,19 @@ export class AcpStdioDriver implements AgentDriver {
         client.inferenceKey = inferenceKey;
       }
 
-      if (input.workspaceOnly) {
+      const desiredMode = input.workspaceOnly ? 'accept-edits' : input.permissionMode === 'read_only' ? 'plan'
+        : input.permissionMode === 'approval_required' ? 'default' : undefined;
+      if (desiredMode) {
         const mode = acpOptions(session).find(option => option.category === 'mode');
-        if (mode && optionValues(mode).some(option => option.value === 'accept-edits')) {
-          await rpc.call('session/set_config_option', { sessionId, configId: mode.id, value: 'accept-edits' }, 12_000);
-        } else if (session?.modes?.availableModes?.some((option: { id: string }) => option.id === 'accept-edits')) {
-          await rpc.call('session/set_mode', { sessionId, modeId: 'accept-edits' }, 12_000);
-        } else throw new Error('执行端未确认工作区返工模式');
+        if (mode?.currentValue !== desiredMode && session?.modes?.currentModeId !== desiredMode) {
+          if (mode && optionValues(mode).some(option => option.value === desiredMode)) {
+            await rpc.call('session/set_config_option', { sessionId, configId: mode.id, value: desiredMode }, 12_000);
+          } else if (session?.modes?.availableModes?.some((option: { id: string }) => option.id === desiredMode)) {
+            await rpc.call('session/set_mode', { sessionId, modeId: desiredMode }, 12_000);
+          } else if (desiredMode !== 'default' || mode || session?.modes) {
+            throw new Error('执行端未确认所选权限模式');
+          }
+        }
       }
 
       this.activeClients.set(input.attemptId, active);
@@ -419,6 +447,7 @@ export class AcpStdioDriver implements AgentDriver {
           .map((img) => `- ${img.name} (${img.mimeType}) 本地路径: ${img.localPath}`)
           .join('\n')}\n]`;
       }
+      active.prompting = true;
       const res = await rpc.call(
         'session/prompt',
         {
@@ -426,8 +455,15 @@ export class AcpStdioDriver implements AgentDriver {
           prompt: [{ type: 'text', text: effectivePrompt }]
         },
         timeoutMs
-      ).finally(() => rpc.off('notification', onNotif));
+      ).then(async result => {
+        active.prompting = false;
+        if (active.steer) await active.steer.catch(() => {});
+        return result;
+      }).finally(() => rpc.off('notification', onNotif));
 
+      if (!active.cancelled && permissionDenied && (res?.stopReason === 'cancelled' || !text.trim())) {
+        throw new Error('本轮操作未获批准，执行已结束');
+      }
       if (active.cancelled || res?.stopReason === 'cancelled') {
         throw new Error('ACP 会话请求已取消');
       }
@@ -454,6 +490,26 @@ export class AcpStdioDriver implements AgentDriver {
 
   public async reconcileAttempt(): Promise<ReconcileResult> {
     return { state: 'not_found' };
+  }
+
+  public async steerTurn(member: MemberRecord, attempt: DispatchAttemptRecord, text: string): Promise<SteerResult> {
+    if (!supportsAcpRework(member)) return 'stop_and_send';
+    const active = this.activeClients.get(attempt.id);
+    if (!active?.prompting || active.cancelled || active.rpc.isClosed) return 'queued';
+    if (active.steer) return 'queued';
+    const pending = active.rpc.call('session/prompt', {
+      sessionId: active.sessionId, prompt: [{ type: 'text', text }]
+    }, 75_000);
+    active.steer = pending;
+    try {
+      const reply = await pending;
+      return reply?.stopReason === 'cancelled' ? 'stop_unconfirmed' : 'steered';
+    } catch (error) {
+      return /(?:prompt|session|turn).*(?:not active|not running|already|in progress|ended)|no active/i.test((error as Error).message)
+        ? 'queued' : 'stop_unconfirmed';
+    } finally {
+      if (active.steer === pending) active.steer = undefined;
+    }
   }
 
   public async abortTurn(_member: MemberRecord, attempt: DispatchAttemptRecord): Promise<boolean> {

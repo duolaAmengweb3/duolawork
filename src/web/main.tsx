@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { parsePopoutParams } from './lib/popout.js';
 import './styles.css';
 import './styles/reader.css';
+import './styles/conversation-controls.css';
 
 const App = React.lazy(() => import('./App.js').then((m) => ({ default: m.App })));
 const DocumentPopoutView = React.lazy(() =>

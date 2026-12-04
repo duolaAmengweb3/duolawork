@@ -1,4 +1,4 @@
-import { ViewCache, ViewCacheContext, useViewCache } from './view-cache.js';
+import { ViewCache, ViewCacheContext, useViewCache, useViewData } from './view-cache.js';
 import { Toaster } from 'sonner';
 import { ModelPicker } from './ModelPicker.js';
 import { WorkMateControls, WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
@@ -23,6 +23,7 @@ import {
   FileText,
   FolderArchive,
   FolderOpen,
+  GitFork,
   ImagePlus,
   KeyRound,
   Link2,
@@ -58,6 +59,7 @@ import {
   type ExecutionNodeRecord,
   type HandoffNoticeMeta,
   type MemberRecord,
+  type PermissionMode,
   type SpaceFolderRecord,
   type SpaceItemKind,
   type SpaceItemView,
@@ -68,8 +70,10 @@ import {
   type TaskStepRecord,
   type ThreadMessageRecord,
   type ThreadRecord,
+  type ThreadQueueSnapshot,
   type ToolTraceItem,
   type TurnActivity,
+  type TurnApproval,
   type TurnPhase
 } from '../shared/types.js';
 import { ColumnDivider, WorkbenchColumns } from './WorkbenchColumns.js';
@@ -90,6 +94,9 @@ import { Button } from './components/ui/button.js';
 import { Frame, FramePanel } from './components/ui/frame.js';
 import { EmptyThreadWelcome } from './components/EmptyThreadWelcome.js';
 import { useI18n, type Locale } from './lib/i18n.js';
+import { PermissionPicker } from './PermissionPicker.js';
+
+const pendingApprovalsUrl = (threadId: string) => '/api/v2/approvals?status=pending&threadId=' + encodeURIComponent(threadId);
 
 const ConnectorsPage = React.lazy(() =>
   import('./ConnectorsPage.js').then((m) => ({ default: m.ConnectorsPage }))
@@ -103,6 +110,7 @@ const SchedulesPage = React.lazy(() =>
 const VaultPage = React.lazy(() =>
   import('./VaultPage.js').then((m) => ({ default: m.VaultPage }))
 );
+const ConversationControls = React.lazy(() => import('./ConversationControls.js'));
 
 interface TaskWithLatestRun extends TaskRecord {
   executionThreadId: string;
@@ -234,6 +242,7 @@ const phaseLabels: Record<TurnPhase, { zh: string; en: string }> = {
   writing: { zh: '正在回复', en: 'Writing' },
   queued: { zh: '正在排队', en: 'Queued' },
   waiting_reply: { zh: '等待回复', en: 'Waiting for reply' },
+  waiting_approval: { zh: '等待你确认', en: 'Waiting for your approval' },
   reconnecting: { zh: '正在重连执行节点', en: 'Reconnecting node' }
 };
 
@@ -342,6 +351,17 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   // Unified center navigation: conversation, task detail, archive, or management pages
   const [viewMode, setViewMode] = useState<MainViewMode>('thread');
   const [activeThreadId, setActiveThreadId] = useState<string>('');
+  const controlsEnabled = Boolean(activeThreadId && !isPendingThreadId(activeThreadId));
+  const queueUrl = threadUrl(activeThreadId) + '/queue';
+  const { data: activeQueue, read: readQueue } = useViewData<ThreadQueueSnapshot>(queueUrl, 0, controlsEnabled);
+  const { data: activeApprovals, read: readApprovals } = useViewData<{ approvals: TurnApproval[] }>(
+    pendingApprovalsUrl(activeThreadId), 0, controlsEnabled
+  );
+  const refreshConversationControls = useCallback(() => {
+    void readQueue(true).catch(() => {});
+    void readApprovals(true).catch(() => {});
+  }, [readQueue, readApprovals]);
+  useEffect(refreshConversationControls, [refreshConversationControls]);
   const [messagesThreadId, setMessagesThreadId] = useState<string>('');
   const [messages, setMessages] = useState<ThreadMessageRecord[]>([]);
   const [streamingDeltas, setStreamingDeltas] = useState<Record<string, string>>({});
@@ -511,7 +531,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const deletingTaskIdRef = useRef<string | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const chatNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingClientReqByThreadRef = useRef<Record<string, { key: string; text: string; queuedMate?: boolean }>>({});
+  const pendingClientReqByThreadRef = useRef<Record<string, { key: string; text: string }>>({});
   const lastSseEventIdRef = useRef<string>('');
   const sseBootIdRef = useRef<string | null>(null);
   const sseBuildIdRef = useRef<string | null>(null);
@@ -1054,6 +1074,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       if (cur.viewMode === 'thread' && cur.activeThreadId) {
         void cur.loadThread(cur.activeThreadId);
         void cur.loadSpace(cur.spaceThreadId);
+        void views.json(threadUrl(cur.activeThreadId) + '/queue', 0).catch(() => {});
+        void views.json(pendingApprovalsUrl(cur.activeThreadId), 0).catch(() => {});
       } else if (cur.viewMode === 'task' && cur.activeTaskId) {
         void cur.loadTaskDetail(cur.activeTaskId, cur.activeRunId);
       }
@@ -1111,6 +1133,16 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         }
         if (parsed.type === 'sync.full_refresh') {
           syncAllActiveViews();
+          return;
+        }
+        if (parsed.type === 'thread.queue_updated' && parsed.threadId && parsed.payload) {
+          views.put(threadUrl(parsed.threadId) + '/queue', parsed.payload);
+          return;
+        }
+        if (parsed.type?.startsWith('approval.') && parsed.threadId) {
+          const approvalUrl = pendingApprovalsUrl(parsed.threadId);
+          views.invalidate(approvalUrl);
+          if (parsed.threadId === cur.activeThreadId) void views.json(approvalUrl, 0).catch(() => {});
           return;
         }
         if (parsed.type === 'workmate.list_updated' || parsed.type === 'workmate.updated') void cur.loadBootstrap(true);
@@ -1744,7 +1776,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const handleSendMessage = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const targetThreadId = activeThreadId;
-    if (!targetThreadId || switchingThreads.has(targetThreadId) || sendingByThread[targetThreadId] || (waitingForTurn && !activeMate)) return;
+    if (!targetThreadId || switchingThreads.has(targetThreadId) || sendingByThread[targetThreadId]) return;
     const rawDraftValue = inputDrafts[targetThreadId] || '';
     const rawText = rawDraftValue.trim();
     const savedRefs = draftRefsByThread[targetThreadId] || [];
@@ -1804,15 +1836,16 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     setDraftImagesByThread((prev) => ({ ...prev, [targetThreadId]: [] }));
     const prior = pendingClientReqByThreadRef.current[targetThreadId];
     const retry = prior?.text === text ? prior : undefined;
-    if (activeMate && (retry ? retry.queuedMate : waitingForTurn)) {
+    if (waitingForTurn || activeQueue?.items.length) {
       const key = retry?.key ?? makeClientRequestId(targetThreadId);
-      pendingClientReqByThreadRef.current[targetThreadId] = { key, text, queuedMate: true };
+      pendingClientReqByThreadRef.current[targetThreadId] = { key, text };
       setSendingByThread(previous => ({ ...previous, [targetThreadId]: true }));
       try {
-        await workMateRequest(threadUrl(targetThreadId) + '/workmates/flow', 'POST', {
-          targetThreadId, body: text, eventId: key, mateInput: true
+        await workMateRequest(threadUrl(targetThreadId) + '/queue', 'POST', {
+          body: text, clientRequestId: key, receiptMemberId: activeThread?.activeOwnerMemberId
         });
         delete pendingClientReqByThreadRef.current[targetThreadId];
+        refreshConversationControls();
       } catch (error) {
         restoreUnconfirmedDraft();
         showChatNotice((error as Error).message);
@@ -1824,6 +1857,25 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     await submitMessageToThread(targetThreadId, text, {
       restoreOnFail: restoreUnconfirmedDraft
     });
+  };
+
+  const setThreadPermission = async (threadId: string, permissionMode: PermissionMode) => {
+    try {
+      const { thread } = await workMateRequest<{ thread: ThreadRecord }>(threadUrl(threadId), 'PATCH', { permissionMode });
+      setThreads(current => current.map(item => item.id === threadId ? thread : item));
+      setSidebarMates(current => current.map(item => item.thread.id === threadId ? { ...item, thread } : item));
+    } catch (error) { showChatNotice((error as Error).message); }
+  };
+
+  const forkAtMessage = async (message: ThreadMessageRecord) => {
+    try {
+      const { thread, messages } = await workMateRequest<{ thread: ThreadRecord; messages: ThreadMessageRecord[] }>(
+        threadUrl(message.threadId) + '/fork', 'POST', { upToMessageId: message.id }
+      );
+      setThreads(current => [thread, ...current.filter(item => item.id !== thread.id)]);
+      views.put(threadUrl(thread.id), { thread, messages });
+      if (activeThreadIdRef.current === message.threadId) handleSelectExistingThread(thread.id);
+    } catch (error) { showChatNotice((error as Error).message); }
   };
 
   const getSelectedOptionsForClarifyQuestion = (
@@ -3913,6 +3965,9 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                                 { id: mainThreadId, title: L('主会话', 'Main conversation') },
                                 ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))
                               ]} />
+                              {m.turnStatus === 'completed' && (!m.clarificationCard || m.clarificationCard.answeredAt) &&
+                                <button type="button" className="conversation-fork" title={L('从这里分叉', 'Fork from here')}
+                                  aria-label={L('从这里分叉', 'Fork from here')} onClick={() => void forkAtMessage(m)}><GitFork size={13} /></button>}
                             </header>
                             {!isUser &&
                               (() => {
@@ -4121,7 +4176,9 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                   )}
                 </div>
 
-                {/* Exact 1.9.6 Chat Composer */}
+                {controlsEnabled && Boolean(waitingForTurn || activeQueue?.items.length || activeApprovals?.approvals.length) &&
+                  <React.Suspense fallback={null}><ConversationControls key={activeThread.id} threadId={activeThread.id} queue={activeQueue}
+                    approvals={activeApprovals?.approvals ?? []} onRefresh={refreshConversationControls} /></React.Suspense>}
                 <form className="chat-composer" onSubmit={handleSendMessage}>
                   {pendingNewThread && activeThread.id === pendingNewThread.tempId && (
                     <div
@@ -4219,6 +4276,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                       {t('currentHandler', { name: currentOwner?.name || activeThread.activeOwnerMemberId })}
                     </span>
                     <ComposerQuota key={currentOwner?.id} member={currentOwner} revision={quotaRevision} />
+                    {controlsEnabled && <PermissionPicker value={activeThread.permissionMode ?? 'full_access'} member={currentOwner}
+                      onChange={mode => void setThreadPermission(activeThread.id, mode)} />}
                   </div>
 
                   {members.length > 0 &&
@@ -4407,10 +4466,10 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                       )}
                       <button
                         type="submit"
-                        aria-label={activeMate && waitingForTurn ? L('排队发送', 'Queue message') : L('发送消息', 'Send message')}
+                        aria-label={waitingForTurn || activeQueue?.items.length ? L('排队发送', 'Queue message') : L('发送消息', 'Send message')}
                         disabled={
                           switchingThreads.has(activeThread.id) ||
-                          sending || (waitingForTurn && !activeMate) ||
+                          sending ||
                           queuedPendingSendTempId === activeThread.id ||
                           (!activeDraft.trim() &&
                             activeRefs.length === 0 &&

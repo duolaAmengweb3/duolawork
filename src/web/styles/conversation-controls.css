@@ -1,0 +1,64 @@
+.conversation-permission,
+.conversation-fork,
+.conversation-queue-row > div > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: var(--muted-foreground);
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.conversation-permission,
+.conversation-fork {
+  padding: 3px 6px;
+}
+
+.conversation-permission:hover,
+.conversation-fork:hover,
+.conversation-queue-row button:hover:not(:disabled) {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.conversation-controls {
+  min-width: 0;
+  margin: 0 max(12px, var(--chat-padding-inline, 4%)) 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  border-radius: 8px;
+  color: var(--foreground);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.conversation-controls-heading,
+.conversation-queue-row,
+.conversation-approval-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.conversation-queue-row {
+  border-top: 1px solid var(--border);
+  min-width: 0;
+  padding-block: 4px;
+}
+
+.conversation-queue-row > div > button {
+  min-height: 26px;
+  padding: 2px 4px;
+}
+.conversation-queue-row > div > button:disabled { opacity: .4; }
+.conversation-approval-actions { justify-content: flex-start; margin-top: 5px; }
+.composer-recipient:has(.conversation-permission) { flex-wrap: wrap; }
+.conversation-steer { font-weight: 600; }
+
+@media (pointer: coarse) {
+  .conversation-approval-actions > button { min-height: 44px; }
+}

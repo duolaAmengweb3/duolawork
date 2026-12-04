@@ -239,6 +239,7 @@ export class ClaudeCliDriver implements AgentDriver {
   }
 
   public async ensureSession(input: SessionBindingInput): Promise<EnsuredSession> {
+    if (input.permissionMode === 'approval_required') throw new Error('当前 Claude CLI 接入仅支持全自动或只读');
     if (isExcludedClaudeVps(input.member)) {
       throw new Error('按保护规则禁止连接被排除的 VPS Claude 实例');
     }
@@ -271,6 +272,7 @@ export class ClaudeCliDriver implements AgentDriver {
     input: TurnDispatchInput,
     onEvent?: (ev: TurnStreamEvent) => void
   ): Promise<TurnExecutionResult> {
+    if (input.permissionMode === 'approval_required') throw new Error('当前 Claude CLI 接入仅支持全自动或只读');
     if (isExcludedClaudeVps(input.member)) {
       throw new Error('按保护规则禁止连接被排除的 VPS Claude 实例');
     }
@@ -354,7 +356,7 @@ export class ClaudeCliDriver implements AgentDriver {
         '--include-partial-messages',
         ...(input.member.inference ? ['--model',input.member.inference.model] : []),
         ...(input.member.inference?.effort ? ['--effort',input.member.inference.effort] : []),
-        ...(input.readOnly ? ['--tools', '', '--strict-mcp-config'] : input.workspaceOnly
+        ...(input.readOnly || input.permissionMode === 'read_only' ? ['--permission-mode', 'plan', '--tools', '', '--strict-mcp-config'] : input.workspaceOnly
           ? ['--tools', 'Read,Glob,Grep,Edit,Write,MultiEdit', '--permission-mode', 'acceptEdits', '--strict-mcp-config']
           : ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'mcp__duolabase__vault_reveal']),
         ...(tmpMcpPath ? ['--mcp-config', tmpMcpPath] : []),

@@ -184,6 +184,39 @@ export class DuolaWorkDatabase {
         UNIQUE(thread_id, seq)
       );
 
+      CREATE TABLE IF NOT EXISTS v2_thread_queue (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        images_json TEXT NOT NULL DEFAULT '[]',
+        receipt_member_id TEXT,
+        client_request_id TEXT,
+        status TEXT NOT NULL DEFAULT 'queued',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_thread_queue_client_req
+        ON v2_thread_queue(thread_id, client_request_id) WHERE client_request_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_thread_queue_thread_pos ON v2_thread_queue(thread_id, status, position);
+      CREATE TABLE IF NOT EXISTS v2_pending_approvals (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        attempt_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        detail_json TEXT,
+        options_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        chosen_option TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_pending_approvals_thread ON v2_pending_approvals(thread_id, status);
+      CREATE INDEX IF NOT EXISTS idx_pending_approvals_attempt ON v2_pending_approvals(attempt_id, status);
+
       CREATE TABLE IF NOT EXISTS v2_document_observations (
         attempt_id TEXT NOT NULL, artifact_id TEXT NOT NULL REFERENCES v2_artifacts(id) ON DELETE CASCADE,
         version INTEGER NOT NULL, PRIMARY KEY(attempt_id,artifact_id)
@@ -556,6 +589,14 @@ export class DuolaWorkDatabase {
     }
     if (!threadCols.some((c) => c.name === 'workspace_node_id')) {
       this.sqlite.exec(`ALTER TABLE v2_threads ADD COLUMN workspace_node_id TEXT`);
+    }
+    for (const [name, definition] of [
+      ['permission_mode', "TEXT NOT NULL DEFAULT 'full_access'"],
+      ['forked_from_thread_id', 'TEXT'],
+      ['forked_from_message_id', 'TEXT'],
+      ['queue_paused_reason', 'TEXT']
+    ]) {
+      if (!threadCols.some(column => column.name === name)) this.sqlite.exec(`ALTER TABLE v2_threads ADD COLUMN ${name} ${definition}`);
     }
     const memberCols = this.sqlite.prepare(`PRAGMA table_info(v2_members)`).all() as Array<{ name: string }>;
     if (!memberCols.some((c) => c.name === 'node_id')) {

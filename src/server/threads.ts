@@ -24,13 +24,19 @@ import {
   type HandoffEngine
 } from './handoff.js';
 import type { SpaceStore } from './space.js';
+import { ThreadQueue, threadControlError } from './thread-queue.js';
+import { TurnApprovals } from './turn-approvals.js';
+import { SECRET_REQUEST_TOOL } from './drivers/turn-secrets.js';
 import { getWorkMateStage, stageWorkMateWorkspace, workMateFilesNote, readWorkMateFile, writeWorkMateFile } from './workmate-workspace.js';
 import {
   isExcludedClaudeVps,
+  isPermissionMode,
   resolveEffectiveDriverKind,
+  supportsMemberPermissionMode,
   type ClarificationCardData,
   type ClarificationQuestionItem,
   type HandoffNoticeMeta,
+  type PermissionMode,
   type ScopedTurnClaims,
   type ThreadMessageRecord,
   type ThreadRecord,
@@ -125,8 +131,11 @@ function pendingOwnerSwitch(messages: ThreadMessageRecord[], targetMemberId: str
 }
 
 export class ThreadEngine {
+  public readonly queue: ThreadQueue;
+  public readonly approvals: TurnApprovals;
   private readonly listeners = new Set<ServerEventListener>();
   private readonly liveTurns = new Map<string, { activity: TurnActivity; tools: ToolTraceItem[] }>();
+  private readonly stopping = new Set<string>();
   private readonly pendingInlineTaskManagement = new Map<string, Promise<string>>();
   private activityRevision = 0;
   public space?: SpaceStore;
@@ -149,7 +158,10 @@ export class ThreadEngine {
     private readonly handoff: HandoffEngine,
     private readonly sandbox: AuthSandbox,
     private readonly registry: DriverRegistry
-  ) {}
+  ) {
+    this.queue = new ThreadQueue(db, this);
+    this.approvals = new TurnApprovals(db, (type, approval) => this.emit({ type, threadId: approval.threadId, payload: approval }));
+  }
 
   public subscribe(fn: ServerEventListener): () => void {
     this.listeners.add(fn);
@@ -195,6 +207,7 @@ export class ThreadEngine {
         // ignore listener failure
       }
     }
+    if (event.type === 'thread.message_updated' && event.payload) this.queue.settled(event.payload as ThreadMessageRecord);
   }
 
   public createThread(input: {
@@ -203,6 +216,9 @@ export class ThreadEngine {
     activeOwnerMemberId: string;
     projectId?: string;
     workspacePath?: string | null;
+    workspaceNodeId?: string | null;
+    permissionMode?: PermissionMode;
+    forkedFrom?: { threadId: string; messageId: string };
     initialDocTitle?: string;
     initialDocContent?: string;
   }): ThreadRecord {
@@ -222,8 +238,9 @@ export class ThreadEngine {
         .prepare(
           `INSERT INTO v2_threads (
             id, project_id, workspace_path, title, active_owner_member_id,
-            bound_artifact_id, status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, NULL, 'active', ?, ?)`
+            bound_artifact_id, status, created_at, updated_at, workspace_node_id,
+            permission_mode, forked_from_thread_id, forked_from_message_id
+          ) VALUES (?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?, ?, ?, ?)`
         )
         .run(
           threadId,
@@ -232,7 +249,11 @@ export class ThreadEngine {
           input.title.trim() || '新对话',
           member.id,
           now,
-          now
+          now,
+          input.workspaceNodeId ?? null,
+          input.permissionMode ?? this.defaultPermissionMode(),
+          input.forkedFrom?.threadId ?? null,
+          input.forkedFrom?.messageId ?? null
         );
 
       if (input.initialDocTitle !== undefined || input.initialDocContent !== undefined) {
@@ -252,9 +273,68 @@ export class ThreadEngine {
       }
 
       const created = this.getThread(threadId)!;
-      this.emit({ type: 'thread.created', threadId, payload: created });
+      if (!input.forkedFrom) this.emit({ type: 'thread.created', threadId, payload: created });
       return created;
     });
+  }
+
+  public defaultPermissionMode(): PermissionMode {
+    const stored = this.db.getSetting<unknown>('default_permission_mode', 'full_access');
+    return isPermissionMode(stored) ? stored : 'full_access';
+  }
+
+  public forkThread(threadId: string, input: { upToMessageId: string; title?: string; switchMemberId?: string }) {
+    const original = this.getThread(threadId);
+    if (!original) throw threadControlError(404, '对话不存在');
+    const cutoff = this.getMessage(input.upToMessageId);
+    if (!cutoff || cutoff.threadId !== threadId || cutoff.turnStatus !== 'completed' ||
+      (cutoff.clarificationCard && !cutoff.clarificationCard.answeredAt) || !['user', 'agent'].includes(cutoff.authorKind)) {
+      throw threadControlError(400, '请选择已完成的对话消息');
+    }
+    const fork = this.db.inTransaction(() => {
+      const workspace = this.getThread(String(this.db.sqlite.prepare('SELECT main_thread_id FROM v2_workmates WHERE thread_id = ?')
+        .get(threadId)?.main_thread_id ?? threadId)) ?? original;
+      const created = this.createThread({
+        title: input.title?.trim() || original.title + ' · 分支',
+        projectId: original.projectId, workspacePath: workspace.workspacePath, workspaceNodeId: workspace.workspaceNodeId,
+        activeOwnerMemberId: input.switchMemberId ?? original.activeOwnerMemberId, permissionMode: original.permissionMode,
+        forkedFrom: { threadId, messageId: cutoff.id }
+      });
+      const copiedImages = new Map<string, string>();
+      const insert = this.db.sqlite.prepare(`
+        INSERT INTO v2_thread_messages(id, thread_id, seq, author_kind, author_id, target_member_id, body, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const sourceMessages = this.db.sqlite.prepare(`
+        SELECT m.* FROM v2_thread_messages m
+        WHERE m.thread_id = ? AND m.seq <= ? AND m.turn_status = 'completed' AND m.author_kind IN ('user','agent')
+          AND NOT EXISTS (SELECT 1 FROM v2_thread_messages receipt
+            WHERE receipt.thread_id = m.thread_id AND receipt.paired_message_id = m.id AND receipt.author_kind = 'task_receipt')
+        ORDER BY m.seq
+      `).all(threadId, cutoff.seq);
+      if (!sourceMessages.some(message => message.id === cutoff.id)) throw threadControlError(400, '请选择普通对话消息');
+      for (const row of sourceMessages) {
+        const message = mapMessageRow(row);
+        if (message.clarificationCard && !message.clarificationCard.answeredAt) continue;
+        const body = message.body.replace(/(\/api\/v2\/chat-images\/)([\w-]+)/g, (ref, prefix: string, id: string) => {
+          if (!copiedImages.has(id)) {
+            const copyId = 'cimg_' + randomUUID();
+            const result = this.db.sqlite.prepare(`
+              INSERT INTO v2_chat_images(id, thread_id, name, mime_type, size_bytes, storage_rel_path, sha256, uploader_id, created_at)
+              SELECT ?, ?, name, mime_type, size_bytes, storage_rel_path, sha256, uploader_id, created_at
+              FROM v2_chat_images WHERE id = ? AND thread_id = ?
+            `).run(copyId, created.id, id, threadId);
+            if (result.changes) copiedImages.set(id, copyId);
+          }
+          return copiedImages.has(id) ? prefix + copiedImages.get(id) : ref;
+        });
+        insert.run('msg_' + randomUUID(), created.id, message.seq, message.authorKind,
+          message.authorId, message.targetMemberId, body, message.createdAt, created.updatedAt);
+      }
+      return created;
+    });
+    this.emit({ type: 'thread.created', threadId: fork.id, payload: fork });
+    return fork;
   }
 
   public getThread(id: string): ThreadRecord | null {
@@ -447,6 +527,7 @@ export class ThreadEngine {
       workspaceNodeId?: string | null;
       status?: 'active' | 'archived';
       pinned?: boolean;
+      permissionMode?: PermissionMode;
     }
   ): ThreadRecord {
     const existing = this.getThread(threadId);
@@ -481,10 +562,11 @@ export class ThreadEngine {
     this.db.sqlite
       .prepare(
         `UPDATE v2_threads
-         SET title = ?, workspace_path = ?, workspace_node_id = ?, status = ?, pinned_at = ?, updated_at = ?
+         SET title = ?, workspace_path = ?, workspace_node_id = ?, status = ?, pinned_at = ?, permission_mode = ?, updated_at = ?
          WHERE id = ?`
       )
-      .run(nextTitle, nextWorkspace, nextWorkspaceNodeId, nextStatus, nextPinnedAt, now, threadId);
+      .run(nextTitle, nextWorkspace, nextWorkspaceNodeId, nextStatus, nextPinnedAt,
+        patch.permissionMode ?? existing.permissionMode ?? 'full_access', now, threadId);
 
     const updated = this.getThread(threadId)!;
     this.emit({ type: 'thread.updated', threadId, payload: updated });
@@ -494,7 +576,19 @@ export class ThreadEngine {
   /**
    * Requests cooperative cancellation of the latest in-flight dispatch attempt on a thread.
    */
-  public async abortActiveTurn(threadId: string): Promise<{
+  public isStopping(threadId: string) { return this.stopping.has(threadId); }
+
+  public async abortActiveTurn(threadId: string) {
+    if (this.stopping.has(threadId)) throw threadControlError(409, '当前回合正在停止');
+    this.stopping.add(threadId);
+    try {
+      return await this.abortThreadTurn(threadId);
+    } finally {
+      this.stopping.delete(threadId);
+    }
+  }
+
+  private async abortThreadTurn(threadId: string): Promise<{
     aborted: boolean;
     nativeStopped: boolean | null;
     message: ThreadMessageRecord | null;
@@ -520,6 +614,7 @@ export class ThreadEngine {
       .get(threadId) as { id: string } | undefined;
 
     if (activeMsgRow) {
+      this.queue.pause(threadId, 'canceled');
       this.db.sqlite
         .prepare(
           `UPDATE v2_thread_messages
@@ -589,6 +684,7 @@ export class ThreadEngine {
       if (msg) {
         this.emit({ type: 'thread.message_updated', threadId, payload: msg });
       }
+      if (nativeStopped === false) this.queue.pause(threadId, 'stop_unconfirmed');
       return { aborted: aborted || Boolean(attemptRow), nativeStopped, message: msg };
     }
 
@@ -619,13 +715,42 @@ export class ThreadEngine {
       attempt.errorMessage !== 'WorkMate 确认停止旧回合' && attempt.status !== 'succeeded');
   }
 
-  public async stopForWorkMate(threadId: string, messageId: string) {
+  public activeTurnMessage(threadId: string): ThreadMessageRecord | null {
+    const row = this.db.sqlite.prepare(`
+      SELECT * FROM v2_thread_messages WHERE thread_id = ? AND author_kind = 'agent'
+        AND turn_status IN ('running','queued') ORDER BY seq DESC LIMIT 1
+    `).get(threadId);
+    return row ? mapMessageRow(row) : null;
+  }
+
+  public async steerActiveTurn(message: ThreadMessageRecord, body: string, key: string) {
+    const attempt = message.attemptId ? this.registry.getAttempt(message.attemptId) : null;
+    const member = attempt && this.db.getMember(attempt.memberId);
+    if (!attempt || !member) return 'queued';
+    const driver = this.registry.getDriver(member.driverKind);
+    if (!driver.steerTurn) return 'stop_and_send';
+    const result = await driver.steerTurn(member, attempt, body, key);
+    if (result === 'steered') {
+      const now = new Date().toISOString();
+      const id = 'msg_' + randomUUID();
+      this.db.sqlite.prepare(`
+        INSERT INTO v2_thread_messages(id, thread_id, seq, author_kind, author_id, target_member_id, body,
+          client_request_id, paired_message_id, created_at, updated_at)
+        VALUES (?, ?, ?, 'user', 'owner', ?, ?, ?, ?, ?, ?)
+      `).run(id, message.threadId, this.nextMessageSeq(message.threadId), attempt.memberId, body,
+        'queue:' + key, message.id, now, now);
+      this.emit({ type: 'thread.message', threadId: message.threadId, payload: this.getMessage(id) });
+    }
+    return result;
+  }
+
+  public async stopForWorkMate(threadId: string, messageId: string, allowOtherDrivers = false) {
     const message = this.getMessage(messageId);
     if (!message || message.threadId !== threadId || !['queued', 'running'].includes(message.turnStatus)) return true;
     const attempt = message.attemptId ? this.registry.getAttempt(message.attemptId) : null;
     if (attempt && attempt.status !== 'prepared') {
       const member = this.db.getMember(attempt.memberId);
-      if (!member || !['codex-app-server', 'claude-cli', 'acp-stdio'].includes(member.driverKind)) return false;
+      if (!member || (!allowOtherDrivers && !['codex-app-server', 'claude-cli', 'acp-stdio'].includes(member.driverKind))) return false;
       if (!await this.registry.getDriver(member.driverKind).abortTurn(member, attempt).catch(() => false)) return false;
     }
     const timestamp = new Date().toISOString();
@@ -733,6 +858,7 @@ export class ThreadEngine {
     continuationContext?: string;
     clarifyReply?: { messageId: string; summary: string };
     workMate?: 'message' | 'observe' | 'rework';
+    unattended?: boolean;
   }): Promise<{
     userMessage: ThreadMessageRecord;
     agentMessage: ThreadMessageRecord;
@@ -786,6 +912,7 @@ export class ThreadEngine {
       continuationContext?: string;
       clarifyReply?: { messageId: string; summary: string };
       workMate?: 'message' | 'observe' | 'rework';
+      unattended?: boolean;
     },
     cleanClientKey: string | null
   ): Promise<{
@@ -795,11 +922,23 @@ export class ThreadEngine {
   }> {
     const thread = this.getThread(input.threadId);
     if (!thread) throw new Error(`对话不存在: ${input.threadId}`);
+    if (!input.isTaskReceipt && this.isStopping(thread.id)) throw threadControlError(409, '当前回合正在停止');
+    const activeMessage = this.activeTurnMessage(thread.id);
+    if (!input.isTaskReceipt && activeMessage &&
+      (!cleanClientKey || this.getRequestMessage(thread.id, cleanClientKey)?.id !== activeMessage.id)) {
+      throw threadControlError(409, '当前对话正在执行，请将下一条消息加入待发队列');
+    }
     const clarification = input.clarifyReply?.messageId ? this.getMessage(input.clarifyReply.messageId) : null;
     const clarifyingMemberId = clarification?.threadId === thread.id && clarification.clarificationCard
       ? clarification.authorId : undefined;
     const targetMember = this.db.getMember(input.receiptMemberId ?? clarifyingMemberId ?? thread.activeOwnerMemberId);
     if (!targetMember) throw new Error(`负责人不存在: ${thread.activeOwnerMemberId}`);
+    const humanTurn = !input.isTaskReceipt && !input.unattended && (!input.workMate || input.workMate === 'message');
+    const permissionMode = humanTurn ? thread.permissionMode ?? 'full_access' : 'full_access';
+    if (!supportsMemberPermissionMode(targetMember, permissionMode)) {
+      throw threadControlError(409, '当前成员不支持所选权限，请切换权限档位或成员');
+    }
+    const readOnly = permissionMode === 'read_only';
 
     const cleanBody = input.body.trim();
     if (!cleanBody) throw new Error('消息内容不能为空');
@@ -1062,7 +1201,7 @@ export class ThreadEngine {
       full || needsProtocolSync || Boolean(pendingSwitchNotice) || previousState?.[key] !== stateSignatures[key];
 
     const remoteRevision = revising && targetMember.driverKind === 'remote-bridge';
-    const stagedRoot = !observing && (remoteRevision || ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind))
+    const stagedRoot = !readOnly && !observing && (remoteRevision || ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind))
       ? this.stageWorkMatePath?.(thread.id) : null;
     const formatPromptForDriver = (packet: BuiltHandoffPacket | null, full = false): string => {
       if (observing) return cleanBody;
@@ -1070,7 +1209,8 @@ export class ThreadEngine {
       if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径修订，完成后工作台会发布变更。';
       const parts: string[] = [];
       const sync = needsProtocolSync || full;
-      if (sync) parts.push(protocolBrief);
+      if (readOnly) parts.push('本对话为只读模式。仅阅读和分析，不执行修改或派单，不输出操作标签。');
+      else if (sync) parts.push(protocolBrief);
       if (targetMember.driverKind === 'remote-bridge') parts.push('严禁调用旧版 Agent Hub (1.9.6) 的 schedule / board_task；通过 DuolaWork 派单。');
       if (stateBlocks.members && shouldShare('members', full)) parts.push('[成员] ' + stateBlocks.members);
       if (shouldShare('space', full) && (stateBlocks.space || (!sync && previousState?.space)))
@@ -1103,16 +1243,20 @@ export class ThreadEngine {
       threadId: thread.id,
       allowedArtifactIds: pinnedArtifactId ? [pinnedArtifactId] : [],
       ttlMs: Math.max(30 * 60_000, input.timeoutMs ?? CHAT_MAX_MS) + 60_000,
-      toolPolicy: observing || revising ? 'none' : 'duolabase_full'
+      toolPolicy: observing || revising || readOnly ? 'none' : 'duolabase_full'
     });
 
     const cwd =
       (!observing && !revising && (thread.workspacePath || this.workMateWorkspace?.(thread.id))) ||
       path.join(os.tmpdir(), 'duolawork-v2-workspaces', thread.id);
 
-    const dynamicTools = observing || revising
+    const interactive = !input.isTaskReceipt && !input.workMate;
+    const userCanEnterSecret = interactive && !readOnly &&
+      ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(effectiveDriverKind);
+    const dynamicTools = readOnly ? [] : observing || revising
       ? workMateTools.filter(tool => tool.name === 'workmate_file_read' || tool.name === 'workmate_material_read')
       : this.buildThreadOwnerTools().filter(tool => !input.isTaskReceipt || !THREAD_TASK_TOOL_NAMES.has(tool.name));
+    if (userCanEnterSecret) dynamicTools.push(SECRET_REQUEST_TOOL);
     const promptForDriver = formatPromptForDriver(initialPacket);
 
     // Extract any user-attached chat/space images referenced in this message for multimodal delivery
@@ -1220,9 +1364,18 @@ export class ThreadEngine {
           };
         },
         timeoutMs: input.timeoutMs,
+        permissionMode,
+        ...(humanTurn ? {
+          onApproval: (request: import('../shared/types.js').TurnApprovalRequest) =>
+            (request.kind === 'secret' ? userCanEnterSecret : permissionMode === 'approval_required')
+              ? this.approvals.request({ threadId: thread.id, attemptId, messageId: placeholderAgentMsg.id }, request)
+              : Promise.resolve(null),
+          cancelApprovals: () => this.approvals.cancelAttempt(attemptId)
+        } : {}),
         dynamicTools,
         ...(turnImages.length > 0 ? { images: turnImages } : {}),
         onToolCall: async (toolName, args) => {
+          if (readOnly) throw new Error('只读回合禁止更改会话或外部资源');
           if (!this.actionHandler) throw new Error('Action handler not bound');
           if ((observing || revising) && !dynamicTools.some(tool => tool.name === toolName)) throw new Error('巡检、验收和返工回合只允许读取协作产物');
           if (toolName === 'task_ask_clarification') {
@@ -1256,7 +1409,7 @@ export class ThreadEngine {
             this.markWaitingForReceipt(placeholderAgentMsg.id);
           } else if (ev.kind === 'activity' && ev.phase) {
             // A reasoning block can finish after a tool or text stream has already started.
-            if (ev.phase !== 'processing' || ['thinking', 'queued', 'reconnecting'].includes(live.activity.phase)) setActivity(ev.phase);
+            if (ev.phase !== 'processing' || ['thinking', 'queued', 'waiting_approval', 'reconnecting'].includes(live.activity.phase)) setActivity(ev.phase);
           } else if (ev.kind === 'delta' && ev.text) {
             setActivity('writing');
             this.emit({
@@ -1310,9 +1463,9 @@ export class ThreadEngine {
         };
       }
 
-      const responseText = observing || revising ? result.text : input.isTaskReceipt
+      const responseText = observing || revising || readOnly ? result.text : input.isTaskReceipt
         ? stripReceiptTaskActions(result.text) : await this.applyWorkMateWatchTags(result.text, claims);
-      let cleanedBody = observing || revising ? responseText : await this.applyInlineArtifactAndActions(
+      let cleanedBody = observing || revising || readOnly ? responseText : await this.applyInlineArtifactAndActions(
         responseText,
         claims,
         pinnedArtifactId,
@@ -2651,6 +2804,9 @@ function mapThreadRow(row: Record<string, unknown>): ThreadRecord {
     workspaceNodeId: row.workspace_node_id ? String(row.workspace_node_id) : null,
     title: String(row.title),
     activeOwnerMemberId: String(row.active_owner_member_id),
+    permissionMode: isPermissionMode(row.permission_mode) ? row.permission_mode : 'full_access',
+    forkedFromThreadId: row.forked_from_thread_id ? String(row.forked_from_thread_id) : null,
+    forkedFromMessageId: row.forked_from_message_id ? String(row.forked_from_message_id) : null,
     boundArtifactId: row.bound_artifact_id ? String(row.bound_artifact_id) : null,
     status: row.status as ThreadRecord['status'],
     pinnedAt: row.pinned_at ? String(row.pinned_at) : null,
