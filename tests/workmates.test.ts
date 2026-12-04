@@ -255,6 +255,28 @@ test('Existing conversations get a default Mate and any original message can be 
   } finally { await app.close(); fs.rmSync(temp, { recursive: true, force: true }); }
 });
 
+test('Renaming the default Mate preserves its conversation and custom Mate titles', async () => {
+  const { app, temp, options } = setup();
+  let reopened: DuolaWorkApp | undefined;
+  try {
+    const main = app.threads.createThread({ title: '旧工作', activeOwnerMemberId: 'writer' });
+    const defaultMate = app.workmates.create(main.id, { isDefault: true }).thread;
+    app.threads.updateThread(defaultMate.id, { title: '主 Mate' });
+    const message = app.threads.appendSystemMessage({ threadId: defaultMate.id, authorKind: 'agent', authorId: 'writer', body: '已有回复' });
+    const customMate = app.workmates.create(main.id, { title: '主 Mate' }).thread;
+    await app.close();
+
+    reopened = new DuolaWorkApp(options);
+    assert.equal(reopened.workmates.list(main.id).find(mate => mate.isDefault)?.thread.id, defaultMate.id);
+    assert.equal(reopened.threads.getThread(defaultMate.id)?.title, 'Mate（默认）');
+    assert.equal(reopened.threads.getMessage(message.id)?.body, '已有回复');
+    assert.equal(reopened.threads.getThread(customMate.id)?.title, '主 Mate');
+  } finally {
+    await (reopened ?? app).close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('A handoff saved during a running task continues that step with a new member and its previous submission', async () => {
   const { app, temp } = setup();
   const gate = latch();

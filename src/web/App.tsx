@@ -49,6 +49,7 @@ import {
   X
 } from 'lucide-react';
 import {
+  DEFAULT_MATE_TITLE,
   isLocalCodingMember,
   type ArtifactRecord,
   type ArtifactVersionRecord,
@@ -385,7 +386,12 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const [ownerMenuOpen, setOwnerMenuOpen] = useState<boolean>(false);
   const [taskModalOpen, setTaskModalOpen] = useState<boolean>(false);
   const [wakeControlsOpen, setWakeControlsOpen] = useState(false);
-  const [sidebarMates, setSidebarMates] = useState<WorkMateRecord[]>([]);
+  const [mateRecords, setSidebarMates] = useState<WorkMateRecord[]>([]);
+  const sidebarMates = useMemo(() => locale === 'en'
+    ? mateRecords.map(mate => mate.isDefault && mate.thread.title === DEFAULT_MATE_TITLE
+      ? { ...mate, thread: { ...mate.thread, title: 'Mate (default)' } }
+      : mate)
+    : mateRecords, [locale, mateRecords]);
   const [creatingMateFor, setCreatingMateFor] = useState('');
   const [mateName, setMateName] = useState('');
   const [mateOwnerId, setMateOwnerId] = useState('');
@@ -3219,12 +3225,12 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
               </div>
               {expanded && <div className="thread-mate-list" role="group" aria-label={L('对话搭档', 'Conversation mates')}>
                 {mates.map(mate => <button key={mate.thread.id} type="button"
-                  aria-label={mate.isDefault ? L('主 Mate', 'Main Mate') : mate.thread.title}
+                  aria-label={mate.thread.title}
                   aria-description={mate.activity === 'running' ? L('执行中', 'Running') : mate.activity === 'queued' ? L('排队中', 'Queued')
                     : mate.activity === 'watching' ? L('已设唤醒', 'Watching') : undefined}
                   aria-current={viewMode === 'thread' && activeThreadId === mate.thread.id ? 'true' : undefined}
                   onClick={() => handleSelectExistingThread(mate.thread.id)}>
-                  <MessageSquare size={13} /><span>{mate.isDefault ? L('主 Mate', 'Main Mate') : mate.thread.title}</span>
+                  <MessageSquare size={13} /><span>{mate.thread.title}</span>
                   {mate.activity && <small className="thread-mate-badge">{mate.activity === 'running' ? L('执行中', 'Running')
                     : mate.activity === 'queued' ? L('排队中', 'Queued') : L('已设唤醒', 'Watching')}</small>}
                 </button>)}
@@ -3916,7 +3922,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                               )}
                               <WorkMateForward message={m} targets={[
                                 { id: mainThreadId, title: L('主会话', 'Main conversation') },
-                                ...familyMates.map(item => ({ id: item.thread.id, title: item.isDefault ? L('主 Mate', 'Main Mate') : item.thread.title }))
+                                ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))
                               ]} />
                             </header>
                             {!isUser &&

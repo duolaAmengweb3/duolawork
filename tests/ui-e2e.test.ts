@@ -698,7 +698,7 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
 
     // 1. Conversational 3-task creation in Thread 1 -> Space Tasks tab shows '等待定时触发'
     await page.getByRole('button', { name: /主测试对话/ }).click();
-    assert.equal(await page.locator('.thread-mate-list').getByRole('button', { name: '主 Mate', exact: true }).count(), 2);
+    assert.equal(await page.locator('.thread-mate-list').getByRole('button', { name: 'Mate（默认）', exact: true }).count(), 2);
     await page.locator('.chat-composer textarea').fill('CREATE_3_SCHEDULES 帮我建三个每日推送');
     await page.getByRole('button', { name: '发送消息' }).click();
     await page.waitForSelector('text=已在当前新群建好早中晚三次推送任务！');
@@ -870,14 +870,14 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await page.getByRole('button', { name: '指派任务' }).first().click();
     await page.locator('.dw-inline-panel').getByRole('button', { name: '一次性', exact: true }).click();
     await page.locator('.dw-inline-panel textarea').fill('HOLD_STEP 测试派单校验');
-    await page.getByRole('radio', { name: '主 Mate', exact: true }).check();
+    await page.getByRole('radio', { name: 'Mate（默认）', exact: true }).check();
     await page.getByRole('button', { name: '交给 Agent 立项' }).click();
-    await page.getByRole('heading', { name: '主 Mate', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Mate（默认）', exact: true }).waitFor();
     await taskConversation.getByRole('button', { name: '测试派单校验', exact: true }).waitFor();
     await page.locator('.channel-open-btn').filter({ hasText: '已重命名对话' }).click();
     await taskConversation.getByRole('button', { name: '已派出任务 · 测试派单校验', exact: true }).click();
     const card = taskConversation.getByRole('region', { name: '测试派单校验' });
-    await page.getByRole('heading', { name: '主 Mate', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Mate（默认）', exact: true }).waitFor();
     await card.getByRole('button', { name: '停止执行' }).click();
     await card.locator('.delivery-badge:has-text("已取消")').waitFor();
     await card.getByRole('button', { name: '删除任务' }).click();

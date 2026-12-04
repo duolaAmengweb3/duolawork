@@ -2,7 +2,7 @@
 
 > **定位**：DuolaWork 5.0 落地的第一刀（P0）。
 > **使用方式**：从左栏进入主会话或任意 Mate。任务在实际执行的会话跟进，右侧协作空间由同组共用。
-> **核心理念**：彻底告别「分支（Branch）」等程序员概念与人为预设的流程死规矩，采用 **「平权对等 WorkMate（默认主 Mate ＋ 按需自建 Mate）＋ 全互通底座」** 的协作架构——视野共享、双向互看、消息双向流转、互相可创建与推动任务，具体怎么配合完全由用户一句话需求决定。
+> **核心理念**：彻底告别「分支（Branch）」等程序员概念与人为预设的流程死规矩，采用 **「平权对等 WorkMate（Mate（默认） ＋ 按需自建 Mate）＋ 全互通底座」** 的协作架构——视野共享、双向互看、消息双向流转、互相可创建与推动任务，具体怎么配合完全由用户一句话需求决定。
 
 ---
 
@@ -26,7 +26,7 @@
 
 ### 1. 从左栏进入主会话或 Mate
 
-- 每个主会话自带一个主 Mate。可以折叠 Mate 列表，或在主会话下点击「新建 Mate」指定名字和承接成员。
+- 每个主会话自带一个「Mate（默认）」。可以折叠 Mate 列表，或在主会话下点击「新建 Mate」指定名字和承接成员。
 - 点击左栏任一条目，中间切到对应会话。主会话和 Mate 各有独立的消息、草稿、附件与承接成员。页面一次显示一段对话和一个输入框。
 - 在 Mate 顶栏打开「唤醒」，可设置定时检查、完工验收或查看远端唤醒设置。
 
@@ -42,7 +42,7 @@
 ```mermaid
 flowchart LR
     MainChat["主会话（如《内容》：对话、总控或长线执行）"]
-    MainMate["主 Mate（会话自带，按需执行）"]
+    MainMate["Mate（默认）"]
     CustomMate["自定义 Mate（用户 + 新建：独立探讨、决策、盯盘与验收）"]
     SharedSpace["共享协作空间（资料 / 任务 / 资源）"]
 
@@ -151,7 +151,7 @@ Gemini2VPS 通过独立的严格权限会话完成两次真实唤醒。主流程
 | :--- | :--- | :--- |
 | **会话、任务卡与协作空间** | [src/web/App.tsx](../src/web/App.tsx)、[src/web/WorkMatePanel.tsx](../src/web/WorkMatePanel.tsx) | 左栏挂载主会话和 Mate，中间复用同一聊天视图。任务按执行会话展示。右侧以主会话 ID 加载共享资料和任务索引。 |
 | **右侧协作空间面板** | [src/web/CollaborationSpacePanel.tsx](../src/web/CollaborationSpacePanel.tsx#L2243-L2315) | 严守 `资料 / 任务 / 资源` 三 Tab 原生结构并由主会话及旗下所有 `Mate` 共享；联动打开对应 `Mate` 任务卡，交付产物或 `.conflict-*` 冲突保留稿自动刷新 `资料` 高亮提示。 |
-| **样式体系** | `src/web/styles.css`、`src/web/styles/conversation.css` | 延续原生色彩与原装多成员输入框；补齐左栏 `主 Mate（默认）` 挂载树、整栏折叠过渡、跨窗流转/交回回执卡及结构化步骤轨样式。 |
+| **样式体系** | `src/web/styles.css`、`src/web/styles/conversation.css` | 延续原生色彩与原装多成员输入框；补齐左栏 `Mate（默认）` 挂载树、整栏折叠过渡、跨窗流转/交回回执卡及结构化步骤轨样式。 |
 | **数据库 Schema** | `src/server/db.ts` | 新增/扩展 `workmates` 归属模型（`source_thread_id`、`is_default_main`、自定义名称与承接成员）、`v2_tasks`（第 142 行附近）的 `workmate_id` 隔离键、跨窗投递收件队列与督办巡检状态表。 |
 | **任务状态机与并发防撞** | [src/server/tasks-fsm.ts](../src/server/tasks-fsm.ts#L478-L506) | 支持同 `workmate_id` 下多任务卡独立并行调度、`queue / interrupt_and_steer` 投递状态机、规范路径写租约与 `base_sha256` 冲突保留保护、以及完结验收触发与返工熔断。 |
 | **定时与督办时钟** | [src/server/scheduler.ts](../src/server/scheduler.ts#L6-L36) | 复用 15 秒 tick 与 `intervalSeconds` 时钟判定，驱动无变动跳过检查与盯盘巡检触发。 |

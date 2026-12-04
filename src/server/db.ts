@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isExcludedClaudeVps, type MemberCapabilities, type MemberRecord } from '../shared/types.js';
+import { DEFAULT_MATE_TITLE, isExcludedClaudeVps, type MemberCapabilities, type MemberRecord } from '../shared/types.js';
 
 export class DuolaWorkDatabase {
   public readonly sqlite: DatabaseSync;
@@ -501,6 +501,11 @@ export class DuolaWorkDatabase {
         updated_at TEXT NOT NULL
       );
     `);
+
+    this.sqlite.prepare(`
+      UPDATE v2_threads SET title = ?
+      WHERE title = '主 Mate' AND id IN (SELECT thread_id FROM v2_workmates WHERE is_default = 1)
+    `).run(DEFAULT_MATE_TITLE);
 
     if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('v2_dispatch_attempts') WHERE name='inference_json'").get()) {
       this.sqlite.exec('ALTER TABLE v2_dispatch_attempts ADD COLUMN inference_json TEXT');

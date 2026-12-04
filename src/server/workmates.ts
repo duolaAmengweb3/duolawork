@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { isExcludedClaudeVps, type MemberRecord, type TaskRecord, type WorkMateFlowMode, type WorkMateFlowRecord, type WorkMateRecord, type WorkMateWatchRecord } from '../shared/types.js';
+import { DEFAULT_MATE_TITLE, isExcludedClaudeVps, type MemberRecord, type TaskRecord, type WorkMateFlowMode, type WorkMateFlowRecord, type WorkMateRecord, type WorkMateWatchRecord } from '../shared/types.js';
 import type { DuolaWorkDatabase } from './db.js';
 import { computeMessageRevision } from './handoff.js';
 import type { SpaceStore } from './space.js';
@@ -150,7 +150,7 @@ export class WorkMateEngine {
     const mainThreadId = this.mainThreadId(threadId);
     const main = this.threads.getThread(mainThreadId);
     if (!main || main.status !== 'active') throw new Error('主会话不存在或已归档');
-    const title = input.isDefault ? '主 Mate' : input.title?.trim().slice(0, 100);
+    const title = input.isDefault ? DEFAULT_MATE_TITLE : input.title?.trim().slice(0, 100);
     if (!title) throw new Error('请填写 Mate 名称');
     return this.db.inTransaction(() => {
       if (input.isDefault) {

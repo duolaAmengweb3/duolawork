@@ -173,6 +173,8 @@ export interface ThreadRecord {
   updatedAt: string;
 }
 
+export const DEFAULT_MATE_TITLE = 'Mate（默认）';
+
 export interface WorkMateRecord {
   thread: ThreadRecord;
   mainThreadId: string;
