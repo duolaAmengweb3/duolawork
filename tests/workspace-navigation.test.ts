@@ -91,7 +91,7 @@ test('Revisits show the right conversation and materials, including while live c
     const page = await browser.newPage({ viewport: { width: 1360, height: 920 } });
     page.setDefaultTimeout(8000);
     const chat = page.locator('.messages-scroll');
-    const recent = page.getByTestId('space-recent-section');
+    const recent = page.getByTestId('space-material-list');
     const open = async (label: string) => {
       await page
         .locator('.channel-open-btn')

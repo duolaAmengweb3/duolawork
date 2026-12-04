@@ -351,7 +351,7 @@ test('SPACE-AGENT-03: Remote ExecutionNodeRunner hydrates localPath and transfer
   }
 });
 
-test('SPACE-UI-04: Two-section Collaboration Space UI sorts top section by updatedAt DESC (saved or edited) and drills into/back out of nested folders in bottom manager', async () => {
+test('SPACE-UI-04: Materials render once, truncate in a narrow pane and switch to folders', async () => {
   const { chromium } = await import('playwright');
   const tmpDir = createTempDir('dw2-space-ui-');
   const staticWebDir = path.resolve(process.cwd(), 'dist', 'web');
@@ -384,15 +384,16 @@ test('SPACE-UI-04: Two-section Collaboration Space UI sorts top section by updat
     });
 
     const thread = app.threads.createThread({
-      title: '资料区双分区验证',
+      title: '资料区验收',
       activeOwnerMemberId: 'mem_ui_space'
     });
     const fParent = app.space.ensureFolderPath(thread.id, '研究归档');
     const fChild = app.space.ensureFolderPath(thread.id, '研究归档/图表');
 
+    const longTitle = '季度合作项目研究归档与执行复盘暨跨部门交付说明完整版.md';
     const olderDoc = app.space.createDocument({
       threadId: thread.id,
-      title: '较早文档.md',
+      title: longTitle,
       content: '# 较早版本',
       folderId: fChild.id
     });
@@ -410,45 +411,113 @@ test('SPACE-UI-04: Two-section Collaboration Space UI sorts top section by updat
 
     const { url } = await app.listen(0, '127.0.0.1');
     const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+    await page.addInitScript(() => {
+      localStorage.setItem('dw2-column-width-space', '340');
+      localStorage.setItem('dw2-theme', 'light');
+    });
     await page.goto(url, { waitUntil: 'networkidle' });
-    await page.getByTestId('space-recent-section').waitFor();
-
-    // 1. Top chronological section: latest-data.csv MUST appear before 较早文档.md
-    const initialOrder = await page
-      .getByTestId('space-recent-section')
-      .locator('.material-row')
-      .evaluateAll((els) => els.map((el) => el.getAttribute('data-item-id')));
-    assert.equal(initialOrder.length, 2);
+    const panel = page.locator('#workbench-space');
+    const materials = page.getByTestId('space-material-list');
+    const rows = materials.locator('.material-row');
+    const recent = panel.getByRole('button', { name: '最近', exact: true });
+    const directory = panel.getByRole('button', { name: '目录', exact: true });
+    await materials.waitFor();
+    assert.equal(await recent.getAttribute('aria-pressed'), 'true');
+    assert.ok(Math.abs((await panel.boundingBox())!.width - 340) < 2);
+    const initialOrder = await rows.evaluateAll(els => els.map(el => el.getAttribute('data-item-id')));
+    assert.equal(await panel.locator('.material-row').count(), 2);
     assert.notEqual(initialOrder[0], olderDoc.id, 'newer CSV should be first initially');
+    const metrics = await rows.last().locator('.material-item-title').evaluate(el => {
+      const style = getComputedStyle(el);
+      return { whiteSpace: style.whiteSpace, overflow: style.textOverflow, clipped: el.scrollWidth > el.clientWidth };
+    });
+    assert.deepEqual(metrics, { whiteSpace: 'nowrap', overflow: 'ellipsis', clipped: true });
+    assert.equal(await rows.last().locator('.material-item-title').getAttribute('title'), longTitle);
+    assert.equal(await materials.evaluate(el => el.scrollWidth > el.clientWidth), false);
+    const oldDocActions = rows.last().getByRole('button', { name: `操作资料 ${longTitle}` });
+    assert.equal(await oldDocActions.evaluate(el => getComputedStyle(el.parentElement!).opacity), '0');
+    await oldDocActions.focus();
+    assert.equal(await oldDocActions.evaluate(el => getComputedStyle(el.parentElement!).opacity), '1');
+    await oldDocActions.blur();
 
-    // 2. Bottom Document Manager: drill into 研究归档 -> 图表 -> verify 较早文档.md -> back -> root
-    const manager = page.getByTestId('space-manager-section');
-    await manager.locator('.material-folder-open', { hasText: '研究归档' }).click();
+    const screenshots = process.env.DUOLAWORK_SPACE_SCREENSHOTS;
+    if (screenshots) {
+      fs.mkdirSync(screenshots, { recursive: true });
+      await page.mouse.move(400, 180);
+      await panel.screenshot({ path: path.join(screenshots, 'materials-recent-light.png'), animations: 'disabled' });
+      await page.locator('.comm-theme-toggle').click();
+      await page.locator('html.dark').waitFor({ state: 'attached' });
+      await panel.screenshot({ path: path.join(screenshots, 'materials-recent-dark.png'), animations: 'disabled' });
+      await page.locator('.comm-theme-toggle').click();
+    }
+
+    await oldDocActions.press('Enter');
+    await panel.locator('.chat-context-menu').getByRole('button', { name: '置顶', exact: true }).click();
+    await rows.first().locator('.material-pin-badge').waitFor();
+    assert.equal(await rows.first().getAttribute('data-item-id'), olderDoc.id);
+    await rows.first().getByRole('button', { name: `操作资料 ${longTitle}` }).press('Enter');
+    await panel.locator('.chat-context-menu').getByRole('button', { name: '取消置顶', exact: true }).click();
+    await rows.last().getByText(longTitle, { exact: true }).waitFor();
+
+    // Filtering still uses the same list.
+    await panel.getByRole('button', { name: '筛选资料类型' }).click();
+    await panel.locator('.chat-context-menu').getByRole('button', { name: '文件', exact: true }).click();
+    assert.equal(await materials.getAttribute('data-view'), 'search');
+    assert.equal(await rows.count(), 1);
+    await panel.getByRole('button', { name: '清除筛选' }).click();
+    assert.equal(await rows.count(), 2);
+
+    await directory.click();
+    await materials.locator('.material-folder-open', { hasText: '研究归档' }).click();
     await page.getByTestId('space-folder-nav').waitFor();
-    await manager.locator('.material-item-title', { hasText: 'latest-data.csv' }).waitFor();
-    await manager.locator('.material-folder-open', { hasText: '图表' }).click();
-    await manager.locator('.material-item-title', { hasText: '较早文档.md' }).waitFor();
+    await materials.locator('.material-item-title', { hasText: 'latest-data.csv' }).waitFor();
+    assert.deepEqual(await materials.locator(':scope > div').evaluateAll(children =>
+      children.map(child => child.hasAttribute('data-folder-id'))), [true, false]);
+    if (screenshots) {
+      await page.mouse.move(400, 180);
+      await panel.screenshot({ path: path.join(screenshots, 'materials-folders-light.png'), animations: 'disabled' });
+    }
+    await materials.locator('.material-folder-open', { hasText: '图表' }).click();
+    await materials.getByText(longTitle, { exact: true }).waitFor();
 
-    // Edit 较早文档.md -> save -> return to list -> verify 较早文档.md jumps to #1 in Top Chronological Section!
-    await manager.locator('.material-item-title', { hasText: '较早文档.md' }).click();
+    await materials.getByText(longTitle, { exact: true }).click();
     await page.getByRole('button', { name: '编辑', exact: true }).click();
     await page.locator('textarea[aria-label="文稿编辑器"]').fill('# 刚刚编辑后的最新版本');
     await page.getByRole('button', { name: '保存修改' }).click();
     await page.waitForSelector('.space-detail-heading small:has-text("文档 · v2")');
     await page.getByRole('button', { name: '返回列表' }).click();
-
-    const updatedOrder = await page
-      .getByTestId('space-recent-section')
-      .locator('.material-row')
-      .evaluateAll((els) => els.map((el) => el.getAttribute('data-item-id')));
-    assert.equal(updatedOrder[0], olderDoc.id, 'newly edited nested document MUST jump to #1 in chronological recent section');
-
-    // Navigate back up one level (图表 -> 研究归档) and then back to 根目录
+    await recent.click();
+    assert.equal(await rows.first().getAttribute('data-item-id'), olderDoc.id);
+    await rows.first().getByRole('button', { name: '打开文件夹 研究归档/图表' }).click();
+    assert.equal(await directory.getAttribute('aria-pressed'), 'true');
     await page.getByRole('button', { name: '返回上一级文件夹' }).click();
-    await manager.locator('.material-folder-open', { hasText: '图表' }).waitFor();
+    await materials.locator('.material-folder-open', { hasText: '图表' }).waitFor();
     await page.getByRole('button', { name: '根目录' }).click();
-    await manager.locator('.material-folder-open', { hasText: '研究归档' }).waitFor();
+    await materials.locator('.material-folder-open', { hasText: '研究归档' }).waitFor();
     assert.equal(await page.getByTestId('space-folder-nav').count(), 0);
+
+    await materials.locator('.material-folder-open', { hasText: '研究归档' }).click();
+    const newMaterial = panel.getByRole('button', { name: '新建资料' });
+    await newMaterial.click();
+    const createMenu = panel.locator('.chat-context-menu');
+    assert.deepEqual(await createMenu.getByRole('button').allTextContents(), ['新建文档', '上传文件', '新建文件夹', '添加链接']);
+    await createMenu.getByRole('button', { name: '新建文件夹' }).click();
+    await panel.getByPlaceholder('文件夹名称').fill('上传验收');
+    await panel.getByRole('button', { name: '确认' }).click();
+    const location = panel.getByTestId('space-folder-nav');
+    await location.getByRole('button', { name: '上传验收' }).waitFor();
+    assert.equal(await location.getByRole('button', { name: '上传验收' }).getAttribute('aria-current'), 'location');
+    await newMaterial.click();
+    const chooserEvent = page.waitForEvent('filechooser');
+    await createMenu.getByRole('button', { name: '上传文件' }).click();
+    const chooser = await chooserEvent;
+    const binary = Buffer.from([0, 0x80, 0xff, 0x41]);
+    await chooser.setFiles({ name: 'fixture.bin', mimeType: 'application/octet-stream', buffer: binary });
+    await materials.getByText('fixture.bin', { exact: true }).waitFor();
+    const file = app.space.listSpace(thread.id).items.find(item => item.title === 'fixture.bin');
+    assert.ok(file);
+    assert.equal(app.space.getFolderPath(thread.id, file.folderId), '研究归档/上传验收');
+    assert.deepEqual(fs.readFileSync(app.space.getFileWithPath(file.id)!.absPath), binary);
   } finally {
     await browser.close();
     await app.close();
@@ -683,10 +752,14 @@ test('SPACE-REF-06: Clickable file, folder, and bare URL references in chat jump
     await page.locator(`[data-space-ref-item="document:${doc.id}"]`).click();
     await page.locator('.space-detail-heading h2', { hasText: '执行方案.md' }).waitFor();
 
-    // 5. Clicking **`研究归档/`** jumps straight into that folder in the bottom Document Manager
+    // A folder reference clears the current search and opens the directory view.
+    await page.getByRole('button', { name: '返回列表' }).click();
+    await page.getByRole('textbox', { name: '搜索协作空间资料' }).fill('执行方案');
     await page.locator(`[data-space-ref-folder="${fParent.id}"]`).click();
     await page.getByTestId('space-folder-nav').waitFor();
-    await page.getByTestId('space-manager-section').locator('.material-folder-open', { hasText: '图表' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: '目录', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.getByRole('textbox', { name: '搜索协作空间资料' }).inputValue(), '');
+    await page.getByTestId('space-material-list').locator('.material-folder-open', { hasText: '图表' }).waitFor();
   } finally {
     await browser.close();
     await app.close();

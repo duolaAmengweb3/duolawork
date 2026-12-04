@@ -127,7 +127,7 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await results.getByRole('listitem').filter({ hasText: '协作转发' }).getByText('已完成', { exact: true }).waitFor();
 
     const sharedSpace = page.getByRole('complementary', { name: '协作空间' });
-    await sharedSpace.getByTestId('space-recent-section').getByText('共享文档.md', { exact: true }).click();
+    await sharedSpace.getByTestId('space-material-list').getByText('共享文档.md', { exact: true }).click();
     await sharedSpace.getByText('共享初稿', { exact: true }).waitFor();
     await sharedSpace.getByRole('button', { name: '编辑', exact: true }).click();
     const editor = sharedSpace.getByRole('textbox', { name: '文稿编辑器' });
@@ -389,18 +389,18 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     assert.equal(await page.locator('text=新对话 3-文稿.md').count(), 0, 'Empty thread must not pre-create empty .md');
 
     // 3. Collaboration Space: add link, quote to ReferenceChip pill, move to Trash + Undo restore, collapse/expand
-    await page.getByRole('button', { name: '添加资料' }).click();
+    await page.getByRole('button', { name: '新建资料' }).click();
     await page.getByRole('button', { name: '添加链接' }).click();
     await page.getByPlaceholder('链接标题').fill('参考文档');
     await page.getByPlaceholder('https://...').fill('https://example.com');
     await page.getByRole('button', { name: '确认' }).click();
     await page.waitForSelector('text=参考文档');
 
-    await page.getByTestId('space-recent-section').getByRole('button', { name: '操作资料 参考文档' }).click();
+    await page.getByTestId('space-material-list').getByRole('button', { name: '操作资料 参考文档' }).press('Enter');
     await page.getByRole('button', { name: '引用到对话' }).click();
     await page.waitForSelector('button[aria-label="移除引用 参考文档"]');
 
-    await page.getByTestId('space-recent-section').getByRole('button', { name: '操作资料 参考文档' }).click();
+    await page.getByTestId('space-material-list').getByRole('button', { name: '操作资料 参考文档' }).press('Enter');
     await page.getByRole('button', { name: '移到回收站' }).click();
     await page.waitForSelector('button:has-text("撤销")');
     await page.getByRole('button', { name: '撤销' }).click();
@@ -417,7 +417,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.waitForSelector('text=连接器改造说明.md');
     assert.ok(
       await page
-        .getByTestId('space-recent-section')
+        .getByTestId('space-material-list')
         .locator('.material-item-title:has-text("连接器改造说明.md")')
         .isVisible()
     );
@@ -432,7 +432,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /连接器架构整理/ }).first().click();
     const openOriginal = page
-      .getByTestId('space-recent-section')
+      .getByTestId('space-material-list')
       .locator('.material-item-title', { hasText: original.title });
     await openOriginal.click();
     await page.locator('.space-detail-heading h2', { hasText: original.title }).waitFor();
@@ -449,7 +449,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
       await route.continue();
     });
     await page
-      .getByTestId('space-recent-section')
+      .getByTestId('space-material-list')
       .locator('.material-item-title', { hasText: second.title })
       .click();
     await entered;
@@ -465,7 +465,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.unrouteAll({ behavior: 'wait' });
     await page.getByRole('button', { name: '返回列表' }).click();
     await page
-      .getByTestId('space-recent-section')
+      .getByTestId('space-material-list')
       .locator('.material-item-title', { hasText: second.title })
       .click();
     await page.getByRole('button', { name: '编辑', exact: true }).click();
@@ -771,12 +771,13 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
 
     // 5. Space Materials: folder create/rename/delete, text preview, invalid link toast, Resources toggle OFF
     await page.locator('.space-tabs button:has-text("资料")').click();
-    await page.getByRole('button', { name: '添加资料' }).click();
+    await page.getByRole('button', { name: '新建资料' }).click();
     await page.getByRole('button', { name: '新建文件夹' }).click();
     await page.getByPlaceholder('文件夹名称').fill('素材目录');
     await page.getByRole('button', { name: '确认' }).click();
-    await page.waitForSelector('text=素材目录');
-    await page.getByRole('button', { name: '管理文件夹 素材目录' }).click();
+    await page.getByTestId('space-folder-nav').getByRole('button', { name: '素材目录' }).waitFor();
+    await page.getByRole('button', { name: '返回上一级文件夹' }).click();
+    await page.getByRole('button', { name: '管理文件夹 素材目录' }).press('Enter');
     await page.getByRole('button', { name: '删除文件夹' }).click();
     await page.waitForTimeout(150);
 
@@ -789,12 +790,12 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     });
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /已重命名对话/ }).click();
-    await page.getByTestId('space-recent-section').locator('.material-item-title:has-text("preview-notes.txt")').click();
+    await page.getByTestId('space-material-list').locator('.material-item-title:has-text("preview-notes.txt")').click();
     await page.waitForSelector('.material-file-text:has-text("文本预览测试内容_12345")');
     await page.getByRole('button', { name: '返回列表' }).click();
 
     // Create document -> edit v2 -> version history -> quote to chat -> pin/rename/move/open folder/back/trash/restore/permanent delete!
-    await page.getByRole('button', { name: '添加资料' }).click();
+    await page.getByRole('button', { name: '新建资料' }).click();
     await page.getByRole('button', { name: '新建文档' }).click();
     await page.getByPlaceholder('文档名称（如：产品方案.md）').fill('初稿文档.md');
     await page.getByPlaceholder('初始正文内容（可选）').fill('# 初稿内容');
@@ -810,35 +811,39 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await page.getByRole('button', { name: '移除引用 初稿文档.md' }).click();
     await page.getByRole('button', { name: '返回列表' }).click();
 
-    await page.getByRole('button', { name: '添加资料' }).click();
+    await page.getByRole('button', { name: '新建资料' }).click();
     await page.getByRole('button', { name: '新建文件夹', exact: true }).click();
     await page.getByPlaceholder('文件夹名称').fill('分类夹');
     await page.getByRole('button', { name: '确认' }).click();
-    await page.waitForSelector('.material-folder-open:has-text("分类夹")');
+    await page.getByTestId('space-folder-nav').getByRole('button', { name: '分类夹' }).waitFor();
+    await page.getByRole('button', { name: '最近', exact: true }).click();
 
-    await page.getByTestId('space-recent-section').getByRole('button', { name: '操作资料 初稿文档.md' }).click();
+    await page.getByTestId('space-material-list').getByRole('button', { name: '操作资料 初稿文档.md' }).press('Enter');
     await page.locator('.chat-context-menu button:has-text("置顶")').click();
-    await page.waitForSelector('.material-shortcuts:has-text("初稿文档.md")');
+    await page.getByTestId('space-material-list').locator('.material-row').filter({ hasText: '初稿文档.md' })
+      .locator('.material-pin-badge').waitFor();
 
-    await page.getByTestId('space-recent-section').getByRole('button', { name: '操作资料 初稿文档.md' }).click();
+    await page.getByTestId('space-material-list').getByRole('button', { name: '操作资料 初稿文档.md' }).press('Enter');
     await page.locator('.chat-context-menu button:has-text("重命名")').click();
     await page.locator('.dw-inline-panel input.dw-input').fill('终稿文档.md');
     await page.getByRole('button', { name: '保存', exact: true }).click();
-    await page.getByTestId('space-recent-section').locator('.material-item-title:has-text("终稿文档.md")').waitFor();
+    await page.getByTestId('space-material-list').locator('.material-item-title:has-text("终稿文档.md")').waitFor();
 
-    await page.getByTestId('space-recent-section').getByRole('button', { name: '操作资料 终稿文档.md' }).click();
+    await page.getByTestId('space-material-list').getByRole('button', { name: '操作资料 终稿文档.md' }).press('Enter');
     await page.locator('.chat-context-menu button:has-text("取消置顶")').click();
-    await page.getByTestId('space-recent-section').getByRole('button', { name: '操作资料 终稿文档.md' }).click();
+    await page.getByTestId('space-material-list').getByRole('button', { name: '操作资料 终稿文档.md' }).press('Enter');
     await page.locator('.chat-context-menu button:has-text("移动到文件夹")').click();
     await page.locator('.dw-inline-panel button:has-text("/ 分类夹")').click();
-    // Drill into folder in Document Manager section, verify item & back navigation!
-    await page.getByTestId('space-manager-section').locator('.material-folder-open:has-text("分类夹")').click();
+    // The folder label in Recent opens the destination directory directly.
+    await page.getByTestId('space-material-list').locator('.material-row').filter({ hasText: '终稿文档.md' })
+      .getByRole('button', { name: '打开文件夹 分类夹' }).click();
     await page.getByTestId('space-folder-nav').waitFor();
-    await page.getByTestId('space-manager-section').locator('.material-item-title:has-text("终稿文档.md")').waitFor();
+    await page.getByTestId('space-material-list').locator('.material-item-title:has-text("终稿文档.md")').waitFor();
     await page.getByRole('button', { name: '返回上一级文件夹' }).click();
-    await page.getByTestId('space-manager-section').locator('.material-folder-open:has-text("分类夹")').waitFor();
+    await page.getByTestId('space-material-list').locator('.material-folder-open:has-text("分类夹")').waitFor();
 
-    await page.getByTestId('space-recent-section').getByRole('button', { name: '操作资料 终稿文档.md' }).click();
+    await page.getByRole('button', { name: '最近', exact: true }).click();
+    await page.getByTestId('space-material-list').getByRole('button', { name: '操作资料 终稿文档.md' }).press('Enter');
     await page.locator('.chat-context-menu button:has-text("移到回收站")').click();
     await page.waitForSelector('.space-undo:has-text("已移入回收站：终稿文档.md")');
     await page.locator('.material-trash').click();
@@ -847,7 +852,7 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await page.getByRole('button', { name: '返回列表' }).click();
     await page.waitForSelector('.material-item-title:has-text("终稿文档.md")');
 
-    await page.getByRole('button', { name: '操作资料 终稿文档.md' }).click();
+    await page.getByRole('button', { name: '操作资料 终稿文档.md' }).press('Enter');
     await page.locator('.chat-context-menu button:has-text("移到回收站")').click();
     await page.locator('.material-trash').click();
     await page.locator('.space-trash-row', { hasText: '终稿文档.md' }).getByRole('button', { name: '彻底删除' }).click();
@@ -857,7 +862,7 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
 
     // Task association check on thread1 (has 3 scheduled tasks), then switch back to thread2
     await page.getByRole('button', { name: /主测试对话/ }).click();
-    await page.getByRole('button', { name: '添加资料' }).click();
+    await page.getByRole('button', { name: '新建资料' }).click();
     await page.getByRole('button', { name: '新建文档' }).click();
     await page.getByPlaceholder('文档名称（如：产品方案.md）').fill('关联素材.md');
     await page.getByRole('button', { name: '确认' }).click();
@@ -868,7 +873,7 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await page.getByRole('button', { name: /已重命名对话/ }).click();
 
     // Invalid link surfaces error notice
-    await page.getByRole('button', { name: '添加资料' }).click();
+    await page.getByRole('button', { name: '新建资料' }).click();
     await page.getByRole('button', { name: '添加链接' }).click();
     await page.getByPlaceholder('链接标题').fill('坏链接');
     await page.getByPlaceholder('https://...').fill('ftp://invalid-scheme');

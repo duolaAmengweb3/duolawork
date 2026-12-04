@@ -39,6 +39,7 @@ import {
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Table2,
   Trash2,
   UploadCloud,
   Users,
@@ -152,7 +153,18 @@ function itemIcon(item: SpaceItemView) {
   if (item.previewKind === 'image') return Image;
   if (item.previewKind === 'video') return Film;
   if (item.previewKind === 'audio') return Music;
+  if (isSpreadsheet(item)) return Table2;
   return File;
+}
+
+function isSpreadsheet(item: SpaceItemView) {
+  return /\.(csv|tsv|xlsx?|ods)$/i.test(item.title);
+}
+
+function itemTone(item: SpaceItemView) {
+  if (item.kind !== 'file') return item.kind;
+  if (item.previewKind === 'image') return 'image';
+  return isSpreadsheet(item) ? 'table' : 'file';
 }
 
 function kindLabel(item: SpaceItemView, locale: Locale): string {
@@ -163,6 +175,7 @@ function kindLabel(item: SpaceItemView, locale: Locale): string {
   if (item.previewKind === 'pdf') return `PDF · ${formatBytes(item.sizeBytes)}`;
   if (item.previewKind === 'video') return `${en ? 'Video' : '视频'} · ${formatBytes(item.sizeBytes)}`;
   if (item.previewKind === 'audio') return `${en ? 'Audio' : '音频'} · ${formatBytes(item.sizeBytes)}`;
+  if (isSpreadsheet(item)) return `${item.title.split('.').at(-1)?.toUpperCase()} · ${formatBytes(item.sizeBytes)}`;
   return formatBytes(item.sizeBytes);
 }
 
@@ -222,7 +235,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
   const [kindFilter, setKindFilter] = useState<'' | SpaceItemKind>('');
   const [filterMenuOpen, setFilterMenuOpen] = useState<boolean>(false);
   const [addMenuOpen, setAddMenuOpen] = useState<boolean>(false);
-  const [expandedRecent, setExpandedRecent] = useState<boolean>(false);
+  const [materialView, setMaterialView] = useState<'recent' | 'directory'>('recent');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [rowMenuKey, setRowMenuKey] = useState<string | null>(null);
   const [folderMenuId, setFolderMenuId] = useState<string | null>(null);
@@ -270,6 +283,10 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
   const [editingWsPath, setEditingWsPath] = useState<boolean>(false);
   const [wsPathInput, setWsPathInput] = useState<string>('');
   const [confirmPurgeKey, setConfirmPurgeKey] = useState<string | null>(null);
+  const activeThreadIdRef = useRef(thread?.id);
+  useLayoutEffect(() => {
+    activeThreadIdRef.current = thread?.id;
+  }, [thread?.id]);
   const resourcesVisible = tab === 'resources' && duolabaseStatus.enabled && duolabaseStatus.hasToken;
   type ConnectorSummary = {id: string; name?: string; provider?: string; toolCount?: number; status?: string};
   const {data: service, read: readService} = useViewData<{systemInfo?: {connectorCount?: number; vaultCount?: number}}>(
@@ -298,12 +315,13 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
     return items.find((i) => i.kind === selection.kind && i.id === selection.id) ?? null;
   }, [items, selection]);
 
-  useEffect(() => {
-    if (focusFolderRequest) {
-      setShowTrash(false);
-      setActiveFolderId(focusFolderRequest.folderId);
-    }
-  }, [focusFolderRequest]);
+  const openFolder = useCallback((folderId: string | null) => {
+    setShowTrash(false);
+    setQuery('');
+    setKindFilter('');
+    setMaterialView('directory');
+    setActiveFolderId(folderId);
+  }, []);
 
   useEffect(() => {
     setShowTrash(false);
@@ -312,14 +330,22 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
     setMoveTarget(null);
     setRowMenuKey(null);
     setFolderMenuId(null);
+    setQuery('');
+    setKindFilter('');
+    setFilterMenuOpen(false);
+    setAddMenuOpen(false);
     setActiveFolderId(null);
-    setExpandedRecent(false);
+    setMaterialView('recent');
     setWsSubpath('');
     setEditingWsPath(false);
     setUndoTrash(null);
     setLinkPickerOpen(false);
     setConfirmPurgeKey(null);
   }, [thread?.id]);
+
+  useEffect(() => {
+    if (focusFolderRequest) openFolder(focusFolderRequest.folderId);
+  }, [focusFolderRequest, openFolder]);
 
   useEffect(() => {
     if (!undoTrash) return;
@@ -472,7 +498,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
             name: file.name,
             mimeType: file.type || 'application/octet-stream',
             dataBase64: base64,
-            folderId: activeFolderId
+            folderId: destinationFolderId
           })
         });
         if (!res.ok) {
@@ -513,11 +539,14 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
       const res = await fetch(`/api/v2/threads/${encodeURIComponent(thread.id)}/space/folders`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, parentFolderId: activeFolderId })
+        body: JSON.stringify({ title, parentFolderId: destinationFolderId })
       });
       if (res.ok) {
+        const { folder } = await res.json() as { folder: SpaceFolderRecord };
+        if (activeThreadIdRef.current !== thread.id) return;
         setCreateMode(null);
         await onRefreshSpace();
+        if (activeThreadIdRef.current === thread.id) openFolder(folder.id);
       } else {
         const err = await res.json().catch(() => ({}));
         onNotify(err.message || L('新建文件夹失败', 'Failed to create folder'));
@@ -532,7 +561,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
         body: JSON.stringify({
           title,
           content: draftNote || `# ${title.replace(/\.md$/i, '')}\n\n`,
-          folderId: activeFolderId
+          folderId: destinationFolderId
         })
       });
       if (res.ok) {
@@ -558,7 +587,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
           title,
           url: draftUrl.trim(),
           note: draftNote.trim(),
-          folderId: activeFolderId
+          folderId: destinationFolderId
         })
       });
       if (res.ok) {
@@ -693,9 +722,13 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
   };
 
   const searching = Boolean(query.trim() || kindFilter);
+  const recentItems = useMemo(() => [...items].sort((a, b) =>
+    Number(Boolean(b.pinnedAt)) - Number(Boolean(a.pinnedAt)) ||
+    b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt)
+  ), [items]);
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return items.filter((it) => {
+    return recentItems.filter((it) => {
       if (kindFilter && it.kind !== kindFilter) return false;
       if (!q) return true;
       return (
@@ -704,7 +737,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
         (it.url || '').toLowerCase().includes(q)
       );
     });
-  }, [items, query, kindFilter]);
+  }, [recentItems, query, kindFilter]);
 
   const folderById = useMemo(() => {
     const map = new Map<string, SpaceFolderRecord>();
@@ -732,20 +765,13 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
     () => (activeFolderId && folderById.has(activeFolderId) ? activeFolderId : null),
     [activeFolderId, folderById]
   );
+  const destinationFolderId = materialView === 'directory' ? effectiveActiveFolderId : null;
 
   useEffect(() => {
-    if (activeFolderId && !folderById.has(activeFolderId)) {
+    if (props.materialsState === 'ready' && activeFolderId && !folderById.has(activeFolderId)) {
       setActiveFolderId(null);
     }
-  }, [activeFolderId, folderById]);
-
-  // Top section: strictly chronological (updatedAt DESC) across all folders so newly saved or edited items are found immediately.
-  const recentItems = useMemo(() => {
-    return [...items].sort((a, b) => {
-      const cmp = b.updatedAt.localeCompare(a.updatedAt);
-      return cmp !== 0 ? cmp : b.createdAt.localeCompare(a.createdAt);
-    });
-  }, [items]);
+  }, [activeFolderId, folderById, props.materialsState]);
 
   const childrenFoldersByParent = useMemo(() => {
     const map = new Map<string | null, SpaceFolderRecord[]>();
@@ -776,18 +802,11 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
   );
 
   const currentFolderItems = useMemo(() => {
-    return items
-      .filter((it) => {
-        const fid = it.folderId && folderById.has(it.folderId) ? it.folderId : null;
-        return fid === effectiveActiveFolderId;
-      })
-      .sort((a, b) => {
-        if (Boolean(a.pinnedAt) !== Boolean(b.pinnedAt)) {
-          return a.pinnedAt ? -1 : 1;
-        }
-        return b.updatedAt.localeCompare(a.updatedAt);
-      });
-  }, [items, folderById, effectiveActiveFolderId]);
+    return recentItems.filter((it) => {
+      const fid = it.folderId && folderById.has(it.folderId) ? it.folderId : null;
+      return fid === effectiveActiveFolderId;
+    });
+  }, [recentItems, folderById, effectiveActiveFolderId]);
 
   const folderEntryCountById = useMemo(() => {
     const counts = new Map<string, number>();
@@ -846,19 +865,17 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
 
   const conflictVersionsCount = versions.filter((v) => v.branchKind === 'conflict_branch').length;
 
-  const renderItemRow = (
-    item: SpaceItemView,
-    opts?: { showFolderChip?: boolean; showTime?: boolean; keyPrefix?: string }
-  ) => {
+  const renderItemRow = (item: SpaceItemView, showFolder: boolean) => {
     const Icon = itemIcon(item);
-    const key = `${opts?.keyPrefix ?? 'dir'}:${item.kind}:${item.id}`;
+    const key = `${item.kind}:${item.id}`;
     const menuOpen = rowMenuKey === key;
-    const folderLabel = item.folderId ? folderPathById.get(item.folderId) || '' : '';
-    const timeLabel = opts?.showTime !== false ? formatSpaceTime(item.updatedAt) : '';
+    const folderLabel = showFolder && item.folderId ? folderPathById.get(item.folderId) : '';
+    const canPopOut = item.kind !== 'link';
     return (
       <div
         key={key}
-        className="material-row group flex items-start rounded-lg px-1.5 py-1 transition-colors hover:bg-muted/60 focus-within:bg-muted/60"
+        className="material-row"
+        data-menu-open={menuOpen}
         data-item-id={item.id}
         data-item-kind={item.kind}
       >
@@ -868,44 +885,61 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
             setDocEditing(false);
             onSelectItem({ kind: item.kind, id: item.id });
           }}
-          className="material-item-open flex min-w-0 flex-1 items-start gap-2.5 p-1 text-left"
-          title={`${item.title} · ${kindLabel(item, locale)}${folderLabel ? ` · ${L('目录：', 'Folder: ')}${folderLabel}` : ''}`}
+          className="material-item-open flex w-full min-w-0 items-center gap-2 text-left"
+          title={item.title}
         >
-          <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-muted-foreground">
-            <Icon size={13.5} />
+          <span className="material-icon" data-tone={itemTone(item)} aria-hidden="true">
+            <Icon size={13} />
           </span>
-          <span className="material-item-title block min-w-0 flex-1">
-            <span className="block break-words text-[12.5px] font-medium leading-snug text-foreground">
-              {item.pinnedAt && (
-                <span className="material-pin-badge mr-1 inline-flex align-middle text-info-foreground" title={L('已置顶', 'Pinned')}>
-                  <Pin size={10} />
-                </span>
-              )}
-              {item.title}
-            </span>
-            <span className="material-item-meta mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
-              <span className="font-mono">{kindLabel(item, locale)}</span>
-              {opts?.showFolderChip && folderLabel && (
-                <span
-                  className="material-folder-chip inline-flex max-w-[130px] items-center gap-1 truncate rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground"
-                  title={folderLabel}
-                >
-                  <Folder size={9} className="shrink-0" />
-                  <span className="truncate">{folderLabel}</span>
-                </span>
-              )}
-              {item.taskId && <span>· {L('任务产物', 'Deliverable')}</span>}
-              {timeLabel && <span className="font-mono">· {timeLabel}</span>}
-            </span>
+          {item.pinnedAt && (
+            <Pin size={11} className="material-pin-badge shrink-0 text-info-foreground" aria-label={L('已置顶', 'Pinned')} />
+          )}
+          <span className="material-item-title min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title={item.title}>
+            {item.title}
           </span>
         </button>
 
-        <div className="relative shrink-0 self-center" onClick={(e) => e.stopPropagation()}>
+        <div className="material-item-meta">
+          <span className="shrink-0">{kindLabel(item, locale)}</span>
+          {item.taskId && <span className="min-w-0 truncate">{L('任务产物', 'Deliverable')}</span>}
+          {folderLabel && (
+            <button type="button" className="material-folder-chip" onClick={() => openFolder(item.folderId)}
+              title={folderLabel} aria-label={L(`打开文件夹 ${folderLabel}`, `Open folder ${folderLabel}`)}>
+              <Folder size={10} className="shrink-0" />
+              <span className="truncate">{folderLabel}</span>
+            </button>
+          )}
+          <time className="material-row-time" dateTime={item.updatedAt}>
+            {formatSpaceTime(item.updatedAt)}
+          </time>
+        </div>
+
+        <div className="material-row-actions" onClick={(e) => e.stopPropagation()}>
+          <button type="button" className="material-action" title={L('引用到对话', 'Cite in Chat')}
+            aria-label={L(`引用 ${item.title}`, `Cite ${item.title}`)}
+            onClick={() => onQuoteToChat(buildQuoteChip(item))}>
+            <Quote size={13} />
+          </button>
+          {canPopOut && (
+            <button type="button" className="material-action" title={L('独立窗口打开', 'Open in Popout')}
+              aria-label={L(`独立窗口打开 ${item.title}`, `Open ${item.title} in Popout`)}
+              onClick={() => void openMaterialPopout({
+                kind: item.kind === 'document' ? 'document' : 'file',
+                id: item.id,
+                threadId: thread?.id,
+                title: item.title,
+                mimeType: item.mimeType,
+                previewKind: item.previewKind
+              })}>
+              <ExternalLink size={13} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setRowMenuKey(menuOpen ? null : key)}
-            className="material-row-menu flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
+            className="material-row-menu material-action"
             aria-label={L(`操作资料 ${item.title}`, `Actions for ${item.title}`)}
+            aria-expanded={menuOpen}
           >
             <MoreHorizontal size={14} />
           </button>
@@ -995,32 +1029,34 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
     return (
       <div
         key={folder.id}
-        className="material-folder-row group relative flex items-center rounded-lg px-1.5 py-0.5 transition-colors hover:bg-muted/60 focus-within:bg-muted/60"
+        className="material-folder-row"
+        data-menu-open={menuOpen}
         data-folder-id={folder.id}
       >
         <button
           type="button"
-          onClick={() => setActiveFolderId(folder.id)}
-          className="material-folder-open flex min-w-0 flex-1 items-center gap-2.5 px-1 py-1.5 text-left"
+          onClick={() => openFolder(folder.id)}
+          className="material-folder-open flex min-w-0 flex-1 items-center gap-2 text-left"
           title={L(`打开文件夹「${folder.title}」`, `Open folder "${folder.title}"`)}
         >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-amber-500/10 text-amber-600 dark:text-amber-400">
-            <Folder size={13.5} />
+          <span className="material-icon" data-tone="folder" aria-hidden="true">
+            <Folder size={13} />
           </span>
           <span className="material-folder-name min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
             {folder.title}
           </span>
-          <Badge variant="secondary" size="sm" className="material-folder-count font-mono text-[10px]">
+          <span className="material-folder-count shrink-0 text-[11px] text-muted-foreground">
             {entryCount > 0 ? L(`${entryCount} 项`, `${entryCount}`) : L('空', 'Empty')}
-          </Badge>
+          </span>
           <ChevronRight size={13} className="material-folder-chevron shrink-0 text-muted-foreground" />
         </button>
 
-        <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
+        <div className="material-row-actions" onClick={(e) => e.stopPropagation()}>
           <button
             type="button"
             onClick={() => setFolderMenuId(menuOpen ? null : folder.id)}
-            className="material-row-menu flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
+            className="material-row-menu material-action"
+            aria-expanded={menuOpen}
             aria-label={L(`管理文件夹 ${folder.title}`, `Manage folder ${folder.title}`)}
           >
             <MoreHorizontal size={14} />
@@ -1031,7 +1067,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                 type="button"
                 onClick={() => {
                   setFolderMenuId(null);
-                  setActiveFolderId(folder.id);
+                  openFolder(folder.id);
                 }}
               >
                 <FolderOpen size={13} />
@@ -1041,7 +1077,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                 type="button"
                 onClick={() => {
                   setFolderMenuId(null);
-                  setActiveFolderId(folder.id);
+                  openFolder(folder.id);
                   setCreateMode('document');
                   setDraftTitle('');
                   setDraftNote('');
@@ -1054,7 +1090,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                 type="button"
                 onClick={() => {
                   setFolderMenuId(null);
-                  setActiveFolderId(folder.id);
+                  openFolder(folder.id);
                   setCreateMode('folder');
                   setDraftTitle('');
                 }}
@@ -1239,6 +1275,13 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
         setFolderMenuId(null);
         setHistoryMenuOpen(false);
       }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        if (addMenuOpen) setAddMenuOpen(false);
+        if (filterMenuOpen) setFilterMenuOpen(false);
+        if (rowMenuKey) setRowMenuKey(null);
+        if (folderMenuId) setFolderMenuId(null);
+      }}
       onDragEnter={(e) => {
         if (tab === 'documents' && !selection && !showTrash) {
           e.preventDefault();
@@ -1393,7 +1436,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
       )}
 
       {/* Content Area */}
-      <div className="space-content">
+      <div className="space-content" data-material-overview={tab === 'documents' && !selection && !showTrash}>
         {showTrash ? (
           <div>
             <div className="space-recycle-heading">
@@ -1728,9 +1771,8 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
             {renderContextSection()}
           </div>
         ) : tab === 'documents' ? (
-          <div className="material-library flex min-h-full flex-col gap-3">
+          <div className="material-library flex min-h-full flex-col gap-2.5">
             {thread && <WorkMateConflicts key={thread.id} threadId={thread.id} conflicts={props.workMateConflicts ?? []} />}
-            {/* Search & Quick Actions Toolbar */}
             <div className="flex items-center gap-1.5">
               <div className="relative flex min-w-0 flex-1 items-center">
                 <Search
@@ -1750,29 +1792,21 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
               </div>
 
               <input ref={fileInputRef} type="file" multiple hidden onChange={(e) => void handleUploadFiles(e)} />
-              <Button
-                variant="outline"
-                size="icon-sm"
-                disabled={!thread || uploading}
-                onClick={() => fileInputRef.current?.click()}
-                aria-label={L('上传文件', 'Upload files')}
-                title={uploading ? L('上传中…', 'Uploading…') : L('上传本地文件', 'Upload local files')}
-              >
-                <Paperclip size={13.5} />
-              </Button>
-
               <div className="relative" onClick={(e) => e.stopPropagation()}>
                 <Button
-                  variant={kindFilter ? 'secondary' : 'outline'}
-                  size="icon-sm"
+                  variant={kindFilter ? 'secondary' : 'ghost'}
+                  size={kindFilter ? 'sm' : 'icon-sm'}
                   onClick={() => {
                     setFilterMenuOpen((o) => !o);
                     setAddMenuOpen(false);
                   }}
                   aria-label={L('筛选资料类型', 'Filter material type')}
-                  className={kindFilter ? 'border-ring text-foreground' : ''}
+                  aria-expanded={filterMenuOpen}
+                  className={kindFilter ? 'border border-ring/35 text-foreground' : 'text-muted-foreground'}
                 >
                   <SlidersHorizontal size={13.5} />
+                  {kindFilter && <span>{kindFilter === 'document' ? L('文档', 'Docs')
+                    : kindFilter === 'file' ? L('文件', 'Files') : L('链接', 'Links')}</span>}
                 </Button>
                 {filterMenuOpen && (
                   <div className="chat-context-menu absolute right-0 top-full z-40 mt-1">
@@ -1801,15 +1835,19 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
               <div className="relative" onClick={(e) => e.stopPropagation()}>
                 <Button
                   variant="outline"
-                  size="icon-sm"
+                  size="sm"
                   disabled={!thread}
                   onClick={() => {
                     setAddMenuOpen((o) => !o);
                     setFilterMenuOpen(false);
                   }}
-                  aria-label={L('添加资料', 'Add material')}
+                  aria-label={L('新建资料', 'New material')}
+                  aria-expanded={addMenuOpen}
+                  className="whitespace-nowrap"
                 >
-                  <Plus size={14} />
+                  <Plus size={13} />
+                  <span>{L('新建', 'New')}</span>
+                  <ChevronDown size={11} className="text-muted-foreground" />
                 </Button>
                 {addMenuOpen && (
                   <div className="chat-context-menu absolute right-0 top-full z-40 mt-1">
@@ -1827,16 +1865,14 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                     </button>
                     <button
                       type="button"
+                      disabled={uploading}
                       onClick={() => {
                         setAddMenuOpen(false);
-                        setCreateMode('link');
-                        setDraftTitle('');
-                        setDraftUrl('https://');
-                        setDraftNote('');
+                        fileInputRef.current?.click();
                       }}
                     >
-                      <Link2 size={13} />
-                      <span>{L('添加链接', 'Add Link')}</span>
+                      <Paperclip size={13} />
+                      <span>{L('上传文件', 'Upload Files')}</span>
                     </button>
                     <button
                       type="button"
@@ -1849,11 +1885,25 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                       <Folder size={13} />
                       <span>{L('新建文件夹', 'New Folder')}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddMenuOpen(false);
+                        setCreateMode('link');
+                        setDraftTitle('');
+                        setDraftUrl('https://');
+                        setDraftNote('');
+                      }}
+                    >
+                      <Link2 size={13} />
+                      <span>{L('添加链接', 'Add Link')}</span>
+                    </button>
                   </div>
                 )}
               </div>
             </div>
 
+            {uploading && <span role="status" className="text-xs text-muted-foreground">{L('上传中…', 'Uploading…')}</span>}
             {createMode && (
               <Frame className="dw-inline-panel rounded-xl">
                 <FramePanel className="rounded-lg p-3">
@@ -1988,206 +2038,106 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   <span>{L('正在加载资料…', 'Loading materials…')}</span>
                 )}
               </div>
-            ) : searching ? (
-              <Frame className="rounded-xl">
-                <FrameHeader className="flex-row items-center justify-between px-3 py-2">
-                  <h4 className="m-0 text-[11px] font-semibold text-muted-foreground">
-                    {L(`搜索结果 (${filteredItems.length})`, `Results (${filteredItems.length})`)}
-                  </h4>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuery('');
-                      setKindFilter('');
-                    }}
-                    className="text-[11px] font-medium text-info-foreground hover:underline"
-                  >
-                    {L('清除筛选', 'Clear filters')}
-                  </button>
-                </FrameHeader>
-                <FramePanel className="max-h-[420px] overflow-y-auto rounded-lg p-1 coss-scroll">
-                  {filteredItems.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-muted-foreground">{L('没有找到匹配资料', 'No matching materials')}</p>
-                  ) : (
-                    filteredItems.map((it) =>
-                      renderItemRow(it, { showFolderChip: true, showTime: true, keyPrefix: 'search' })
-                    )
-                  )}
-                </FramePanel>
-              </Frame>
-            ) : items.length === 0 && folders.length === 0 ? (
-              <Empty className="my-auto py-10">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <FolderOpen />
-                  </EmptyMedia>
-                  <EmptyTitle className="text-sm">{L('还没有资料', 'No materials yet')}</EmptyTitle>
-                  <EmptyDescription className="text-xs">
-                    {L('拖拽任意文件到此处或点击 + 新建文档；Agent 产出的文件也会自动归档到这里。', 'Drop files here or click + to add a document; Agent deliverables are saved here automatically.')}
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
             ) : (
-              <div className="flex flex-col gap-3">
-                {/* Top section: chronological recent updates (Coss Frame) */}
-                {recentItems.length > 0 && (
-                  <section
-                    className="material-shortcuts"
-                    data-testid="space-recent-section"
-                    aria-label={L('最近更新', 'Recent Updates')}
-                  >
-                    <Frame className="rounded-xl">
-                      <FrameHeader className="flex-row items-center justify-between px-3 py-2">
-                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
-                          <Clock size={11} />
-                          <span>{L(`最近更新 (${recentItems.length})`, `Recent (${recentItems.length})`)}</span>
-                        </span>
-                        {recentItems.length > 6 && (
-                          <button
-                            type="button"
-                            onClick={() => setExpandedRecent((v) => !v)}
-                            className="text-[11px] font-medium text-info-foreground hover:underline"
-                          >
-                            {expandedRecent ? L('收起', 'Collapse') : L('查看全部', 'View all')}
-                          </button>
-                        )}
-                      </FrameHeader>
-                      <FramePanel className="rounded-lg p-1">
-                        <div
-                          className={`material-recent-list coss-scroll ${
-                            expandedRecent ? 'expanded max-h-[260px] overflow-y-auto pr-0.5' : ''
-                          }`}
-                        >
-                          {(expandedRecent ? recentItems : recentItems.slice(0, 6)).map((it) =>
-                            renderItemRow(it, { showFolderChip: true, showTime: true, keyPrefix: 'recent' })
-                          )}
-                        </div>
-                      </FramePanel>
-                    </Frame>
-                  </section>
+              <>
+                {searching ? (
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span role="status" className="text-muted-foreground">
+                      {L(`找到 ${filteredItems.length} 项`, `${filteredItems.length} results`)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuery('');
+                        setKindFilter('');
+                      }}
+                      className="shrink-0 rounded px-1 text-info-foreground hover:underline"
+                    >
+                      {L('清除筛选', 'Clear filters')}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="material-view-switch" role="group" aria-label={L('资料视图', 'Material view')}>
+                    {([
+                      ['recent', L('最近', 'Recent')],
+                      ['directory', L('目录', 'Folders')]
+                    ] as const).map(([view, label]) => (
+                      <button key={view} type="button" aria-pressed={materialView === view}
+                        onClick={() => setMaterialView(view)}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 )}
 
-                {/* Bottom section: drill-down document & folder manager (Coss Frame) */}
-                <section
-                  data-testid="space-manager-section"
-                  aria-label={L('文档管理', 'Files & Folders')}
-                >
-                  <Frame className="rounded-xl">
-                    <FrameHeader className="flex-row items-center justify-between px-3 py-2">
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
-                        <FolderOpen size={11.5} />
-                        <span>{L('文档管理', 'Files & Folders')}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCreateMode('folder');
-                          setDraftTitle('');
-                        }}
-                        title={effectiveActiveFolderId ? L('在当前目录下新建子文件夹', 'Create subfolder here') : L('在根目录新建文件夹', 'Create folder in root')}
-                        className="text-[11px] font-medium text-info-foreground hover:underline"
-                      >
-                        {L('+ 新建文件夹', '+ New Folder')}
-                      </button>
-                    </FrameHeader>
-
-                    <FramePanel className="rounded-lg p-1.5">
-                      {effectiveActiveFolderId && (
-                        <div
-                          className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-border bg-muted/45 px-2 py-1.5"
-                          data-testid="space-folder-nav"
-                        >
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            onClick={() => {
-                              const cur = folderById.get(effectiveActiveFolderId);
-                              setActiveFolderId(cur?.parentFolderId ?? null);
-                            }}
-                            aria-label={L('返回上一级文件夹', 'Up one folder')}
-                            className="h-6 px-1.5 text-[11px]"
-                          >
-                            <ArrowLeft size={11} />
-                            <span>{L('返回上级', 'Up')}</span>
-                          </Button>
-                          <div
-                            className="material-breadcrumbs flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-[11px] text-muted-foreground"
-                            aria-label={L('当前文件夹路径', 'Folder path')}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setActiveFolderId(null)}
-                              className="rounded px-1 py-0.5 hover:bg-accent hover:text-foreground"
-                            >
-                              {L('根目录', 'Root')}
+                {!searching && materialView === 'directory' && effectiveActiveFolderId && (
+                  <nav className="material-folder-nav" data-testid="space-folder-nav" aria-label={L('当前文件夹路径', 'Folder path')}>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => openFolder(breadcrumbs.at(-1)?.parentFolderId ?? null)}
+                      aria-label={L('返回上一级文件夹', 'Up one folder')}
+                      className="shrink-0 text-muted-foreground"
+                    >
+                      <ArrowLeft size={12} />
+                      <span>{L('返回上级', 'Up')}</span>
+                    </Button>
+                    <div className="material-breadcrumbs min-w-0 flex-1">
+                      <button type="button" onClick={() => openFolder(null)}>{L('根目录', 'Root')}</button>
+                      {breadcrumbs.map((crumb, index) => {
+                        const current = index === breadcrumbs.length - 1;
+                        return (
+                          <React.Fragment key={crumb.id}>
+                            <ChevronRight size={10} className="shrink-0 opacity-60" aria-hidden="true" />
+                            <button type="button" title={crumb.title} aria-current={current ? 'location' : undefined}
+                              onClick={() => openFolder(crumb.id)}>
+                              {crumb.title}
                             </button>
-                            {breadcrumbs.map((crumb, idx) => {
-                              const isLast = idx === breadcrumbs.length - 1;
-                              return (
-                                <React.Fragment key={crumb.id}>
-                                  <span className="opacity-50">/</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setActiveFolderId(crumb.id)}
-                                    className={`max-w-[110px] truncate rounded px-1 py-0.5 hover:bg-accent ${
-                                      isLast ? 'font-semibold text-foreground' : ''
-                                    }`}
-                                    title={crumb.title}
-                                  >
-                                    {crumb.title}
-                                  </button>
-                                </React.Fragment>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </div>
+                  </nav>
+                )}
 
-                      <div className="max-h-[340px] overflow-y-auto pr-0.5 coss-scroll">
-                        {currentChildFolders.map((fld) => renderFolderRow(fld))}
-                        {currentFolderItems.map((it) =>
-                          renderItemRow(it, { showFolderChip: false, showTime: true, keyPrefix: 'dir' })
-                        )}
-                      </div>
-
-                      {currentChildFolders.length === 0 && currentFolderItems.length === 0 && (
-                        <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-3 py-5 text-center text-[11.5px] text-muted-foreground">
-                          <span>{effectiveActiveFolderId ? L('当前文件夹为空', 'This folder is empty') : L('根目录暂无未归档文件', 'No unfiled items in root')}</span>
-                          <div className="flex flex-wrap justify-center gap-1.5">
-                            <Button variant="outline" size="xs" onClick={() => fileInputRef.current?.click()}>
-                              <Paperclip size={11} />
-                              <span>{L('上传文件', 'Upload')}</span>
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              onClick={() => {
-                                setCreateMode('document');
-                                setDraftTitle('');
-                                setDraftNote('');
-                              }}
-                            >
-                              <FileText size={11} />
-                              <span>{L('新建文档', 'New Doc')}</span>
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              onClick={() => {
-                                setCreateMode('folder');
-                                setDraftTitle('');
-                              }}
-                            >
-                              <Folder size={11} />
-                              <span>{L('新建文件夹', 'New Folder')}</span>
-                            </Button>
-                          </div>
-                        </div>
-                      )}
-                    </FramePanel>
-                  </Frame>
-                </section>
-              </div>
+                {items.length === 0 && folders.length === 0 && !searching ? (
+                  <Empty className="my-auto py-10">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon"><FolderOpen /></EmptyMedia>
+                      <EmptyTitle className="text-sm">{L('还没有资料', 'No materials yet')}</EmptyTitle>
+                      <EmptyDescription className="text-xs">
+                        {L('拖入文件，或从「新建」添加资料。', 'Drop files here or use New to add materials.')}
+                      </EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                ) : (
+                  <section
+                    className="material-list"
+                    data-testid="space-material-list"
+                    data-view={searching ? 'search' : materialView}
+                    aria-label={L('资料列表', 'Materials list')}
+                  >
+                    {searching ? (
+                      filteredItems.length > 0
+                        ? filteredItems.map(item => renderItemRow(item, true))
+                        : <p className="material-list-empty">{L('没有找到匹配资料', 'No matching materials')}</p>
+                    ) : materialView === 'recent' ? (
+                      recentItems.length > 0
+                        ? recentItems.map(item => renderItemRow(item, true))
+                        : <p className="material-list-empty">{L('还没有资料，可以在「目录」中查看文件夹。', 'No materials yet. Open Folders to see your folders.')}</p>
+                    ) : (
+                      currentChildFolders.length || currentFolderItems.length ? (
+                        <>
+                          {currentChildFolders.map(renderFolderRow)}
+                          {currentFolderItems.map(item => renderItemRow(item, false))}
+                        </>
+                      ) : (
+                        <p className="material-list-empty">{L('当前目录为空', 'This folder is empty')}</p>
+                      )
+                    )}
+                  </section>
+                )}
+              </>
             )}
 
             <div className="mt-auto pt-2">

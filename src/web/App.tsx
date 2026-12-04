@@ -496,9 +496,13 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   }, []);
   const [uploadingChatImages, setUploadingChatImages] = useState<boolean>(false);
   const [spaceFocusFolderReq, setSpaceFocusFolderReq] = useState<{
+    threadId: string | null;
     folderId: string | null;
     seq: number;
   } | null>(null);
+  useEffect(() => {
+    setSpaceFocusFolderReq(request => request?.threadId === activeThreadId ? request : null);
+  }, [activeThreadId]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const composerFileRef = useRef<HTMLInputElement | null>(null);
   const composerImageRef = useRef<HTMLInputElement | null>(null);
@@ -2265,10 +2269,10 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         setSpaceOpen(true);
         setSpaceTab('documents');
         setSpaceSelection(null);
-        setSpaceFocusFolderReq({ folderId, seq: Date.now() });
+        setSpaceFocusFolderReq({ threadId: activeThreadId, folderId, seq: Date.now() });
       }
     };
-  }, [spaceFolders, spaceItems, setSpaceSelection]);
+  }, [activeThreadId, spaceFolders, spaceItems, setSpaceSelection]);
 
   const uploadFilesToThreadSpace = async (files: File[]) => {
     if (!activeThreadId || files.length === 0) return;
@@ -2631,7 +2635,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         onTabChange={setSpaceTab}
         selection={spaceSelection}
         onSelectItem={setSpaceSelection}
-        focusFolderRequest={spaceFocusFolderReq}
+        focusFolderRequest={spaceFocusFolderReq?.threadId === activeThreadId ? spaceFocusFolderReq : null}
         folders={spaceFolders}
         items={spaceItems}
         trash={spaceTrash}
