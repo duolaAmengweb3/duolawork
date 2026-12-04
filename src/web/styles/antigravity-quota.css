@@ -1,0 +1,129 @@
+.member-quota,
+.quota-message {
+  min-width: 0;
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.quota-heading {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.member-quota {
+  container-type: inline-size;
+}
+
+@container (min-width: 215px) {
+  .quota-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 10px;
+  }
+
+  .quota-group-name {
+    grid-column: 1 / -1;
+  }
+}
+
+.quota-group + .quota-group {
+  margin-top: 7px;
+}
+
+.quota-group-name {
+  display: block;
+  margin-top: 4px;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.quota-bucket {
+  margin-top: 5px;
+  min-width: 0;
+}
+
+.quota-bucket-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: 5px;
+  min-width: 0;
+}
+
+.quota-value {
+  flex: none;
+  color: var(--quota-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-track {
+  overflow: hidden;
+  height: 3px;
+  margin-block: 2px;
+  border-radius: 4px;
+  background: var(--muted);
+}
+
+.quota-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--quota-accent);
+}
+
+.quota-reset {
+  font-size: 10px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.quota-other-groups {
+  margin-top: 5px;
+}
+
+.quota-other-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.quota-other-toggle[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+
+.quota-bucket,
+.composer-quota {
+  --quota-accent: #1d5dae;
+}
+
+:is(.quota-bucket, .composer-quota)[data-tone="warning"] { --quota-accent: #985009; }
+:is(.quota-bucket, .composer-quota)[data-tone="low"] { --quota-accent: #b12d35; }
+.dark :is(.quota-bucket, .composer-quota) { --quota-accent: #9abfff; }
+.dark :is(.quota-bucket, .composer-quota)[data-tone="warning"] { --quota-accent: #efb668; }
+.dark :is(.quota-bucket, .composer-quota)[data-tone="low"] { --quota-accent: #ff9399; }
+
+.composer-recipient .composer-quota {
+  flex: 0 0 auto;
+  max-width: 49%;
+  padding: 1px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--quota-accent) 9%, transparent);
+  color: var(--quota-accent);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+}
+
+.composer-recipient .composer-quota:hover {
+  background: color-mix(in srgb, var(--quota-accent) 15%, transparent);
+}
+
+.composer-quota:focus-visible {
+  outline: 2px solid var(--ring);
+}

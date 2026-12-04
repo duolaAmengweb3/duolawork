@@ -16,6 +16,7 @@ import {
   type CompanionKeepaliveStatus,
   type ExecutionNodeRecord,
   type MemberCapabilities,
+  type MemberQuotaSnapshot,
   type MemberRecord,
   type ProviderUsageMetrics,
   type WorkspaceFileEntry
@@ -42,6 +43,7 @@ interface ActiveNodeTurn {
 interface LiveNodeSocket {
   resumesToolCalls?: boolean;
   confirmsAbort?: boolean;
+  supportsMemberQuota?: boolean;
   nodeId: string;
   ws: WebSocket;
   lastPongAt: number;
@@ -551,6 +553,7 @@ export class ExecutionNodeHub {
 
       live.resumesToolCalls = msg.resumesToolCalls === true;
       live.confirmsAbort = msg.confirmsAbort === true;
+      live.supportsMemberQuota = msg.supportsMemberQuota === true;
       const keepaliveRec = this.getCompanionKeepaliveRecord();
       this.sendFrame(ws, {
         type: 'node.welcome',
@@ -791,6 +794,12 @@ export class ExecutionNodeHub {
       },
       20000
     );
+  }
+
+  public getMemberQuota(nodeId: string, member: MemberRecord) {
+    if (!this.isNodeOnline(nodeId)) throw new Error('NODE_OFFLINE');
+    if (!this.liveSockets.get(nodeId)?.supportsMemberQuota) throw new Error('NODE_QUOTA_UNSUPPORTED');
+    return this.sendRpc<MemberQuotaSnapshot | null>(nodeId, 'member.quota', { memberId: member.id }, 20_000);
   }
 
   public async ensureSession(nodeId: string, input: SessionBindingInput): Promise<EnsuredSession> {

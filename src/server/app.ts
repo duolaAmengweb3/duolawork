@@ -34,6 +34,7 @@ import { WorkMateEngine } from './workmates.js';
 import { EMPTY_TURN_REPLY, redactSecrets } from './drivers/types.js';
 import { DesktopNodeTunnels, desktopTunnelConfig } from './desktop-node-tunnels.js';
 import {
+  isAgyQuotaSupported,
   isExcludedClaudeVps,
   normalizeCompanionKeepalive,
   type DriverKind,
@@ -1886,6 +1887,22 @@ export class DuolaWorkApp {
       }
 
       // Member Usage & Onboarding Management
+      if (pathname === '/api/v2/members/quotas' && method === 'GET') {
+        const force = url.searchParams.get('refresh') === '1';
+        const members = this.db.listMembers().filter(isAgyQuotaSupported);
+        const quotas = await Promise.all(members.map(async member =>
+          [member.id, await this.registry.memberQuota(member, { force })] as const));
+        sendJson(res, 200, { quotas: Object.fromEntries(quotas.filter(([, quota]) => quota !== null)) });
+        return;
+      }
+      const memberQuotaMatch = pathname.match(/^\/api\/v2\/members\/([^/]+)\/quota$/);
+      if (memberQuotaMatch && method === 'GET') {
+        const member = this.db.getMember(decodeURIComponent(memberQuotaMatch[1]));
+        if (!member) return sendJson(res, 404, { error: '成员不存在' });
+        const quota = await this.registry.memberQuota(member, { force: url.searchParams.get('refresh') === '1' });
+        sendJson(res, 200, { quota });
+        return;
+      }
       if (pathname === '/api/v2/members/usage' && method === 'GET') {
         const members = this.db.listMembers();
         const attemptRows = this.db.sqlite

@@ -74,6 +74,7 @@ import {
 } from '../shared/types.js';
 import { ColumnDivider, WorkbenchColumns } from './WorkbenchColumns.js';
 import { AgentAvatar, BrandLogo } from './AgentAvatar.js';
+import { ComposerQuota } from './AntigravityQuota.js';
 import {
   CollaborationSpacePanel,
   type SpaceReferenceChip,
@@ -2577,6 +2578,10 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
 
   const sending = Boolean(activeThreadId && sendingByThread[activeThreadId]);
   const currentOwner = activeThread ? memberById.get(activeThread.activeOwnerMemberId) : null;
+  const quotaRevision = messagesThreadId === activeThreadId
+    ? messages.findLast(message => message.authorKind === 'agent' &&
+      ['completed', 'failed', 'canceled'].includes(message.turnStatus))?.updatedAt
+    : undefined;
   const showWorkspaceBinding = isLocalCodingMember(currentOwner) || Boolean(activeThread?.workspacePath);
   const hasRunningTurn = sending || waitingForTurn;
   const ownerStatus = currentOwner?.status ?? 'ready';
@@ -4213,6 +4218,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                     <span className="composer-recipient-label">
                       {t('currentHandler', { name: currentOwner?.name || activeThread.activeOwnerMemberId })}
                     </span>
+                    <ComposerQuota key={currentOwner?.id} member={currentOwner} revision={quotaRevision} />
                   </div>
 
                   {members.length > 0 &&

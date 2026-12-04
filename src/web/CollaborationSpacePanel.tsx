@@ -1317,7 +1317,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
       )}
 
       {/* Top Bar */}
-      <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
+      <div className="space-header flex items-center justify-between gap-2 border-b border-border/70 px-3 py-3">
         <div className="flex min-w-0 items-center gap-1.5">
           {selection || showTrash ? (
             <Button
@@ -1333,7 +1333,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
               <span>{L('返回列表', 'Back')}</span>
             </Button>
           ) : (
-            <strong className="text-[13.5px] font-semibold tracking-tight text-foreground">
+            <strong className="truncate whitespace-nowrap text-[13.5px] font-semibold tracking-tight text-foreground">
               {L('协作空间', 'Collaboration Space')}
             </strong>
           )}
@@ -1389,7 +1389,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
 
       {/* Category Tabs — Coss UI Segmented Control Surface */}
       {!selection && !showTrash && (
-        <nav aria-label={L('协作空间分类', 'Collaboration Space tabs')} className="space-tabs border-b border-border/60 px-4 py-2.5">
+        <nav aria-label={L('协作空间分类', 'Collaboration Space tabs')} className="space-tabs border-b border-border/60 px-3 py-2.5">
           <div className="grid w-full grid-cols-3 gap-0.5 rounded-lg bg-muted p-0.5">
             {([
               ['documents', `${L('资料', 'Materials')}${items.length > 0 ? ` (${items.length})` : ''}`],
@@ -1404,8 +1404,8 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   onClick={() => onTabChange(key)}
                   className={
                     active
-                      ? 'active flex h-7 items-center justify-center rounded-md bg-background px-2 text-xs font-medium text-foreground shadow-xs/5 ring-1 ring-border/70 transition-all'
-                      : 'flex h-7 items-center justify-center rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'
+                      ? 'active h-7 min-w-0 truncate whitespace-nowrap rounded-md bg-background px-1 text-xs font-medium text-foreground shadow-xs/5 ring-1 ring-border/70'
+                      : 'h-7 min-w-0 truncate whitespace-nowrap rounded-md px-1 text-xs font-medium text-muted-foreground hover:text-foreground'
                   }
                 >
                   {label}
@@ -1436,7 +1436,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
       )}
 
       {/* Content Area */}
-      <div className="space-content" data-material-overview={tab === 'documents' && !selection && !showTrash}>
+      <div className="space-content" data-space-overview={(tab === 'documents' || tab === 'tasks') && !selection && !showTrash}>
         {showTrash ? (
           <div>
             <div className="space-recycle-heading">
@@ -2152,9 +2152,9 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
             </div>
           </div>
         ) : tab === 'tasks' ? (
-          <div className="task-overview flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
+          <div className="task-overview flex min-w-0 flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="material-view-switch" role="group" aria-label={L('筛选任务', 'Filter tasks')}>
                 {([
                   ['active', L('进行中', 'Active')],
                   ['done', L('已完成', 'Done')],
@@ -2163,18 +2163,15 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   <button
                     key={val}
                     type="button"
+                    className="whitespace-nowrap"
+                    aria-pressed={taskFilter === val}
                     onClick={() => setTaskFilter(val)}
-                    className={
-                      taskFilter === val
-                        ? 'rounded-md bg-background px-2.5 py-1 text-[11.5px] font-medium text-foreground shadow-xs/5 ring-1 ring-border/70'
-                        : 'rounded-md px-2.5 py-1 text-[11.5px] font-medium text-muted-foreground hover:text-foreground'
-                    }
                   >
                     {label}
                   </button>
                 ))}
               </div>
-              <Button variant="outline" size="xs" onClick={onOpenCreateTask}>
+              <Button variant="outline" size="xs" onClick={onOpenCreateTask} className="shrink-0 whitespace-nowrap">
                 <Plus size={12} />
                 <span>{L('指派任务', 'Assign Task')}</span>
               </Button>
@@ -2193,85 +2190,57 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                 </EmptyHeader>
               </Empty>
             ) : (
-              <div className="flex flex-col gap-2.5">
-                {tasksPager.pageItems.map((t) => {
-                  const leadName = memberById.get(t.leadMemberId)?.name || t.leadMemberId;
-                  const runStatus = t.latestRun?.status;
-                  const badgeVariant =
-                    runStatus === 'completed'
-                      ? 'success'
-                      : runStatus === 'failed' || runStatus === 'timed_out'
-                        ? 'error'
-                        : runStatus === 'waiting_user'
-                          ? 'warning'
-                          : runStatus === 'canceled' || (!runStatus && t.kind === 'scheduled' && !t.scheduleEnabled)
-                            ? 'secondary'
-                            : 'info';
-                  const statusLabel =
-                    outcomeStatus(t.latestRun, locale) ??
-                    (t.status === 'paused'
-                      ? runStatus === 'running'
-                        ? L('当前步骤结束后暂停', 'Pausing after step')
-                        : L('已暂停', 'Paused')
-                      : !runStatus
-                        ? t.kind === 'scheduled'
-                          ? t.scheduleEnabled
-                            ? L('等待定时触发', 'Scheduled')
-                            : L('已暂停', 'Paused')
-                          : L('待启动', 'Pending')
-                        : runStatus === 'completed'
-                          ? t.kind === 'scheduled' && t.latestRun
-                            ? L(`第 ${t.latestRun.runNumber} 期已完成`, `Run #${t.latestRun.runNumber} done`)
-                            : L('已完成', 'Done')
-                          : runStatus === 'waiting_user'
-                            ? L('待你确认', 'Needs reply')
-                            : runStatus === 'failed'
-                              ? L('执行失败', 'Failed')
-                              : runStatus === 'timed_out'
-                                ? L('超时未完成', 'Timed out')
-                                : runStatus === 'canceled'
-                                  ? L('已取消', 'Canceled')
-                                  : L('进行中', 'Running'));
-
-                  return (
-                    <Frame key={t.id} className="rounded-xl">
-                      <FramePanel className="flex flex-col gap-2.5 rounded-lg p-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onOpenTask(t.id)}
-                            className="min-w-0 flex-1 text-left"
-                          >
-                            <div className="flex items-center gap-1.5 text-[13px] font-semibold leading-snug text-foreground hover:underline">
-                              {t.kind === 'scheduled' && (
-                                <Clock size={12} className="shrink-0 text-muted-foreground" />
-                              )}
-                              <span className="line-clamp-2">{t.title}</span>
-                            </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                              {t.executionTitle && <span>{t.executionTitle}</span>}
-                              <span>{L(`${leadName} 负责`, `Lead: ${leadName}`)}</span>
-                              {t.kind === 'scheduled' && t.cronExpr && (
-                                <Badge variant="outline" size="sm" className="font-mono text-[10px]">
-                                  {formatCronHuman(t.cronExpr, locale)}
-                                </Badge>
-                              )}
-                            </div>
-                          </button>
-                          <Badge
-                            variant={badgeVariant}
-                            size="sm"
-                            className="task-overview-state shrink-0"
-                          >
-                            {statusLabel}
+              <>
+                <div className="task-list" data-testid="space-task-list">
+                  {tasksPager.pageItems.map((t) => {
+                    const leadName = memberById.get(t.leadMemberId)?.name || t.leadMemberId;
+                    const runStatus = t.latestRun?.status;
+                    const paused = t.status === 'paused' || (t.kind === 'scheduled' && !t.scheduleEnabled);
+                    const badgeVariant = paused ? 'secondary'
+                      : runStatus === 'completed' ? 'success'
+                        : runStatus === 'failed' || runStatus === 'timed_out' ? 'error'
+                          : runStatus === 'waiting_user' ? 'warning'
+                            : runStatus === 'canceled' ? 'secondary' : 'info';
+                    const statusLabel = paused
+                      ? runStatus === 'running' ? L('即将暂停', 'Pausing') : L('已暂停', 'Paused')
+                      : runStatus === 'completed' && t.kind === 'scheduled' && t.latestRun
+                        ? L(`第 ${t.latestRun.runNumber} 期已完成`, `Run #${t.latestRun.runNumber} done`)
+                        : outcomeStatus(t.latestRun, locale) ?? (
+                          !runStatus ? t.kind === 'scheduled' ? L('等待定时触发', 'Scheduled') : L('待启动', 'Pending')
+                            : runStatus === 'waiting_user' ? L('待你确认', 'Needs reply')
+                              : runStatus === 'failed' ? L('执行失败', 'Failed')
+                                : runStatus === 'timed_out' ? L('超时未完成', 'Timed out')
+                                  : runStatus === 'canceled' ? L('已取消', 'Canceled') : L('进行中', 'Running')
+                        );
+                    const schedule = t.kind === 'scheduled'
+                      ? t.intervalSeconds ? L(`每 ${t.intervalSeconds} 秒`, `Every ${t.intervalSeconds}s`)
+                        : formatCronHuman(t.cronExpr, locale)
+                      : '';
+                    const executionTitle = t.executionTitle && t.executionTitle !== thread?.title ? t.executionTitle : '';
+                    const meta = [leadName, schedule, executionTitle].filter(Boolean).join(' · ');
+                    return (
+                      <button className="task-row" key={t.id} type="button" onClick={() => onOpenTask(t.id)} data-task-id={t.id}>
+                        <span className="task-row-heading">
+                          {t.kind === 'scheduled'
+                            ? <Clock size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                            : <span className="task-row-dot" data-tone={badgeVariant} aria-hidden="true" />}
+                          <span className="task-row-title line-clamp-2" title={t.title}>{t.title}</span>
+                        </span>
+                        <span className="task-row-meta">
+                          <span className="task-row-description" title={meta}>
+                            <span className="truncate">{leadName}</span>
+                            {schedule && <span className="task-row-schedule truncate tabular-nums">· {schedule}</span>}
+                            {executionTitle && <span className="task-row-channel truncate">· {executionTitle}</span>}
+                          </span>
+                          <Badge variant={badgeVariant} size="sm" title={statusLabel}
+                            className="task-overview-state task-row-status shrink-0 whitespace-nowrap">
+                            <span className="truncate">{statusLabel}</span>
                           </Badge>
-                        </div>
-
-
-                      </FramePanel>
-                    </Frame>
-                  );
-                })}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
                 <PaginationBar
                   compact
                   page={tasksPager.page}
@@ -2281,7 +2250,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   total={tasksPager.total}
                   onPageChange={tasksPager.setPage}
                 />
-              </div>
+              </>
             )}
           </div>
         ) : (() => {

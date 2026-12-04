@@ -1411,7 +1411,7 @@
 .locale-switch > small{font-size:10px;letter-spacing:.04em;color:#8a98ad}
 .locale-switch:focus-visible{outline:2px solid #7398eb;outline-offset:2px;border-radius:5px}
 html[lang="en"] .nav-home{font-size:13px;line-height:1.4;min-height:40px;white-space:normal}
-html[lang="en"] .space-redesign .space-tabs button{font-size:11px;min-width:0;white-space:normal;overflow-wrap:normal}
+html[lang="en"] .space-redesign .space-tabs button{font-size:11px;min-width:0;white-space:nowrap}
 html[lang="en"] .workflow-phases strong{overflow-wrap:normal;line-height:1.4}
 html[lang="en"] .workflow-phase-arrow{display:none}
 html[lang="en"] .space-filters{flex-wrap:wrap}

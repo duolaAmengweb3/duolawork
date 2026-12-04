@@ -87,6 +87,39 @@ export type MemberStatus = 'ready' | 'busy' | 'offline' | 'auth_required';
 export interface ModelPreference { model: string; effort: string | null }
 export interface RuntimeModel { id: string; label: string; efforts: string[]; defaultEffort?: string }
 export interface ModelCatalog { models: RuntimeModel[]; defaultModel?: string }
+export interface MemberQuotaBucket {
+  id: string;
+  name: string;
+  window: string | null;
+  remainingFraction: number | null;
+  remainingAmount: number | null;
+  resetTime: string | null;
+}
+
+export interface MemberQuotaGroup {
+  name: string;
+  description?: string;
+  buckets: MemberQuotaBucket[];
+}
+
+export interface MemberQuotaSnapshot {
+  memberId: string;
+  provider: 'antigravity';
+  status: 'ok' | 'auth_required' | 'unsupported' | 'unavailable';
+  groups: MemberQuotaGroup[];
+  remainingCredits?: number | null;
+  upgradeUri?: string | null;
+  fetchedAt: string;
+  message?: string;
+}
+
+export function isAgyQuotaSupported(member?: MemberRecord | null): boolean {
+  if (!member || isExcludedClaudeVps(member)) return false;
+  const kind = member.driverKind === 'remote-node' ? member.config.localDriverKind || 'acp-stdio' : member.driverKind;
+  const command = typeof member.config.command === 'string' ? member.config.command.trim() : '';
+  return kind === 'acp-stdio' && (!command || command.split(/[/\\]/).at(-1)?.toLowerCase() === 'agy');
+}
+
 export interface RemoteObserverConfig {
   sshHost: string;
   command: string;

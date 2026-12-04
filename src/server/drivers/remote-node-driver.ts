@@ -1,5 +1,7 @@
 import type { ExecutionNodeHub } from '../node-hub.js';
+import { quotaSnapshot } from './agy-quota.js';
 import {
+  isAgyQuotaSupported,
   isExcludedClaudeVps,
   type DispatchAttemptRecord,
   type MemberRecord
@@ -39,6 +41,25 @@ export class RemoteNodeDriver implements AgentDriver {
   public listModels(member: MemberRecord, selectedModel?: string) {
     if (!this.nodeHub) throw new Error('执行节点暂不可用');
     return this.nodeHub.listMemberModels(this.resolveNodeId(member),member,selectedModel);
+  }
+
+  public async getQuota(member: MemberRecord) {
+    if (!isAgyQuotaSupported(member)) return null;
+    try {
+      if (!this.nodeHub) return quotaSnapshot(member.id, 'unavailable');
+      return await this.nodeHub.getMemberQuota(this.resolveNodeId(member), member)
+        ?? quotaSnapshot(member.id, 'unsupported');
+    } catch (error) {
+      const code = (error as Error).message;
+      return quotaSnapshot(member.id, 'unavailable',
+        code === 'NODE_QUOTA_UNSUPPORTED' ? 'node_update_required'
+          : code.startsWith('NODE_OFFLINE') ? 'node_offline' : undefined);
+    }
+  }
+
+  public isQuotaNodeOnline(member: MemberRecord) {
+    const nodeId = member.nodeId || (typeof member.config.nodeId === 'string' ? member.config.nodeId : null);
+    return this.nodeHub?.isNodeOnline(nodeId) ?? false;
   }
 
   public async checkHealth(member: MemberRecord): Promise<{ status: MemberRecord['status']; message: string }> {

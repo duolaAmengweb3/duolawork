@@ -368,6 +368,7 @@ export interface AgentDriver {
   readonly kind: DriverKind;
   close?(): Promise<void>;
   listModels?(member: MemberRecord, selectedModel?: string): Promise<import('../../shared/types.js').ModelCatalog>;
+  getQuota?(member: MemberRecord): Promise<import('../../shared/types.js').MemberQuotaSnapshot | null>;
   checkHealth(member: MemberRecord): Promise<{ status: MemberStatus; message: string }>;
   ensureSession(input: SessionBindingInput): Promise<EnsuredSession>;
   runTurn(

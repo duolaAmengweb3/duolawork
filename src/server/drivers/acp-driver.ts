@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { DispatchAttemptRecord, MemberRecord, ProviderUsageMetrics } from '../../shared/types.js';
+import { isAgyQuotaSupported, type DispatchAttemptRecord, type MemberRecord, type ProviderUsageMetrics } from '../../shared/types.js';
+import { agyProfileArgs, readAgyQuota } from './agy-quota.js';
+export { isAgyQuotaSupported };
+export { parseAgyUsageQuotaOutput } from './agy-quota.js';
 import { JsonRpcStdioClient } from './jsonrpc-stdio.js';
 import { IdleRpcPool } from './idle-rpc-pool.js';
 import { resolveLocalProxyEnv } from './codex-driver.js';
@@ -167,7 +170,7 @@ export class AcpStdioDriver implements AgentDriver {
       const base = path.basename(bin).toLowerCase();
       args = base.startsWith('gemini')
         ? ['--acp', '--approval-mode', 'plan']
-        : ['acp', '--sandbox', '--include-default-customizations=false', ...args.filter(arg => /^--(?:app-data-dir|gemini-dir|cli_dir_name)=/.test(arg))];
+        : ['acp', '--sandbox', '--include-default-customizations=false', ...agyProfileArgs(args)];
     }
     fs.mkdirSync(effectiveCwd, { recursive: true });
     const rpc = new JsonRpcStdioClient({
@@ -191,6 +194,11 @@ export class AcpStdioDriver implements AgentDriver {
       await rpc.stop();
       throw err;
     }
+  }
+
+  public async getQuota(member: MemberRecord) {
+    if (member.driverKind !== this.kind || !isAgyQuotaSupported(member)) return null;
+    return readAgyQuota(this.resolveBinary(member), member.id, member.config.args);
   }
 
   public async listModels(member: MemberRecord, selectedModel?: string) {

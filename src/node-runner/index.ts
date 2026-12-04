@@ -29,6 +29,7 @@ import {
 import type { NodeHelloMember } from '../server/node-hub.js';
 import {
   DEFAULT_COMPANION_KEEPALIVE,
+  isAgyQuotaSupported,
   isExcludedClaudeVps,
   normalizeCompanionKeepalive,
   type CompanionKeepalivePrefs,
@@ -288,6 +289,7 @@ export class DuolaWorkNodeRunner {
         type: 'node.hello',
         resumesToolCalls: true,
         confirmsAbort: true,
+        supportsMemberQuota: true,
         name: this.config.name,
         kind: this.config.kind,
         platform: process.platform,
@@ -418,6 +420,29 @@ export class DuolaWorkNodeRunner {
       if (this.canResumeTools) this.send({ type: 'turn.tool_ack', attemptId: pending.frame.attemptId, callId });
       if (msg.ok) pending.resolve(msg.result);
       else pending.reject(new Error(String(msg.error || '工具调用被拒绝')));
+      return;
+    }
+
+    if (type === 'member.quota') {
+      const configured = this.config.members.find(member => member.id === msg.memberId);
+      if (!configured || isExcludedClaudeVps(configured) || configured.localDriverKind !== 'acp-stdio') {
+        this.send({ type: 'rpc.result', reqId: msg.reqId, ok: true, result: null });
+        return;
+      }
+      const member: MemberRecord = {
+        id: configured.id, name: configured.name, platformId: configured.platformId,
+        driverKind: configured.localDriverKind, config: configured.config ?? {}, location: 'local',
+        status: configured.status ?? 'ready', statusMessage: configured.statusMessage ?? '',
+        capabilities: { supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: true,
+          maxConcurrentRuns: 1, ...configured.capabilities },
+        createdAt: '', updatedAt: ''
+      };
+      try {
+        const quota = isAgyQuotaSupported(member) ? await this.resolveDriver(member.driverKind).getQuota?.(member) : null;
+        this.send({ type: 'rpc.result', reqId: msg.reqId, ok: true, result: quota ?? null });
+      } catch {
+        this.send({ type: 'rpc.result', reqId: msg.reqId, ok: false, error: '读取节点额度失败' });
+      }
       return;
     }
 

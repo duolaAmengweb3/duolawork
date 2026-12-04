@@ -23,10 +23,12 @@ import {
   type DriverKind,
   type ExecutionNodeRecord,
   type MemberRecord,
+  type MemberQuotaSnapshot,
   type MemberUsageSummary,
   type ThreeTierUsage
 } from '../shared/types.js';
 import { AgentAvatar } from './AgentAvatar.js';
+import { MemberQuotaDetails, useQuotaData } from './AntigravityQuota.js';
 import { Badge } from './components/ui/badge.js';
 import { Button } from './components/ui/button.js';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty.js';
@@ -115,6 +117,8 @@ export function MembersUsagePage({
     '/api/v2/members/usage',
     15000
   );
+  const { data: quotaData, read: readQuotas, refresh: refreshQuotas } =
+    useQuotaData<{ quotas: Record<string, MemberQuotaSnapshot> }>('/api/v2/members/quotas');
   const sessionData = useViewData<{ sessions: AuthSessionRecord[] }>(
     '/api/v2/auth/sessions',
     0,
@@ -239,6 +243,7 @@ export function MembersUsagePage({
       if (active) setError(L('暂时无法更新成员信息', 'Unable to refresh member info'));
     };
     void loadUsage().catch(report);
+    void readQuotas().catch(() => {});
     void loadSessions().catch(report);
     void refreshKeepalive(false);
     void loadDiscover();
@@ -249,7 +254,7 @@ export function MembersUsagePage({
       active = false;
       window.clearInterval(timer);
     };
-  }, [loadUsage, loadSessions, refreshKeepalive, loadDiscover, members.length, L]);
+  }, [loadUsage, readQuotas, loadSessions, refreshKeepalive, loadDiscover, members.length, L]);
 
   const handleToggleKeepalive = async (key: 'deepseekHarness' | 'grokBot') => {
     if (keepaliveState !== 'ready' || !keepaliveStatus) return;
@@ -585,6 +590,7 @@ export function MembersUsagePage({
               onClick={() => {
                 void onRefreshMembers();
                 void loadUsage(true).catch(() => setError(L('暂时无法更新成员信息', 'Unable to refresh member info')));
+                void refreshQuotas().catch(() => {});
               }}
               disabled={refreshingMembers}
             >
@@ -975,13 +981,14 @@ export function MembersUsagePage({
 
                 {membersPager.pageItems.map((m, idx) => {
                   const sum = summaries[m.id];
+                  const quota = quotaData?.quotas[m.id];
                   const isReady = m.status === 'ready';
                   const isAuth = m.status === 'auth_required';
                   const memberTokens = sum?.totalTokens ?? 0;
                   return (
                     <div
                       key={m.id}
-                      className="grid grid-cols-1 items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/35 md:grid-cols-[minmax(0,2fr)_110px_minmax(150px,1.1fr)_124px]"
+                      className={`grid grid-cols-1 gap-3 px-4 py-3 transition-colors hover:bg-muted/35 md:grid-cols-[minmax(0,2fr)_110px_minmax(150px,1.1fr)_124px] ${quota?.status === 'ok' ? 'items-start' : 'items-center'}`}
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <AgentAvatar name={m.name} platformId={m.platformId} status={m.status} />
@@ -1053,6 +1060,7 @@ export function MembersUsagePage({
                           max={maxMemberTokens}
                           colorClass={USAGE_BAR_COLORS[idx % USAGE_BAR_COLORS.length]}
                         />
+                        <MemberQuotaDetails quota={quota} />
                       </div>
 
                       <div className="flex items-center justify-end gap-1.5">
