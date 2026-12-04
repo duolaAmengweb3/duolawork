@@ -46,6 +46,55 @@ export class DuolaWorkDatabase {
     }
   }
 
+  private migrateWorkMateWatches(): void {
+    if (this.sqlite.prepare("SELECT 1 FROM pragma_table_info('v2_workmate_watches') WHERE name = 'observer_thread_id'").get()) return;
+    this.inTransaction(() => {
+      const legacy = this.sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'v2_workmate_watches'").get();
+      this.sqlite.exec(`
+        CREATE TABLE v2_workmate_watches_new (
+          id TEXT PRIMARY KEY,
+          observer_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+          target_thread_id TEXT REFERENCES v2_threads(id) ON DELETE CASCADE,
+          target_message_id TEXT REFERENCES v2_thread_messages(id) ON DELETE CASCADE,
+          target_run_id TEXT REFERENCES v2_task_runs(id) ON DELETE CASCADE,
+          after_seq INTEGER NOT NULL DEFAULT 0,
+          interval_seconds INTEGER,
+          review INTEGER NOT NULL,
+          checkpoints INTEGER NOT NULL DEFAULT 0,
+          instructions TEXT NOT NULL,
+          next_check_at INTEGER,
+          last_revision TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          CHECK ((target_thread_id IS NOT NULL) + (target_message_id IS NOT NULL) + (target_run_id IS NOT NULL) = 1),
+          UNIQUE(observer_thread_id, target_thread_id),
+          UNIQUE(observer_thread_id, target_message_id),
+          UNIQUE(observer_thread_id, target_run_id)
+        );
+        CREATE TABLE v2_workmate_reworks_new (
+          watch_id TEXT PRIMARY KEY REFERENCES v2_workmate_watches_new(id) ON DELETE CASCADE,
+          round INTEGER NOT NULL,
+          revision_flow_id TEXT REFERENCES v2_workmate_flows(id) ON DELETE SET NULL,
+          settled INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+      if (legacy) this.sqlite.exec(`
+        INSERT INTO v2_workmate_watches_new
+          (id, observer_thread_id, target_message_id, target_run_id, interval_seconds,
+           review, instructions, next_check_at, last_revision, status)
+        SELECT id, mate_thread_id, target_message_id, target_run_id, interval_seconds,
+               review, instructions, next_check_at, last_revision, status
+        FROM v2_workmate_watches;
+        INSERT INTO v2_workmate_reworks_new SELECT * FROM v2_workmate_reworks;
+        DROP TABLE v2_workmate_reworks;
+        DROP TABLE v2_workmate_watches;
+      `);
+      this.sqlite.exec(`
+        ALTER TABLE v2_workmate_watches_new RENAME TO v2_workmate_watches;
+        ALTER TABLE v2_workmate_reworks_new RENAME TO v2_workmate_reworks;
+      `);
+    });
+  }
+
   private migrate(): void {
     this.sqlite.exec(`
       CREATE TABLE IF NOT EXISTS v2_settings (
@@ -177,27 +226,6 @@ export class DuolaWorkDatabase {
         PRIMARY KEY (workspace, path)
       );
 
-      CREATE TABLE IF NOT EXISTS v2_workmate_watches (
-        id TEXT PRIMARY KEY,
-        mate_thread_id TEXT NOT NULL REFERENCES v2_workmates(thread_id) ON DELETE CASCADE,
-        target_message_id TEXT REFERENCES v2_thread_messages(id) ON DELETE CASCADE,
-        target_run_id TEXT REFERENCES v2_task_runs(id) ON DELETE CASCADE,
-        interval_seconds INTEGER,
-        review INTEGER NOT NULL,
-        instructions TEXT NOT NULL,
-        next_check_at INTEGER,
-        last_revision TEXT,
-        status TEXT NOT NULL DEFAULT 'active',
-        CHECK ((target_message_id IS NULL) <> (target_run_id IS NULL)),
-        UNIQUE(mate_thread_id, target_message_id),
-        UNIQUE(mate_thread_id, target_run_id)
-      );
-      CREATE TABLE IF NOT EXISTS v2_workmate_reworks (
-        watch_id TEXT PRIMARY KEY REFERENCES v2_workmate_watches(id) ON DELETE CASCADE,
-        round INTEGER NOT NULL,
-        revision_flow_id TEXT REFERENCES v2_workmate_flows(id) ON DELETE SET NULL,
-        settled INTEGER NOT NULL DEFAULT 0
-      );
       CREATE TABLE IF NOT EXISTS v2_handoff_cursors (
         thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
         member_id TEXT NOT NULL REFERENCES v2_members(id),
@@ -501,6 +529,8 @@ export class DuolaWorkDatabase {
         updated_at TEXT NOT NULL
       );
     `);
+
+    this.migrateWorkMateWatches();
 
     this.sqlite.prepare(`
       UPDATE v2_threads SET title = ?

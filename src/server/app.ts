@@ -165,7 +165,7 @@ export class DuolaWorkApp {
     this.eventSeq = Math.max(0, storedSeq);
 
     this.threads.subscribe((ev) => {
-      if (ev.type === 'thread.message_updated' || ev.type === 'thread.activity' || ev.type?.startsWith('task.')) this.workmates.kick();
+      if (ev.type === 'thread.message' || ev.type === 'thread.message_updated' || ev.type === 'thread.activity' || ev.type?.startsWith('task.')) this.workmates.kick();
       if (ev.type === 'thread.space_updated' && ev.threadId) {
         const mainThreadId = this.workmates.mainThreadId(ev.threadId);
         if (mainThreadId !== ev.threadId) this.threads.emit({ type: 'thread.space_updated', threadId: mainThreadId });
@@ -671,16 +671,31 @@ export class DuolaWorkApp {
       }
       if (toolName === 'workmate_watch') {
         const mainThreadId = this.workmates.mainThreadId(claims.threadId);
-        const mateThreadId = typeof args.mateThreadId === 'string' ? args.mateThreadId : claims.threadId === mainThreadId
-          ? this.workmates.create(mainThreadId, { isDefault: true }).thread.id : claims.threadId;
-        if (this.workmates.mainThreadId(mateThreadId) !== this.workmates.mainThreadId(claims.threadId)) {
-          throw new SandboxForbiddenError('forbidden_workmate_family', '该 Mate 不属于当前会话');
+        const targetThreadId = typeof args.targetThreadId === 'string' ? args.targetThreadId : undefined;
+        const targetMessageId = typeof args.targetMessageId === 'string' ? args.targetMessageId : undefined;
+        const targetRunId = typeof args.targetRunId === 'string' ? args.targetRunId : undefined;
+        const run = targetRunId ? this.tasks.getRun(targetRunId) : null;
+        const targetThread = targetThreadId ?? (targetMessageId ? this.threads.getMessage(targetMessageId)?.threadId : undefined)
+          ?? (run ? this.tasks.getTask(run.taskId)?.sourceThreadId : undefined);
+        const observerThreadId = typeof args.observerThreadId === 'string' ? args.observerThreadId
+          : typeof args.mateThreadId === 'string' ? args.mateThreadId
+          : targetThread === mainThreadId && claims.threadId === mainThreadId
+            ? this.workmates.create(mainThreadId, { isDefault: true }).thread.id : claims.threadId;
+        if (this.workmates.mainThreadId(observerThreadId) !== mainThreadId) {
+          throw new SandboxForbiddenError('forbidden_workmate_family', '该检查会话不属于当前会话组');
         }
-        return this.workmates.watch({ mateThreadId, targetMessageId: typeof args.targetMessageId === 'string' ? args.targetMessageId : undefined,
-          targetRunId: typeof args.targetRunId === 'string' ? args.targetRunId : undefined,
+        return this.workmates.watch({ observerThreadId, targetThreadId, targetMessageId, targetRunId,
           intervalSeconds: typeof args.intervalSeconds === 'number' ? args.intervalSeconds : null,
-          review: args.review === true, autoRework: args.autoRework === true,
+          review: args.review === true, checkpoints: args.checkpoints === true, autoRework: args.autoRework === true,
           instructions: typeof args.instructions === 'string' ? args.instructions : undefined });
+      }
+      if (toolName === 'workmate_checkpoint') {
+        return this.workmates.reportCheckpoint(claims.threadId, claims.attemptId, {
+          key: typeof args.key === 'string' ? args.key : '',
+          title: typeof args.title === 'string' ? args.title : '',
+          summary: typeof args.summary === 'string' ? args.summary : '',
+          paths: Array.isArray(args.paths) ? args.paths.map(value => String(value)) : undefined
+        });
       }
       if (toolName === 'workmate_file_read') return this.workmates.workspaceRead(claims.threadId, typeof args.path === 'string' ? args.path : undefined);
       if (toolName === 'workmate_material_read' && (args.kind === 'document' || args.kind === 'file' || args.kind === 'link')) {
@@ -2005,8 +2020,15 @@ export class DuolaWorkApp {
           const action = workMateMatch[2];
           if (method === 'GET' && !action) {
             const mainId = this.workmates.mainThreadId(threadId);
+            const mates = this.workmates.list(threadId);
+            const conversations = [this.threads.getThread(mainId)!, ...mates.map(mate => mate.thread)].map(thread => {
+              const execution = this.workmates.execution(thread.id);
+              return { id: thread.id, title: thread.title, ownerId: thread.activeOwnerMemberId,
+                canWatch: this.workmates.canWatch(thread.id), canRework: this.workmates.canRework(thread.id),
+                execution: execution && { id: execution.id, turnStatus: execution.turnStatus } };
+            });
             return sendJson(res, 200, {
-              mates: this.workmates.list(threadId), flows: this.workmates.flows(threadId), watches: this.workmates.watches(threadId),
+              conversations, mates, flows: this.workmates.flows(threadId), watches: this.workmates.watches(threadId),
               conflicts: this.workmates.workspaceConflicts(threadId),
               execution: this.workmates.execution(mainId), canReworkMain: this.workmates.canRework(mainId), tasks: this.workmates.familyThreadIds(mainId)
                 .flatMap(id => this.tasks.listTasks({ sourceThreadId: id }).map(task => {
@@ -2039,12 +2061,15 @@ export class DuolaWorkApp {
                     memberId: typeof body.memberId === 'string' ? body.memberId : undefined }));
             }
             if (action === 'watch' && method === 'POST') {
-              const mateThreadId = typeof body.mateThreadId === 'string' ? body.mateThreadId : threadId;
-              if (this.workmates.mainThreadId(mateThreadId) !== this.workmates.mainThreadId(threadId)) throw new Error('该 Mate 不属于当前会话');
-              return sendJson(res, 201, this.workmates.watch({ mateThreadId, targetMessageId: typeof body.targetMessageId === 'string' ? body.targetMessageId : undefined,
+              const observerThreadId = typeof body.observerThreadId === 'string' ? body.observerThreadId
+                : typeof body.mateThreadId === 'string' ? body.mateThreadId : threadId;
+              if (this.workmates.mainThreadId(observerThreadId) !== this.workmates.mainThreadId(threadId)) throw new Error('该检查会话不属于当前会话组');
+              return sendJson(res, 201, this.workmates.watch({ observerThreadId,
+                targetThreadId: typeof body.targetThreadId === 'string' ? body.targetThreadId : undefined,
+                targetMessageId: typeof body.targetMessageId === 'string' ? body.targetMessageId : undefined,
                 targetRunId: typeof body.targetRunId === 'string' ? body.targetRunId : undefined,
-                intervalSeconds: typeof body.intervalSeconds === 'number' ? body.intervalSeconds : null, review: body.review === true,
-                autoRework: body.autoRework === true,
+                intervalSeconds: typeof body.intervalSeconds === 'number' ? body.intervalSeconds : null,
+                review: body.review === true, checkpoints: body.checkpoints === true, autoRework: body.autoRework === true,
                 instructions: typeof body.instructions === 'string' ? body.instructions : undefined }));
             }
             if (action === 'watch') {

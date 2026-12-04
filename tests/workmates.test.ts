@@ -99,6 +99,59 @@ test('WorkMate wakes only on changed progress and reviews actual CSV once after 
   }
 });
 
+test('An Agent registers milestone checks for the next Mate turn and the main conversation reviews a snapshot while work continues', async () => {
+  const { app, temp, workspace } = setup();
+  const gate = latch();
+  try {
+    await app.listen(0, '127.0.0.1');
+    const main = app.threads.createThread({ title: '统筹', activeOwnerMemberId: 'writer', workspacePath: workspace });
+    const mate = app.workmates.create(main.id, { title: '开发', memberId: 'reviewer' }).thread;
+    const reports: string[] = [];
+    app.registry.mockDriver.handlers.set('writer', async input => {
+      if (input.readOnly) {
+        reports.push(input.prompt);
+        return { text: '已核对实际证据' };
+      }
+      const watch = await input.onToolCall!('workmate_watch', { targetThreadId: mate.id, checkpoints: true, review: true,
+        instructions: '逐节点检查金额合计' }) as { observerThreadId: string; targetThreadId: string };
+      assert.equal(watch.observerThreadId, main.id);
+      assert.equal(watch.targetThreadId, mate.id);
+      await input.onToolCall!('workmate_send', { threadId: mate.id, body: '继续开发并在节点一提交证据' });
+      return { text: '已安排' };
+    });
+    let checkpointPublished = false;
+    app.registry.mockDriver.handlers.set('reviewer', async input => {
+      const file = path.join(input.cwd, 'report.csv');
+      fs.writeFileSync(file, 'amount\n17\n');
+      const checkpoint = { key: 'phase-1', title: '阶段一', summary: '写入第一笔', paths: ['report.csv'] };
+      const first = await input.onToolCall!('workmate_checkpoint', checkpoint);
+      const retried = await input.onToolCall!('workmate_checkpoint', checkpoint);
+      assert.deepEqual(retried, first);
+      checkpointPublished = true;
+      // Changing the draft immediately after reporting must leave the checkpoint snapshot intact.
+      fs.writeFileSync(file, 'amount\n17\n29\n');
+      await gate.promise;
+      return { text: '两笔都已交付' };
+    });
+
+    await app.threads.sendUserMessage({ threadId: main.id, body: '让开发搭档执行，我在这里按节点检查并验收' });
+    await until(() => assert.equal(reports.length, 1));
+    assert.equal(checkpointPublished, true);
+    assert.equal(app.workmates.execution(mate.id)?.turnStatus, 'running');
+    assert.match(reports[0], /阶段一/);
+    assert.match(reports[0], /amount\\n17\\n/);
+    assert.doesNotMatch(reports[0], /29/);
+    assert.equal(app.workmates.watches(main.id)[0].targetMessageId, app.workmates.execution(mate.id)?.id);
+    gate.resolve();
+    await until(() => assert.equal(reports.length, 2));
+    assert.match(reports[1], /本次执行已完成/);
+    assert.match(reports[1], /29/);
+    assert.equal(app.workmates.flows(main.id).filter(flow => flow.kind === 'checkpoint').length, 1);
+    assert.equal(app.workmates.flows(main.id).filter(flow => flow.kind === 'review').length, 1);
+    assert.equal(app.workmates.watches(main.id)[0].status, 'finished');
+  } finally { gate.resolve(); await app.close(); fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
 test('Queued WorkMate transfers survive a restart and an idempotency key starts one turn', async () => {
   const { app, temp, options } = setup();
   let reopened: DuolaWorkApp | undefined;

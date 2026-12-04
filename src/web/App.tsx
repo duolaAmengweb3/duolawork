@@ -3487,7 +3487,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 >
                   {showRightSpace ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
                 </button>
-                {activeMate && <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-expanded={wakeControlsOpen}
+                {!isPendingThreadId(activeThreadId) && <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-expanded={wakeControlsOpen}
                   onClick={() => setWakeControlsOpen(value => !value)}><Clock size={15} />{L('唤醒', 'Wake-ups')}</button>}
               </div>
             </header>
@@ -3518,8 +3518,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
 
             <div className="comm-body">
               <section className="conversation-column">
-                {wakeControlsOpen && activeMate && <WorkMateControls key={activeThreadId}
-                  mainThreadId={mainThreadId} mateId={activeThreadId} members={members} />}
+                {wakeControlsOpen && <WorkMateControls key={activeThreadId}
+                  mainThreadId={mainThreadId} observerId={activeThreadId} members={members} />}
                 {taskModalOpen && (
                   <div className="mx-7 mt-3" onClick={(e) => e.stopPropagation()}>
                     <Frame className="dw-inline-panel rounded-xl">

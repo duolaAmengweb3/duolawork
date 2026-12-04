@@ -83,11 +83,25 @@ const workMateTools: DynamicToolDefinition[] = [
   { name: 'workmate_send', description: '按用户要求把交接内容排队投递给同组的另一个会话。', inputSchema: {
     type: 'object', properties: { threadId: { type: 'string' }, body: { type: 'string' } }, required: ['threadId', 'body']
   } },
-  { name: 'workmate_watch', description: '按用户要求对主会话本次执行设置定时检查和/或完工验收。', inputSchema: {
-    type: 'object', properties: { targetMessageId: { type: 'string' }, targetRunId: { type: 'string' }, mateThreadId: { type: 'string' },
-      intervalSeconds: { type: 'integer', minimum: 15 }, review: { type: 'boolean' }, instructions: { type: 'string' },
-      autoRework: { type: 'boolean', description: '仅在用户明确授权自动返工时启用' } },
-    description: 'targetMessageId 与 targetRunId 任选其一。'
+  { name: 'workmate_watch', description: '按用户要求登记同组会话的定时检查、开发节点检查或完工验收。', inputSchema: {
+    type: 'object', properties: {
+      observerThreadId: { type: 'string', description: '接收检查的会话 ID，可为主会话或 Mate' },
+      targetThreadId: { type: 'string', description: '要检查的会话 ID。绑定该会话下一轮普通执行，可在派发开发前登记' },
+      targetMessageId: { type: 'string', description: '已开始的 Agent 对话回合 ID' },
+      targetRunId: { type: 'string', description: '已有任务运行 ID' },
+      intervalSeconds: { type: 'integer', minimum: 15 },
+      checkpoints: { type: 'boolean', description: '每次执行 Agent 调用 workmate_checkpoint 时独立检查' },
+      review: { type: 'boolean', description: '成功完工时验收' }, instructions: { type: 'string' },
+      autoRework: { type: 'boolean', description: '仅在用户明确授权自动返工时启用' }
+    },
+    description: 'targetThreadId、targetMessageId 与 targetRunId 三选一。'
+  } },
+  { name: 'workmate_checkpoint', description: '提交本对话当前执行的一个已完成开发节点，自动通知已登记的检查会话，提交后继续推进。', inputSchema: {
+    type: 'object', properties: {
+      key: { type: 'string', description: '本回合内唯一的节点标识，重试复用同一值' },
+      title: { type: 'string' }, summary: { type: 'string', description: '完成内容、验证结果及证据说明' },
+      paths: { type: 'array', maxItems: 5, items: { type: 'string' }, description: '提交给检查方的工作目录相对文件路径，会取当前文本快照' }
+    }, required: ['key', 'title', 'summary']
   } },
   { name: 'workmate_file_read', description: '列出共享目录的文本文件，或读取指定文件及其 baseSha256。', inputSchema: {
     type: 'object', properties: { path: { type: 'string' } }
@@ -1084,7 +1098,7 @@ export class ThreadEngine {
       if (protocolBrief) parts.push(protocolBrief);
       if (spaceMaterialsSummary) parts.push(`[协作空间资料]\n${spaceMaterialsSummary}`);
       const workMate = this.workMateContext?.(thread.id);
-      if (workMate) parts.push(`[WorkMate] ${workMate}\n用户明确要求巡检或验收主会话这次执行时，使用 workmate_watch，巡检与验收可分别安排。成员工具不可用时可输出 <duolawork_watch>{"targetMessageId":"主会话的执行ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch> 并按实际回执确认。派单时使用 task_create_or_update 或 <duolawork_task>。默认在当前会话执行。只有用户明确要求另一个同组会话执行时，才在任务参数里填 targetThreadId。普通回复无需输出这些控制标记。`);
+      if (workMate) parts.push(`[WorkMate] ${workMate}\n用 workmate_context 或 workmate_send 在同组会话之间对齐和交接。用户要求定时、节点或完工检查时，调用 workmate_watch 并以实际回执为准。若开发尚未派发，可先在 workmate_watch 中用 targetThreadId 绑定下一轮，再用 workmate_send 交给执行会话。已启动的回合用 targetMessageId，任务用 targetRunId。执行中满足约定节点时，用 workmate_checkpoint 提交说明和相关文本文件的相对路径，提交后继续推进。成员工具不可用时可输出 <duolawork_watch>{"targetMessageId":"执行ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch>。派单时使用 task_create_or_update 或 <duolawork_task>，只有用户明确要求另一个同组会话执行时才填 targetThreadId。`);
       if (input.isTaskReceipt) parts.push('这是系统返回的任务交付。请向用户汇总结果，本轮无新派单授权。');
       if (stagedRoot) parts.push('本轮从独立副本读取、修改和生成交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
       else if (workMate) parts.push('共享文件并行修改使用 workmate_file_read / workmate_file_write 并回传读取的 baseSha256。');

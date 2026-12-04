@@ -190,7 +190,7 @@ export interface WorkMateFlowRecord {
   sourceThreadId: string;
   targetThreadId: string;
   mode: WorkMateFlowMode;
-  kind: 'message' | 'task' | 'check' | 'review' | 'rework';
+  kind: 'message' | 'task' | 'check' | 'checkpoint' | 'review' | 'rework';
   status: 'queued' | 'stopping' | 'delivered' | 'slot_queued' | 'applied' | 'failed';
   completed?: boolean;
   error: string | null;
@@ -198,13 +198,16 @@ export interface WorkMateFlowRecord {
 
 export interface WorkMateWatchRecord {
   id: string;
+  observerThreadId: string;
   mateThreadId: string;
+  targetThreadId: string | null;
   targetMessageId: string | null;
   targetRunId: string | null;
   intervalSeconds: number | null;
   nextCheckAt: number | null;
   targetLabel: string;
   review: boolean;
+  checkpoints: boolean;
   autoRework?: boolean;
   instructions: string;
   status: 'active' | 'finished' | 'canceled';
