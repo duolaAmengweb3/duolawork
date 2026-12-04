@@ -68,7 +68,7 @@ import { RichTextFileViewer } from './RichFileViewer.js';
 import { Badge } from './components/ui/badge.js';
 import { Button } from './components/ui/button.js';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty.js';
-import { Frame, FrameHeader, FramePanel } from './components/ui/frame.js';
+import { Frame, FramePanel } from './components/ui/frame.js';
 import { Input } from './components/ui/input.js';
 import { PaginationBar, usePagination } from './components/ui/pagination.js';
 import { formatCronHuman } from './lib/format.js';
@@ -1436,7 +1436,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
       )}
 
       {/* Content Area */}
-      <div className="space-content" data-space-overview={(tab === 'documents' || tab === 'tasks') && !selection && !showTrash}>
+      <div className="space-content" data-space-overview={!selection && !showTrash}>
         {showTrash ? (
           <div>
             <div className="space-recycle-heading">
@@ -2257,24 +2257,24 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
           const activeOwner = members.find((m) => m.id === thread?.activeOwnerMemberId) ?? null;
           const isLocalOwner = isLocalCodingMember(activeOwner);
           return (
-            <div className="channel-resources flex flex-col gap-3.5">
-              {/* Resource 1: Workspace Directory */}
-              <Frame className="rounded-xl">
-                <FrameHeader className="flex-row items-center justify-between px-3 py-2">
-                  <span className="text-[11px] font-semibold text-muted-foreground">{L('本机工作目录', 'Workspace Directory')}</span>
+            <div className="channel-resources resource-overview">
+              <section className="resource-section" aria-labelledby="space-workspace-title">
+                <header className="resource-section-header">
+                  <h3 id="space-workspace-title">{L('本机工作目录', 'Workspace Directory')}</h3>
                   <button
                     type="button"
                     onClick={() => void onChooseWorkspace()}
-                    className="text-[11px] font-medium text-info-foreground hover:underline"
+                    className="resource-action text-info-foreground"
                   >
                     {hasDesktopDialog ? (thread?.workspacePath ? L('更换目录', 'Change') : L('选择目录', 'Choose')) : L('设置路径', 'Set Path')}
                   </button>
-                </FrameHeader>
-                <FramePanel className="flex flex-col gap-2 rounded-lg p-3">
-                  <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs">
+                </header>
+                <div className="flex min-w-0 flex-col gap-2">
+                  <div className="flex items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1.5">
                     <FolderOpen size={14} className="shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-foreground">
-                      {thread?.workspacePath || L('尚未绑定本机工作目录', 'No workspace folder bound')}
+                    <span className="min-w-0 flex-1 truncate text-left font-mono text-[11px] text-foreground"
+                      dir={thread?.workspacePath ? 'rtl' : undefined} title={thread?.workspacePath ?? undefined}>
+                      {thread?.workspacePath ? <bdi dir="ltr">{thread.workspacePath}</bdi> : L('尚未绑定本机工作目录', 'No workspace folder bound')}
                     </span>
                     {hasDesktopDialog && (
                       <button
@@ -2283,7 +2283,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                           setWsPathInput(thread?.workspacePath || '');
                           setEditingWsPath((v) => !v);
                         }}
-                        className="shrink-0 text-[11px] font-medium text-info-foreground hover:underline"
+                        className="resource-action text-info-foreground"
                       >
                         {L('手动输入', 'Edit Path')}
                       </button>
@@ -2293,8 +2293,8 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   {!isLocalOwner && (
                     <p className="m-0 text-[11px] leading-relaxed text-muted-foreground">
                       {L(
-                        '提示：当前对接成员为远端/Web，本地目录仅本机编码成员（如 Codex / Claude）可直接读写。',
-                        'Note: Active member runs remotely; only local coding agents (Codex / Claude) access local folders directly.'
+                        '当前成员在远端运行，本机目录仅本机成员可直接读写。',
+                        'This member runs remotely. Local members can access this folder directly.'
                       )}
                     </p>
                   )}
@@ -2306,7 +2306,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                         setEditingWsPath(false);
                         void onSaveWorkspacePath(wsPathInput.trim() || null);
                       }}
-                      className="flex items-center gap-1.5"
+                      className="flex min-w-0 items-center gap-1.5"
                     >
                       <Input
                         nativeInput
@@ -2315,6 +2315,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                         value={wsPathInput}
                         onChange={(e) => setWsPathInput(e.target.value)}
                         placeholder={L('输入目录绝对路径', 'Enter absolute directory path')}
+                        className="min-w-0"
                       />
                       <Button type="submit" size="xs">
                         {L('确定', 'OK')}
@@ -2323,10 +2324,10 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   )}
 
                   {thread?.workspacePath && (
-                    <div className="rounded-lg border border-border bg-muted/25 p-2">
-                      <div className="mb-1.5 flex items-center justify-between text-[11px] text-muted-foreground">
-                        <span className="truncate font-mono">/{wsSubpath}</span>
-                        <div className="flex items-center gap-2">
+                    <div className="border-t border-border pt-1.5">
+                      <div className="mb-1 flex min-w-0 items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span className="min-w-0 truncate font-mono" title={`/${wsSubpath}`}>/{wsSubpath}</span>
+                        <div className="flex shrink-0 items-center gap-2">
                           {wsSubpath && (
                             <button
                               type="button"
@@ -2335,7 +2336,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                                 parts.pop();
                                 void loadWorkspaceFiles(parts.join('/'));
                               }}
-                              className="hover:text-foreground hover:underline"
+                              className="resource-action hover:text-foreground"
                             >
                               {L('上级目录', 'Up')}
                             </button>
@@ -2343,14 +2344,14 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                           <button
                             type="button"
                             onClick={() => void loadWorkspaceFiles(wsSubpath, true)}
-                            className="hover:text-foreground hover:underline"
+                            className="resource-action hover:text-foreground"
                           >
                             {L('刷新', 'Refresh')}
                           </button>
                         </div>
                       </div>
                       {wsError ? (
-                        <div className="text-[11px] text-warning-foreground">{wsError}</div>
+                        <div className="break-all text-[11px] text-warning-foreground">{wsError}</div>
                       ) : wsBusy ? (
                         <div className="text-[11px] text-muted-foreground">{L('读取目录中…', 'Loading directory…')}</div>
                       ) : (
@@ -2382,7 +2383,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                                 ) : (
                                   <File size={13} className="shrink-0 text-muted-foreground" />
                                 )}
-                                <span className="truncate">{ent.name}</span>
+                                <span className="truncate" title={ent.name}>{ent.name}</span>
                               </button>
                               <span className="shrink-0 pl-2 font-mono text-[10px] text-muted-foreground">
                                 {ent.kind === 'file' ? formatBytes(ent.sizeBytes) : L('目录', 'Dir')}
@@ -2393,33 +2394,27 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                       )}
                     </div>
                   )}
-                </FramePanel>
-              </Frame>
+                </div>
+              </section>
 
-              {/* Resource 2: DuolaBase Connectors & Vault */}
-              <Frame className="rounded-xl">
-                <FrameHeader className="flex-row items-center justify-between px-3 py-2">
-                  <span className="text-[11px] font-semibold text-muted-foreground">
-                    {L('DuolaBase 连接与凭证', 'DuolaBase Connectors & Vault')}
-                  </span>
+              <section className="resource-section" aria-labelledby="space-duolabase-title">
+                <header className="resource-section-header">
+                  <h3 id="space-duolabase-title">{L('DuolaBase 连接与凭证', 'DuolaBase Connectors & Vault')}</h3>
                   <button
                     type="button"
                     onClick={() => onNavigatePage('connectors')}
-                    className="text-[11px] font-medium text-info-foreground hover:underline"
+                    className="resource-action text-info-foreground"
                   >
-                    {L('管理连接器', 'Manage')}
+                    {L('管理', 'Manage')}
                   </button>
-                </FrameHeader>
-                <FramePanel className="flex flex-col gap-3 rounded-lg p-3">
-                  <div className="flex items-center gap-2.5">
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50 text-foreground">
-                      <Plug size={14} />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-semibold text-foreground">
-                        {L('DuolaBase MCP 网关', 'DuolaBase MCP Gateway')}
-                      </div>
+                </header>
+                <div className="flex min-w-0 flex-col gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Plug size={13} className="shrink-0 text-muted-foreground" />
+                    <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5">
+                      <span className="whitespace-nowrap text-xs font-medium text-foreground">MCP</span>
                       <small
+                        title={duolabaseStatus.enabled && duolabaseStatus.hasToken ? duolabaseStatus.endpoint : undefined}
                         className={`block truncate text-[11px] ${
                           duolabaseStatus.enabled && duolabaseStatus.hasToken
                             ? 'text-success-foreground'
@@ -2429,14 +2424,15 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                         {!duolabaseStatus.enabled
                           ? L('已暂停连接', 'Paused')
                           : duolabaseStatus.hasToken
-                            ? L(`已连通 (${duolabaseStatus.endpoint})`, `Connected (${duolabaseStatus.endpoint})`)
+                            ? L('已连通', 'Connected')
                             : L('尚未配置访问令牌', 'Access token not set')}
                       </small>
                     </div>
                     <button
                       type="button"
+                      role="switch"
                       aria-label={L('切换 DuolaBase 状态', 'Toggle DuolaBase')}
-                      aria-pressed={duolabaseStatus.enabled}
+                      aria-checked={duolabaseStatus.enabled}
                       onClick={() => void onToggleDuolabase()}
                       className={`inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                         duolabaseStatus.enabled ? 'bg-primary' : 'bg-input'
@@ -2451,8 +2447,8 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   </div>
 
                   {duolabaseStatus.enabled && duolabaseStatus.hasToken && (resBusy || resSummary) && (
-                    <div className="border-t border-border/60 pt-2.5">
-                      <div className="font-mono text-[11px] text-muted-foreground">
+                    <div>
+                      <div className="text-[11px] tabular-nums text-muted-foreground">
                         {resBusy && !resSummary
                           ? L('正在读取实时连接器与凭证统计…', 'Loading connector & secret counts…')
                           : resSummary
@@ -2463,7 +2459,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                             : null}
                       </div>
                       {resSummary && resSummary.activeConnectors.length > 0 && (
-                        <div className="mt-2 flex max-h-[88px] flex-wrap gap-1.5 overflow-y-auto pr-0.5 coss-scroll">
+                        <div className="mt-1 flex max-h-[88px] flex-wrap gap-1 overflow-y-auto pr-0.5 coss-scroll">
                           {resSummary.activeConnectors.map((c) => (
                             <button
                               key={c.id || c.name}
@@ -2481,48 +2477,49 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <Button variant="outline" size="xs" onClick={() => onNavigatePage('connectors')}>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button variant="outline" size="xs" className="whitespace-nowrap" onClick={() => onNavigatePage('connectors')}>
                       <Plug size={11.5} />
                       <span>{L('连接器', 'Connectors')}</span>
                     </Button>
-                    <Button variant="outline" size="xs" onClick={() => onNavigatePage('vault')}>
+                    <Button variant="outline" size="xs" className="whitespace-nowrap" onClick={() => onNavigatePage('vault')}>
                       <KeyRound size={11.5} />
                       <span>{L('Vault 凭证库', 'Vault Secrets')}</span>
                     </Button>
                   </div>
-                </FramePanel>
-              </Frame>
+                </div>
+              </section>
 
-              {/* Resource 3: Team Members & Runtimes */}
-              <Frame className="rounded-xl">
-                <FrameHeader className="flex-row items-center justify-between px-3 py-2">
-                  <span className="text-[11px] font-semibold text-muted-foreground">
+              <section className="resource-section" aria-labelledby="space-runtimes-title">
+                <header className="resource-section-header">
+                  <h3 id="space-runtimes-title">
                     {L(`成员与运行端 (${members.length})`, `Members & Runtimes (${members.length})`)}
-                  </span>
+                  </h3>
                   <button
                     type="button"
                     onClick={() => void onRefreshMembers()}
                     disabled={refreshingMembers}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                    className="resource-action text-muted-foreground hover:text-foreground"
                   >
                     <RefreshCw size={11} className={refreshingMembers ? 'is-refreshing' : ''} />
                     <span>{L('刷新', 'Refresh')}</span>
                   </button>
-                </FrameHeader>
-                <FramePanel className="flex flex-col gap-1 rounded-lg p-1.5">
-                  <div className="max-h-[220px] divide-y divide-border/50 overflow-y-auto pr-0.5 coss-scroll">
+                </header>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <div className="max-h-[220px] divide-y divide-border/60 overflow-y-auto border-y border-border/60 coss-scroll">
                     {members.map((m) => (
-                      <div key={m.id} className="flex items-center gap-2.5 px-2 py-2">
+                      <div key={m.id} className="flex min-w-0 items-center gap-2 py-1.5">
                         <AgentAvatar small name={m.name} platformId={m.platformId} status={m.status} />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium text-foreground">{m.name}</div>
-                          <div className="text-[10.5px] text-muted-foreground">
+                          <div className="truncate text-xs font-medium text-foreground" title={m.name}>{m.name}</div>
+                          <div className="truncate text-[10.5px] text-muted-foreground">
                             {m.location === 'remote-bridge'
                               ? L('远端桥接', 'Remote Bridge')
                               : m.location === 'webhook'
                                 ? 'Webhook Bot'
-                                : L('本机接入', 'Local Runtime')}
+                                : m.driverKind === 'remote-node' && m.location !== 'local-node'
+                                  ? L('跨机执行节点', 'Remote Node')
+                                  : L('本机接入', 'Local Runtime')}
                           </div>
                         </div>
                         <Badge
@@ -2534,9 +2531,10 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                                 : 'secondary'
                           }
                           size="sm"
-                          className="text-[10px]"
+                          className="shrink-0 whitespace-nowrap text-[10px]"
                         >
-                          {m.status === 'ready' ? L('在线', 'Online') : m.status === 'auth_required' ? L('待验证', 'Needs auth') : L('离线', 'Offline')}
+                          {m.status === 'ready' ? L('在线', 'Online') : m.status === 'auth_required' ? L('待验证', 'Needs auth')
+                            : m.status === 'busy' ? L('忙碌', 'Busy') : L('离线', 'Offline')}
                         </Badge>
                       </div>
                     ))}
@@ -2545,13 +2543,13 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                     variant="ghost"
                     size="xs"
                     onClick={() => onNavigatePage('members')}
-                    className="mt-1 w-full justify-start text-muted-foreground hover:text-foreground"
+                    className="w-full justify-start whitespace-nowrap px-0 text-muted-foreground hover:text-foreground"
                   >
                     <Users size={12} />
-                    <span>{L('查看完整成员与 Token 用量 →', 'Members & Token Usage →')}</span>
+                    <span>{L('查看完整成员与用量 →', 'Members & Usage →')}</span>
                   </Button>
-                </FramePanel>
-              </Frame>
+                </div>
+              </section>
             </div>
           );
         })()}

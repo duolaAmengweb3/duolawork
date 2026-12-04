@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import type { DispatchAttemptRecord, MemberRecord, ProviderUsageMetrics } from '../../shared/types.js';
+import { isCodexQuotaSupported, type DispatchAttemptRecord, type MemberRecord, type ProviderUsageMetrics } from '../../shared/types.js';
 import { compareNodeVersionDesc } from '../db.js';
+import { parseCodexRateLimitsQuota } from './codex-quota.js';
+export { parseCodexRateLimitsQuota } from './codex-quota.js';
 import { JsonRpcStdioClient } from './jsonrpc-stdio.js';
 import { IdleRpcPool } from './idle-rpc-pool.js';
 import {
@@ -163,7 +165,7 @@ export class CodexAppServerDriver implements AgentDriver {
     return path.join(os.homedir(), '.local', 'bin', 'codex');
   }
 
-  private async openInitializedClient(member: MemberRecord, cwd: string): Promise<JsonRpcStdioClient> {
+  private async openInitializedClient(member: MemberRecord, cwd: string, timeoutMs?: number): Promise<JsonRpcStdioClient> {
     const bin = this.resolveBinary(member);
     if (!fs.existsSync(bin)) {
       throw new Error(`未找到本机 Codex 可执行文件: ${bin}`);
@@ -179,12 +181,33 @@ export class CodexAppServerDriver implements AgentDriver {
       await rpc.call('initialize', {
         clientInfo: { name: 'duolawork-v2', version: '2.0.0' },
         capabilities: { experimentalApi: true }
-      });
+      }, timeoutMs);
       rpc.sendRaw({ jsonrpc: '2.0', method: 'initialized', params: {} });
       return rpc;
     } catch (err) {
       await rpc.stop();
       throw err;
+    }
+  }
+
+  public async getQuota(member: MemberRecord) {
+    if (member.driverKind !== this.kind || !isCodexQuotaSupported(member)) return null;
+    const meta = { memberId: member.id };
+    const deadline = Date.now() + 16_000;
+    let rpc: JsonRpcStdioClient | undefined;
+    try {
+      rpc = await this.openInitializedClient(member, os.tmpdir(), 4_000);
+      const { account, requiresOpenaiAuth } = await rpc.call('account/read', { refreshToken: false }, 4_000);
+      if (account?.type === 'apiKey' || (!account && requiresOpenaiAuth === false)) {
+        return parseCodexRateLimitsQuota(null, { ...meta, accountType: 'apiKey' });
+      }
+      if (!account) return parseCodexRateLimitsQuota(null, { ...meta, error: 'auth_required' });
+      const raw = await rpc.call('account/rateLimits/read', {}, Math.max(1, Math.min(12_000, deadline - Date.now())));
+      return parseCodexRateLimitsQuota(raw, meta);
+    } catch (error) {
+      return parseCodexRateLimitsQuota(null, { ...meta, error: (error as Error).message });
+    } finally {
+      await rpc?.stop();
     }
   }
 

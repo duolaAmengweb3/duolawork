@@ -884,9 +884,9 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     // Resources DuolaBase toggle OFF -> reads '已暂停连接', toggle ON -> shows active connector summary!
     await page.locator('.space-tabs button:has-text("资源")').click();
     await page.waitForSelector('.channel-resources button:has-text("GitHub 仓库")');
-    await page.getByRole('button', { name: '切换 DuolaBase 状态' }).click();
+    await page.getByRole('switch', { name: '切换 DuolaBase 状态' }).click();
     await page.waitForSelector('small:has-text("已暂停连接")');
-    await page.getByRole('button', { name: '切换 DuolaBase 状态' }).click();
+    await page.getByRole('switch', { name: '切换 DuolaBase 状态' }).click();
     await page.waitForSelector('small:has-text("已连通")');
     await page.waitForSelector('.channel-resources button:has-text("GitHub 仓库")');
 

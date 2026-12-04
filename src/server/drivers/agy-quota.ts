@@ -3,6 +3,9 @@ import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { MemberQuotaBucket, MemberQuotaGroup, MemberQuotaSnapshot } from '../../shared/types.js';
 import { resolveLocalProxyEnv } from './codex-driver.js';
+import { quotaSnapshot } from './member-quota.js';
+
+export { quotaSnapshot } from './member-quota.js';
 
 const authRequired = /auth[_ -]?required|unauthenticated|not (?:logged|signed) in|sign[ -]?in required|(?:please|must) (?:log|sign) in|authentication required|authorization code|keychain|no (?:stored )?credentials|sign-in or sign-out is in progress|(?:OAuth|access) token (?:is )?(?:revoked|expired)|\b401\b/i;
 const profileFlag = /^--(?:app-data-dir|gemini-dir|cli_dir_name)$/;
@@ -18,10 +21,6 @@ function readJson(raw: string): Json {
   if (first < 0 || last < first) return {};
   try { return record(JSON.parse(raw.slice(first, last + 1))); }
   catch { return {}; }
-}
-
-export function quotaSnapshot(memberId: string, status: MemberQuotaSnapshot['status'], message?: string): MemberQuotaSnapshot {
-  return { memberId, provider: 'antigravity', status, groups: [], fetchedAt: new Date().toISOString(), ...(message ? { message } : {}) };
 }
 
 export function parseAgyUsageQuotaOutput(

@@ -6,12 +6,13 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { DuolaWorkApp } from '../src/server/app.js';
 import { AcpStdioDriver, parseAgyUsageQuotaOutput } from '../src/server/drivers/acp-driver.js';
+import { CodexAppServerDriver, parseCodexRateLimitsQuota } from '../src/server/drivers/codex-driver.js';
 
-test('Member quota and flat task rows remain readable at 280, 340 and 410 pixels', async () => {
+test('Codex and Antigravity quota plus flat task and resource rows remain readable at 280, 340 and 410 pixels', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-quota-ui-'));
   const app = new DuolaWorkApp({
     dbPath: path.join(root, 'db'), filesDir: path.join(root, 'files'), staticWebDir: path.resolve('dist/web'),
-    autoImportAgentHub: false, agentHubDir: root
+    autoImportAgentHub: false, agentHubDir: root, chooseDirectory: async () => null
   });
   const browser = await chromium.launch({ channel: 'chrome' });
   try {
@@ -21,6 +22,10 @@ test('Member quota and flat task rows remain readable at 280, 340 and 410 pixels
       config: { command: '/usr/local/bin/agy' }, capabilities: {
         supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: true, maxConcurrentRuns: 1
       }, status: 'ready', statusMessage: '在线'
+    });
+    const codex = app.db.upsertMember({
+      id: 'codex-visual', name: 'Codex', platformId: 'codex', location: 'local', driverKind: 'codex-app-server',
+      config: {}, capabilities: member.capabilities, status: 'ready', statusMessage: '在线'
     });
     const quotaDriver = new AcpStdioDriver();
     quotaDriver.checkHealth = async () => ({ status: 'ready', message: '在线' });
@@ -35,7 +40,22 @@ test('Member quota and flat task rows remain readable at 280, 340 and 410 pixels
       ]}}}), JSON.stringify({status:'SUCCESS',command:{name:'credits',data:{remaining_credits:25}}}), { memberId: member.id });
     };
     app.registry.register(quotaDriver);
-    const thread = app.threads.createThread({ title: '项目工作台', activeOwnerMemberId: member.id });
+    const codexDriver = new CodexAppServerDriver();
+    codexDriver.checkHealth = quotaDriver.checkHealth;
+    codexDriver.getQuota = async () => parseCodexRateLimitsQuota({
+      rateLimits: { limitId: 'codex',
+        primary: { usedPercent: 65, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 360_000 },
+        secondary: { usedPercent: 29, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 5600 },
+        credits: { hasCredits: true, unlimited: false, balance: '12345.678900' }
+      },
+      rateLimitsByLimitId: { extra: { limitId: 'extra', limitName: 'Codex Extra',
+        primary: { usedPercent: 12, windowDurationMins: 900 } } }
+    }, { memberId: codex.id });
+    app.registry.register(codexDriver);
+    const workspacePath = path.join(root, '报表与自动化项目工作目录');
+    await fs.mkdir(path.join(workspacePath, '交付与归档'), { recursive: true });
+    await fs.writeFile(path.join(workspacePath, '项目说明与本周交付清单.md'), '示例文档');
+    const thread = app.threads.createThread({ title: '项目工作台', activeOwnerMemberId: member.id, workspacePath });
     const mate = app.workmates.create(thread.id, { title: '资料整理 Mate', memberId: member.id }).thread;
     app.space.createDocument({threadId:thread.id,title:'项目记录与交付材料.md',content:'示例资料'});
     for (const [source, title, cron] of [
@@ -47,9 +67,21 @@ test('Member quota and flat task rows remain readable at 280, 340 and 410 pixels
     });
 
     const { url } = await app.listen(0, '127.0.0.1');
-    const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+    const page = await browser.newPage({ viewport: { width: 1360, height: 900 }, colorScheme: 'light' });
     page.setDefaultTimeout(9000);
     await page.addInitScript(() => localStorage.setItem('dw2-column-width-space', '280'));
+    await page.route(/\/api\/v2\/bootstrap(?:\?|$)/, async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.duolabase = { ...data.duolabase, enabled: true, hasToken: true, endpoint: 'https://duolabase.example.test/mcp' };
+      await route.fulfill({ response, json: data });
+    });
+    await page.route('**/api/v2/duolabase/status', route =>
+      route.fulfill({ json: { systemInfo: { connectorCount: 3, vaultCount: 8 } } }));
+    await page.route(/\/api\/v2\/duolabase\/connectors(?:\?|$)/, route => route.fulfill({ json: [
+      { id: 'github', name: 'GitHub 仓库', toolCount: 5 }, { id: 'lark', name: '飞书文档' },
+      { id: 'notion', name: 'Notion 工作区' }
+    ] }));
     await page.goto(url);
     const panel = page.locator('#workbench-space');
     const tabs = panel.locator('.space-tabs');
@@ -67,6 +99,17 @@ test('Member quota and flat task rows remain readable at 280, 340 and 410 pixels
       await fs.mkdir(captures, { recursive: true });
       await page.locator('.composer-recipient').screenshot({ path: path.join(captures, 'composer-quota.png'), animations: 'disabled' });
     }
+    await page.getByRole('group', { name: '切换当前对接成员' }).getByTitle('由 Codex 接手当前对话').click();
+    await composer.getByText('5h 71% · 周 35%', { exact: true }).waitFor();
+    assert.match(await composer.getAttribute('title') ?? '', /Codex Extra\n15 小时 88%/);
+    assert.match(await composer.getAttribute('title') ?? '', /后重置/);
+    const refreshCodex = page.waitForRequest(request => request.url().endsWith('/members/codex-visual/quota?refresh=1'));
+    await composer.click();
+    await refreshCodex;
+    if (captures) {
+      await page.locator('.composer-recipient').screenshot({ path: path.join(captures, 'composer-codex-quota.png'), animations: 'disabled' });
+    }
+
     const widthHandle = page.getByRole('separator', { name: '协作空间宽度' });
     const resize = async (target: number) => {
       const width = (await panel.boundingBox())!.width;
@@ -96,6 +139,28 @@ test('Member quota and flat task rows remain readable at 280, 340 and 410 pixels
             buttons.every(button => getComputedStyle(button).whiteSpace === 'nowrap' && button.scrollWidth <= button.clientWidth + 1)));
           assert.equal(await panel.locator('.space-header strong').evaluate(el =>
             getComputedStyle(el).whiteSpace === 'nowrap' && el.scrollWidth <= el.clientWidth + 1), true);
+          if (tab === '资源') {
+            const resources = panel.locator('.resource-overview');
+            await resources.getByText('GitHub 仓库', { exact: true }).waitFor();
+            await resources.getByText('项目说明与本周交付清单.md', { exact: true }).waitFor();
+            assert.equal(await resources.locator('.resource-section').count(), 3);
+            assert.equal(await resources.locator('[data-slot=frame], [data-slot=frame-panel]').count(), 0);
+            assert.equal(await resources.getByRole('switch', { name: '切换 DuolaBase 状态' }).getAttribute('aria-checked'), 'true');
+            await resources.getByRole('button', { name: '更换目录', exact: true }).waitFor();
+            if (width === 280 && !dark) {
+              const editPath = resources.getByRole('button', { name: '手动输入', exact: true });
+              await editPath.click();
+              assert.equal(await resources.getByPlaceholder('输入目录绝对路径').inputValue(), workspacePath);
+              await editPath.click();
+            }
+            const clipped = await resources.locator('.resource-section-header h3, button, [data-slot=badge]').evaluateAll(items =>
+              items.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent));
+            assert.deepEqual(clipped, [], `Resources controls clip at ${width}px`);
+            if (captures) {
+              await page.mouse.move(800, 70);
+              await panel.screenshot({path: path.join(captures, `resources-${width}-${dark ? 'dark' : 'light'}.png`), animations:'disabled'});
+            }
+          }
         }
         await rows.first().waitFor();
         assert.equal(await rows.count(), 3);
@@ -127,12 +192,18 @@ test('Member quota and flat task rows remain readable at 280, 340 and 410 pixels
     }
     await page.locator('.comm-theme-toggle').click();
     await page.getByRole('button', { name: '成员与用量' }).click();
-    const details = page.getByTestId('member-quota');
+    const details = page.getByTestId('member-quota').and(page.locator('[data-member-id="agy-visual"]'));
     await details.getByText('19%', { exact: true }).waitFor();
     assert.equal(await details.locator('.quota-bucket[data-tone=low]').count(), 1);
     assert.equal(await details.getByRole('meter').count(), 2);
     await details.getByText('其他模型额度', { exact: true }).click();
     await details.getByText('Claude and GPT models', { exact: true }).waitFor();
+    const codexDetails = page.getByTestId('member-quota').and(page.locator('[data-member-id="codex-visual"]'));
+    await codexDetails.getByText('35%', { exact: true }).waitFor();
+    assert.equal(await codexDetails.getByRole('meter').count(), 2);
+    assert.equal(await codexDetails.getByText('12,345.7 点数', { exact: true }).count(), 1);
+    await codexDetails.getByText('其他模型额度', { exact: true }).click();
+    await codexDetails.getByText('15 小时', { exact: true }).waitFor();
     const refreshAll = page.waitForRequest(request => request.url().endsWith('/members/quotas?refresh=1'));
     await page.getByRole('button', { name: '刷新检测' }).click();
     await refreshAll;

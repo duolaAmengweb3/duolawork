@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
-import { isAgyQuotaSupported, type MemberQuotaBucket, type MemberQuotaGroup, type MemberQuotaSnapshot, type MemberRecord } from '../shared/types.js';
+import { isMemberQuotaSupported, type MemberQuotaBucket, type MemberQuotaGroup, type MemberQuotaSnapshot, type MemberRecord } from '../shared/types.js';
 import { useI18n, type Locale } from './lib/i18n.js';
 import { useViewCache, useViewData } from './view-cache.js';
 
@@ -35,10 +35,16 @@ export function quotaResetCountdown(resetTime: string | null, locale: Locale, no
 }
 
 function quotaWindow(bucket: MemberQuotaBucket, locale: Locale, compact = false) {
-  const fiveHours = bucket.window === '5h' || /5h|five.hour/i.test(bucket.id);
+  const fiveHours = bucket.window === '5h' || (!bucket.window && /(?:^|-)5h$|five.hour/i.test(bucket.id));
   if (fiveHours) return compact ? '5h' : locale === 'en' ? '5 hours' : '5 小时';
-  if (bucket.window === 'weekly' || bucket.id.includes('weekly')) {
+  if (bucket.window === 'weekly' || (!bucket.window && bucket.id.includes('weekly'))) {
     return locale === 'en' ? 'Week' : compact ? '周' : '本周';
+  }
+  const duration = bucket.window?.match(/^(\d+)([dhm])$/);
+  if (duration) {
+    if (compact || locale === 'en') return bucket.window!;
+    const units = { d: '天', h: '小时', m: '分钟' };
+    return `${duration[1]} ${units[duration[2] as keyof typeof units]}`;
   }
   return bucket.name;
 }
@@ -52,8 +58,9 @@ function quotaTone(fraction: number | null) {
   return fraction === null ? 'normal' : fraction <= 0.2 ? 'low' : fraction <= 0.4 ? 'warning' : 'normal';
 }
 
-function quotaGroups(groups: MemberQuotaGroup[]) {
-  return [...groups].sort((a, b) => Number(/^Gemini/i.test(b.name)) - Number(/^Gemini/i.test(a.name)));
+function quotaGroups(quota: MemberQuotaSnapshot) {
+  if (quota.provider === 'codex') return quota.groups;
+  return [...quota.groups].sort((a, b) => Number(/^Gemini/i.test(b.name)) - Number(/^Gemini/i.test(a.name)));
 }
 
 function orderedBuckets(buckets: MemberQuotaBucket[]) {
@@ -98,7 +105,7 @@ function QuotaGroup({ group, showName }: { group: MemberQuotaGroup; showName?: b
 }
 
 export function MemberQuotaDetails({ quota }: { quota?: MemberQuotaSnapshot }) {
-  const { L } = useI18n();
+  const { L, locale } = useI18n();
   const [otherOpen, setOtherOpen] = useState(false);
   if (!quota || quota.status === 'unsupported') return null;
   if (quota.status !== 'ok') {
@@ -108,14 +115,18 @@ export function MemberQuotaDetails({ quota }: { quota?: MemberQuotaSnapshot }) {
       : L('额度暂不可用', 'Quota unavailable');
     return <p className="quota-message" data-testid="member-quota">{message}</p>;
   }
-  const [primary, ...other] = quotaGroups(quota.groups);
+  const [primary, ...other] = quotaGroups(quota);
   if (!primary) return null;
+  const credits = quota.remainingCredits != null && (quota.provider === 'codex' || quota.remainingCredits > 0)
+    ? new Intl.NumberFormat(locale === 'en' ? 'en-US' : 'zh-CN', { maximumFractionDigits: 1 }).format(quota.remainingCredits)
+    : null;
   return (
-    <section className="member-quota" data-testid="member-quota" aria-label={L('Antigravity 剩余额度', 'Antigravity quota remaining')}>
+    <section className="member-quota" data-testid="member-quota" data-member-id={quota.memberId}
+      aria-label={L('账号剩余额度', 'Account quota')}>
       <div className="quota-bucket-line">
         <span className="quota-heading">{L('账号剩余额度', 'Account quota')}</span>
-        {Number(quota.remainingCredits) > 0 && (
-          <span className="quota-reset">{L(`${quota.remainingCredits} 点数`, `${quota.remainingCredits} credits`)}</span>
+        {credits && (
+          <span className="quota-reset">{L(`${credits} 点数`, `${credits} credits`)}</span>
         )}
       </div>
       <QuotaGroup group={primary} showName={other.length > 0} />
@@ -126,7 +137,7 @@ export function MemberQuotaDetails({ quota }: { quota?: MemberQuotaSnapshot }) {
             <ChevronRight size={11} aria-hidden="true" />
             {L('其他模型额度', 'Other model quotas')}
           </button>
-          {otherOpen && other.map(group => <QuotaGroup key={group.name} group={group} showName />)}
+          {otherOpen && other.map((group, index) => <QuotaGroup key={`${group.name}:${index}`} group={group} showName />)}
         </div>
       )}
     </section>
@@ -135,7 +146,7 @@ export function MemberQuotaDetails({ quota }: { quota?: MemberQuotaSnapshot }) {
 
 export function ComposerQuota({ member, revision }: { member?: MemberRecord | null; revision?: string }) {
   const { L, locale } = useI18n();
-  const supported = isAgyQuotaSupported(member);
+  const supported = isMemberQuotaSupported(member);
   const { data, read, refresh } = useQuotaData<{ quota: MemberQuotaSnapshot | null }>(
     `/api/v2/members/${encodeURIComponent(member?.id ?? '')}/quota`, supported
   );
@@ -143,18 +154,20 @@ export function ComposerQuota({ member, revision }: { member?: MemberRecord | nu
   useEffect(() => { void read().catch(() => {}); }, [read, revision]);
   const quota = data?.quota;
   if (quota?.status !== 'ok') return null;
-  const [primary] = quotaGroups(quota.groups);
+  const groups = quotaGroups(quota);
+  const [primary] = groups;
   if (!primary) return null;
   const buckets = orderedBuckets(primary.buckets);
   const fractional = buckets.filter(bucket => bucket.remainingFraction !== null);
   const highlighted = fractional.filter(bucket => ['weekly', '5h'].includes(bucket.window ?? ''));
   const compact = highlighted.length ? highlighted.slice(0, 2) : buckets.slice(0, 2);
   const label = compact.map(bucket => `${quotaWindow(bucket, locale, true)} ${quotaValue(bucket, locale)}`).join(' · ');
-  const title = quotaGroups(quota.groups).map(group => [
+  const title = groups.map(group => [
     group.name,
     ...orderedBuckets(group.buckets).map(bucket => {
       const reset = exactReset(bucket.resetTime, locale);
-      return `${quotaWindow(bucket, locale)} ${quotaValue(bucket, locale)}${reset ? ` · ${L('重置', 'Resets')} ${reset}` : ''}`;
+      const countdown = quotaResetCountdown(bucket.resetTime, locale);
+      return `${quotaWindow(bucket, locale)} ${quotaValue(bucket, locale)}${reset ? ` · ${countdown} (${reset})` : ''}`;
     })
   ].join('\n')).join('\n\n');
   const lowest = fractional.length ? Math.min(...fractional.map(bucket => bucket.remainingFraction!)) : null;

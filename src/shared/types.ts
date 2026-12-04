@@ -104,7 +104,7 @@ export interface MemberQuotaGroup {
 
 export interface MemberQuotaSnapshot {
   memberId: string;
-  provider: 'antigravity';
+  provider: 'antigravity' | 'codex';
   status: 'ok' | 'auth_required' | 'unsupported' | 'unavailable';
   groups: MemberQuotaGroup[];
   remainingCredits?: number | null;
@@ -118,6 +118,14 @@ export function isAgyQuotaSupported(member?: MemberRecord | null): boolean {
   const kind = member.driverKind === 'remote-node' ? member.config.localDriverKind || 'acp-stdio' : member.driverKind;
   const command = typeof member.config.command === 'string' ? member.config.command.trim() : '';
   return kind === 'acp-stdio' && (!command || command.split(/[/\\]/).at(-1)?.toLowerCase() === 'agy');
+}
+
+export function isCodexQuotaSupported(member?: MemberRecord | null): boolean {
+  return Boolean(member && !isExcludedClaudeVps(member) && resolveEffectiveDriverKind(member) === 'codex-app-server');
+}
+
+export function isMemberQuotaSupported(member?: MemberRecord | null): boolean {
+  return isAgyQuotaSupported(member) || isCodexQuotaSupported(member);
 }
 
 export interface RemoteObserverConfig {

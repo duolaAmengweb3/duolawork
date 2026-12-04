@@ -29,7 +29,7 @@ import {
 import type { NodeHelloMember } from '../server/node-hub.js';
 import {
   DEFAULT_COMPANION_KEEPALIVE,
-  isAgyQuotaSupported,
+  isMemberQuotaSupported,
   isExcludedClaudeVps,
   normalizeCompanionKeepalive,
   type CompanionKeepalivePrefs,
@@ -425,7 +425,7 @@ export class DuolaWorkNodeRunner {
 
     if (type === 'member.quota') {
       const configured = this.config.members.find(member => member.id === msg.memberId);
-      if (!configured || isExcludedClaudeVps(configured) || configured.localDriverKind !== 'acp-stdio') {
+      if (!configured || isExcludedClaudeVps(configured)) {
         this.send({ type: 'rpc.result', reqId: msg.reqId, ok: true, result: null });
         return;
       }
@@ -438,7 +438,7 @@ export class DuolaWorkNodeRunner {
         createdAt: '', updatedAt: ''
       };
       try {
-        const quota = isAgyQuotaSupported(member) ? await this.resolveDriver(member.driverKind).getQuota?.(member) : null;
+        const quota = isMemberQuotaSupported(member) ? await this.resolveDriver(member.driverKind).getQuota?.(member) : null;
         this.send({ type: 'rpc.result', reqId: msg.reqId, ok: true, result: quota ?? null });
       } catch {
         this.send({ type: 'rpc.result', reqId: msg.reqId, ok: false, error: '读取节点额度失败' });

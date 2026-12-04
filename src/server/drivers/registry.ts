@@ -3,7 +3,8 @@ import { ScopedTurnMcp } from './scoped-turn-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DuolaWorkDatabase } from '../db.js';
 import {
-  isAgyQuotaSupported,
+  isCodexQuotaSupported,
+  isMemberQuotaSupported,
   isExcludedClaudeVps,
   type DispatchAttemptRecord,
   type DriverKind,
@@ -14,7 +15,8 @@ import {
   ThreeTierUsage
 } from '../../shared/types.js';
 import { AcpStdioDriver } from './acp-driver.js';
-import { agyProfileArgs, quotaSnapshot } from './agy-quota.js';
+import { agyProfileArgs } from './agy-quota.js';
+import { quotaSnapshot } from './member-quota.js';
 import { ClaudeCliDriver } from './claude-cli-driver.js';
 import { CodexAppServerDriver } from './codex-driver.js';
 import { MockDriver } from './mock-driver.js';
@@ -103,12 +105,14 @@ export class DriverRegistry {
   private readonly quotaRequests = new Map<string, { key: string; cacheable: boolean; promise: Promise<MemberQuotaSnapshot> }>();
 
   public async memberQuota(member: MemberRecord, opts?: { force?: boolean }): Promise<MemberQuotaSnapshot | null> {
-    if (!isAgyQuotaSupported(member)) return null;
+    if (!isMemberQuotaSupported(member)) return null;
+    const provider = isCodexQuotaSupported(member) ? 'codex' : 'antigravity';
     if (member.driverKind === 'remote-node' && !this.remoteNodeDriver.isQuotaNodeOnline(member)) {
       this.invalidateMemberQuota(member.id);
-      return quotaSnapshot(member.id, 'unavailable', 'node_offline');
+      return quotaSnapshot(member.id, 'unavailable', 'node_offline', provider);
     }
-    const key = JSON.stringify([member.driverKind, member.nodeId, member.config.command, agyProfileArgs(member.config.args)]);
+    const key = JSON.stringify([provider, member.driverKind, member.nodeId ?? member.config.nodeId, member.config.command,
+      provider === 'antigravity' ? agyProfileArgs(member.config.args) : null]);
     const pending = this.quotaRequests.get(member.id);
     if (pending?.key === key) return pending.promise;
     const cached = this.quotas.get(member.id);
@@ -118,8 +122,8 @@ export class DriverRegistry {
       key, cacheable: true,
       promise: Promise.resolve().then(async () => {
         const driver = this.getDriver(member.driverKind);
-        return await driver.getQuota?.(member) ?? quotaSnapshot(member.id, 'unsupported');
-      }).catch(() => quotaSnapshot(member.id, 'unavailable')).then((quota) => {
+        return await driver.getQuota?.(member) ?? quotaSnapshot(member.id, 'unsupported', undefined, provider);
+      }).catch(() => quotaSnapshot(member.id, 'unavailable', undefined, provider)).then((quota) => {
         if (this.quotaRequests.get(member.id) === request) {
           this.quotaRequests.delete(member.id);
           if (request.cacheable && quota.status !== 'unavailable') this.quotas.set(member.id, { key, expires: Date.now() + 180_000, quota });
@@ -779,7 +783,7 @@ export class DriverRegistry {
       }
       throw err;
     } finally {
-      if (isAgyQuotaSupported(input.member)) this.invalidateMemberQuota(input.member.id);
+      if (isMemberQuotaSupported(input.member)) this.invalidateMemberQuota(input.member.id);
       this.turnMcp.release(attemptId);
       this.turnDirectories.delete(attemptId);
       this.liveDispatches.delete(attemptId);

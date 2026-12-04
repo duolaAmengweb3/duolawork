@@ -34,7 +34,7 @@ import { WorkMateEngine } from './workmates.js';
 import { EMPTY_TURN_REPLY, redactSecrets } from './drivers/types.js';
 import { DesktopNodeTunnels, desktopTunnelConfig } from './desktop-node-tunnels.js';
 import {
-  isAgyQuotaSupported,
+  isMemberQuotaSupported,
   isExcludedClaudeVps,
   normalizeCompanionKeepalive,
   type DriverKind,
@@ -1889,7 +1889,7 @@ export class DuolaWorkApp {
       // Member Usage & Onboarding Management
       if (pathname === '/api/v2/members/quotas' && method === 'GET') {
         const force = url.searchParams.get('refresh') === '1';
-        const members = this.db.listMembers().filter(isAgyQuotaSupported);
+        const members = this.db.listMembers().filter(isMemberQuotaSupported);
         const quotas = await Promise.all(members.map(async member =>
           [member.id, await this.registry.memberQuota(member, { force })] as const));
         sendJson(res, 200, { quotas: Object.fromEntries(quotas.filter(([, quota]) => quota !== null)) });

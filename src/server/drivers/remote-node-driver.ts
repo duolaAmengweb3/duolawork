@@ -1,7 +1,8 @@
 import type { ExecutionNodeHub } from '../node-hub.js';
-import { quotaSnapshot } from './agy-quota.js';
+import { quotaSnapshot } from './member-quota.js';
 import {
-  isAgyQuotaSupported,
+  isCodexQuotaSupported,
+  isMemberQuotaSupported,
   isExcludedClaudeVps,
   type DispatchAttemptRecord,
   type MemberRecord
@@ -44,16 +45,18 @@ export class RemoteNodeDriver implements AgentDriver {
   }
 
   public async getQuota(member: MemberRecord) {
-    if (!isAgyQuotaSupported(member)) return null;
+    if (!isMemberQuotaSupported(member)) return null;
+    const provider = isCodexQuotaSupported(member) ? 'codex' : 'antigravity';
     try {
-      if (!this.nodeHub) return quotaSnapshot(member.id, 'unavailable');
-      return await this.nodeHub.getMemberQuota(this.resolveNodeId(member), member)
-        ?? quotaSnapshot(member.id, 'unsupported');
+      if (!this.nodeHub) return quotaSnapshot(member.id, 'unavailable', undefined, provider);
+      const quota = await this.nodeHub.getMemberQuota(this.resolveNodeId(member), member);
+      return quota ?? (provider === 'codex' ? quotaSnapshot(member.id, 'unavailable', 'node_update_required', provider)
+        : quotaSnapshot(member.id, 'unsupported', undefined, provider));
     } catch (error) {
       const code = (error as Error).message;
       return quotaSnapshot(member.id, 'unavailable',
         code === 'NODE_QUOTA_UNSUPPORTED' ? 'node_update_required'
-          : code.startsWith('NODE_OFFLINE') ? 'node_offline' : undefined);
+          : code.startsWith('NODE_OFFLINE') ? 'node_offline' : undefined, provider);
     }
   }
 
