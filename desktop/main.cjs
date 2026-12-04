@@ -5,6 +5,7 @@ const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session, nativeTheme } = require('electron');
 const { DEFAULT_CLOUD_URL, resolveDesktopBootMode } = require('./boot-mode.cjs');
 const { createModeSwitchController, handleWillPreventUnload } = require('./mode-switch.cjs');
+const { createPreviewRuntime } = require('./preview.cjs');
 
 const testMode = process.env.DUOLAWORK_V2_TEST_MODE === '1';
 const customUserData = process.env.DUOLAWORK_V2_USER_DATA;
@@ -41,6 +42,7 @@ let activeAppUrl = '';
 let shuttingDown = false;
 let currentRuntimeInfo = { mode: 'local', cloudUrl: '', clientConfigPath: '' };
 let modeSwitchController = null;
+let previewRuntime = null;
 
 function applyWindowTheme(theme) {
   const mode = theme === 'dark' ? 'dark' : 'light';
@@ -251,8 +253,12 @@ function createMainWindow(url, buildInfo, initialTheme = 'light') {
     }
     return { action: 'deny' };
   });
+  win.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) previewRuntime?.geometry('', null);
+  });
 
   win.webContents.on('will-prevent-unload', (event) => {
+    previewRuntime?.geometry('', null);
     handleWillPreventUnload({
       event,
       showConfirmDialog: () =>
@@ -307,6 +313,8 @@ function createMainWindow(url, buildInfo, initialTheme = 'light') {
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
+      previewRuntime?.geometry('', null);
+      previewRuntime?.close();
     }
   });
 
@@ -319,6 +327,7 @@ function createMainWindow(url, buildInfo, initialTheme = 'light') {
 async function shutdownCleanly() {
   if (shuttingDown) return;
   shuttingDown = true;
+  previewRuntime?.close();
   if (duolaApp) {
     try {
       await Promise.race([
@@ -383,6 +392,10 @@ app.whenReady().then(async () => {
   }
 
   const buildInfo = readBuildInfo();
+  const { DuolaWorkApp, normalizePreviewUrl, previewIsLoopback, shareablePreviewUrl } =
+    await import(pathToFileURL(serverModulePath).href);
+  previewRuntime = createPreviewRuntime({ getWindow: () => mainWindow, getAppUrl: () => activeAppUrl,
+    normalizePreviewUrl, previewIsLoopback, shareablePreviewUrl });
   const desktopConfigDir = path.join(os.homedir(), '.config', 'duolawork-desktop');
   const clientConfigPath = path.join(desktopConfigDir, 'client.json');
   const cloudAccessPath = path.join(desktopConfigDir, 'cloud-access.json');
@@ -421,6 +434,27 @@ app.whenReady().then(async () => {
       return false;
     }
   };
+
+  function isPreviewSender(event) {
+    if (!activeAppUrl || event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return false;
+    try { return new URL(event.senderFrame.url).origin === new URL(activeAppUrl).origin; }
+    catch { return false; }
+  }
+  ipcMain.on('dw2:preview-visibility', (event, id, rect) => {
+    if (!isPreviewSender(event)) return;
+    try {
+      if (rect === false) previewRuntime.hide(id);
+      else previewRuntime.geometry(id, rect);
+    } catch { /* The renderer can retry the layout after closing a preview. */ }
+  });
+  ipcMain.handle('dw2:preview-command', async (event, id, action, args) => {
+    if (!isPreviewSender(event) || typeof id !== 'string' ||
+      !['navigate','back','forward','reload','stop','viewport','theme','popout','status'].includes(action)) {
+      return { error: '预览请求无效' };
+    }
+    try { return await previewRuntime.command(id, action, args); }
+    catch (error) { return { error: error.message }; }
+  });
 
   ipcMain.handle('dw2:choose-directory', async (event, defaultPath) => {
     if (!isAllowedSender(event)) return null;
@@ -615,12 +649,12 @@ app.whenReady().then(async () => {
   const dbPath = process.env.DUOLAWORK_V2_DB || undefined;
   const autoImportAgentHub = process.env.DUOLAWORK_V2_AUTO_IMPORT !== '0';
 
-  const { DuolaWorkApp } = await import(pathToFileURL(serverModulePath).href);
   duolaApp = new DuolaWorkApp({
     dbPath,
     staticWebDir,
     autoImportAgentHub,
     buildInfo,
+    previewNative: (threadId, operation, args) => previewRuntime.agent(threadId, operation, args),
     setTheme: (theme) => applyWindowTheme(theme),
     chooseDirectory: async (defaultPath) => {
       if (!mainWindow || mainWindow.isDestroyed()) return null;

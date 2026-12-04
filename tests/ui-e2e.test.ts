@@ -866,7 +866,7 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await page.getByRole('button', { name: '新建文档' }).click();
     await page.getByPlaceholder('文档名称（如：产品方案.md）').fill('关联素材.md');
     await page.getByRole('button', { name: '确认' }).click();
-    await page.getByRole('button', { name: '预览' }).click();
+    await page.locator('.space-detail-heading').getByRole('button', { name: '预览', exact: true }).click();
     await page.getByRole('button', { name: '关联任务', exact: true }).click();
     await page.locator('.material-associate-form button:has-text("早报08:00")').click();
     await page.waitForSelector('button[aria-label="取消关联 早报08:00"]');

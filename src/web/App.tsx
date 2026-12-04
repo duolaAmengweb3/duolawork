@@ -81,6 +81,7 @@ import { AgentAvatar, BrandLogo } from './AgentAvatar.js';
 import { ComposerQuota } from './AntigravityQuota.js';
 import {
   CollaborationSpacePanel,
+  type CollaborationSpaceTab,
   type SpaceReferenceChip,
   type SpaceTaskSummary,
   type WorkbenchNavPage
@@ -437,7 +438,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   // Multi-tab Collaboration Space state (closed by default on mobile viewports <= 768px so chat & send button stay unobstructed!)
   const [spaceOpen, setSpaceOpen] = useState<boolean>(() => !isMobileViewport());
   const [wideSpace, setWideSpace] = useState<boolean>(false);
-  const [spaceTab, setSpaceTab] = useState<'documents' | 'tasks' | 'resources'>('documents');
+  const [spaceTab, setSpaceTab] = useState<CollaborationSpaceTab>('documents');
   const [spaceSelection, updateSpaceSelection] = useState<{ kind: SpaceItemKind; id: string } | null>(null);
   const [spaceData, setSpaceData] = useState<{ threadId: string; data: ThreadSpaceData } | null>(null);
   const [spaceLoadError, setSpaceLoadError] = useState('');
@@ -1137,6 +1138,14 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         }
         if (parsed.type === 'thread.queue_updated' && parsed.threadId && parsed.payload) {
           views.put(threadUrl(parsed.threadId) + '/queue', parsed.payload);
+          return;
+        }
+        if (parsed.type === 'thread.preview_updated' && parsed.threadId) {
+          const endpoint = threadUrl(parsed.threadId) + '/preview';
+          views.invalidate(endpoint);
+          if (parsed.threadId === cur.activeThreadId || parsed.threadId === cur.spaceThreadId) {
+            void views.json(endpoint, 0).catch(() => {});
+          }
           return;
         }
         if (parsed.type?.startsWith('approval.') && parsed.threadId) {
@@ -2679,6 +2688,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     showRightSpace ? (
       <CollaborationSpacePanel
         thread={spaceThread}
+        previewThreadId={viewMode === 'thread' && !isPendingThreadId(activeThreadId) ? activeThreadId || undefined : undefined}
         workMateConflicts={hasLoadedSpace ? spaceData?.data.workMateConflicts : undefined}
         materialsState={materialsState}
         members={members}

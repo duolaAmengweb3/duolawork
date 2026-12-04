@@ -394,7 +394,7 @@ export class DriverRegistry {
     dynamicTools?: DynamicToolDefinition[];
     mcpServers?: McpHttpServerConfig[];
     images?: import('./types.js').TurnImageAttachment[];
-    onToolCall?: (toolName: string, args: Record<string, unknown>, attemptId: string) => Promise<unknown>;
+    onToolCall?: (toolName: string, args: Record<string, unknown>, attemptId: string, approve?: TurnDispatchInput['onApproval']) => Promise<unknown>;
     onEvent?: (ev: TurnStreamEvent) => void;
   }): Promise<{ attempt: DispatchAttemptRecord; result: TurnExecutionResult; deduplicated: boolean }> {
     // Hard guard against touching excluded VPS Claude Code
@@ -634,7 +634,7 @@ export class DriverRegistry {
             }
             return await secrets.request(args, ask);
           }
-          return await input.onToolCall!(name, secrets.args(args), attemptId);
+          return await input.onToolCall!(name, secrets.args(args), attemptId, ask);
         } finally {
           noteProgress();
         }

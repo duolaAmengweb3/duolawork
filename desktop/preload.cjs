@@ -7,6 +7,13 @@ contextBridge.exposeInMainWorld('duolaworkDesktop', {
   openPopoutWindow: (opts) => ipcRenderer.invoke('dw2:open-popout', opts),
   setAlwaysOnTop: (alwaysOnTop) => ipcRenderer.invoke('dw2:set-always-on-top', Boolean(alwaysOnTop)),
   getRuntimeMode: () => ipcRenderer.invoke('dw2:get-runtime-mode'),
+  previewVisibility: (threadId, rect) => ipcRenderer.send('dw2:preview-visibility', threadId, rect),
+  previewCommand: (threadId, action, args) => ipcRenderer.invoke('dw2:preview-command', threadId, action, args),
+  onPreviewState: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('dw2:preview-state', handler);
+    return () => ipcRenderer.removeListener('dw2:preview-state', handler);
+  },
   onReaderOpenTab: (callback) => {
     const handler = (_event, payload) => {
       if (typeof callback === 'function') callback(payload);

@@ -27,6 +27,7 @@ import type { SpaceStore } from './space.js';
 import { ThreadQueue, threadControlError } from './thread-queue.js';
 import { TurnApprovals } from './turn-approvals.js';
 import { SECRET_REQUEST_TOOL } from './drivers/turn-secrets.js';
+import type { PreviewWorkspace } from './preview-workspace.js';
 import { getWorkMateStage, stageWorkMateWorkspace, workMateFilesNote, readWorkMateFile, writeWorkMateFile } from './workmate-workspace.js';
 import {
   isExcludedClaudeVps,
@@ -139,6 +140,7 @@ export class ThreadEngine {
   private readonly pendingInlineTaskManagement = new Map<string, Promise<string>>();
   private activityRevision = 0;
   public space?: SpaceStore;
+  public preview?: PreviewWorkspace;
   private readonly inflightClientRequests = new Map<
     string,
     Promise<{
@@ -1257,6 +1259,8 @@ export class ThreadEngine {
       ? workMateTools.filter(tool => tool.name === 'workmate_file_read' || tool.name === 'workmate_material_read')
       : this.buildThreadOwnerTools().filter(tool => !input.isTaskReceipt || !THREAD_TASK_TOOL_NAMES.has(tool.name));
     if (userCanEnterSecret) dynamicTools.push(SECRET_REQUEST_TOOL);
+    const previewTools = interactive && !readOnly ? this.preview?.tools(thread.id) ?? [] : [];
+    dynamicTools.push(...previewTools);
     const promptForDriver = formatPromptForDriver(initialPacket);
 
     // Extract any user-attached chat/space images referenced in this message for multimodal delivery
@@ -1374,8 +1378,14 @@ export class ThreadEngine {
         } : {}),
         dynamicTools,
         ...(turnImages.length > 0 ? { images: turnImages } : {}),
-        onToolCall: async (toolName, args) => {
+        onToolCall: async (toolName, args, _toolAttemptId, approve) => {
           if (readOnly) throw new Error('只读回合禁止更改会话或外部资源');
+          if (toolName.startsWith('preview_')) {
+            if (!previewTools.some(tool => tool.name === toolName)) throw new Error('当前回合没有预览浏览器权限');
+            return this.preview!.tool(thread.id, toolName, args, permissionMode, approve,
+              () => this.getMessage(placeholderAgentMsg.id)?.turnStatus === 'running' &&
+                (this.getThread(thread.id)?.permissionMode ?? 'full_access') === permissionMode);
+          }
           if (!this.actionHandler) throw new Error('Action handler not bound');
           if ((observing || revising) && !dynamicTools.some(tool => tool.name === toolName)) throw new Error('巡检、验收和返工回合只允许读取协作产物');
           if (toolName === 'task_ask_clarification') {

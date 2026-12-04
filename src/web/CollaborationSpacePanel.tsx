@@ -1,6 +1,7 @@
 import { useViewCache, useViewData } from './view-cache.js';
 import { outcomeStatus } from '../shared/task-progress.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { GitWorkspaceView } from './ChangesPane.js';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -94,9 +95,15 @@ export interface SpaceReferenceChip {
 
 export type WorkbenchNavPage = 'connectors' | 'vault' | 'members' | 'schedules';
 
+const PreviewPane = React.lazy(() => import('./PreviewPane.js'));
+const ChangesPane = React.lazy(() => import('./ChangesPane.js'));
+
+export type CollaborationSpaceTab = 'documents' | 'tasks' | 'resources' | 'preview' | 'changes';
+
 export interface CollaborationSpacePanelProps {
   workMateConflicts?: WorkMateConflict[];
   thread: ThreadRecord | null;
+  previewThreadId?: string;
   materialsState: 'ready' | 'loading' | 'error';
   members: MemberRecord[];
   duolabaseStatus: DuolaBasePublicStatus;
@@ -105,8 +112,8 @@ export interface CollaborationSpacePanelProps {
   wideSpace: boolean;
   onToggleWide: () => void;
   onCloseSpace: () => void;
-  tab: 'documents' | 'tasks' | 'resources';
-  onTabChange: (tab: 'documents' | 'tasks' | 'resources') => void;
+  tab: CollaborationSpaceTab;
+  onTabChange: (tab: CollaborationSpaceTab) => void;
   selection: { kind: SpaceItemKind; id: string } | null;
   onSelectItem: (sel: { kind: SpaceItemKind; id: string } | null) => void;
   focusFolderRequest?: { folderId: string | null; seq: number } | null;
@@ -197,6 +204,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
     onToggleWide,
     onCloseSpace,
     tab,
+    previewThreadId,
     onTabChange,
     selection,
     onSelectItem,
@@ -288,6 +296,15 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
     activeThreadIdRef.current = thread?.id;
   }, [thread?.id]);
   const resourcesVisible = tab === 'resources' && duolabaseStatus.enabled && duolabaseStatus.hasToken;
+  const { data: gitStatus, read: readGit } = useViewData<GitWorkspaceView>(
+    '/api/v2/threads/' + encodeURIComponent(thread?.id ?? '') + '/git/status', 0, Boolean(thread?.workspacePath)
+  );
+  useEffect(() => {
+    void readGit(true).catch(() => {});
+  }, [readGit, thread?.workspacePath, thread?.workspaceNodeId]);
+  useEffect(() => {
+    if (tab === 'changes' && (!thread?.workspacePath || gitStatus?.isRepo === false)) onTabChange('documents');
+  }, [tab, thread?.workspacePath, gitStatus?.isRepo, onTabChange]);
   type ConnectorSummary = {id: string; name?: string; provider?: string; toolCount?: number; status?: string};
   const {data: service, read: readService} = useViewData<{systemInfo?: {connectorCount?: number; vaultCount?: number}}>(
     '/api/v2/duolabase/status', 30000, resourcesVisible
@@ -1390,12 +1407,14 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
       {/* Category Tabs — Coss UI Segmented Control Surface */}
       {!selection && !showTrash && (
         <nav aria-label={L('协作空间分类', 'Collaboration Space tabs')} className="space-tabs border-b border-border/60 px-3 py-2.5">
-          <div className="grid w-full grid-cols-3 gap-0.5 rounded-lg bg-muted p-0.5">
+          <div className="workbench-space-tabs grid w-full gap-0.5 rounded-lg bg-muted p-0.5">
             {([
-              ['documents', `${L('资料', 'Materials')}${items.length > 0 ? ` (${items.length})` : ''}`],
-              ['tasks', `${L('任务', 'Tasks')}${threadTasks.length > 0 ? ` (${threadTasks.length})` : ''}`],
-              ['resources', L('资源', 'Resources')]
-            ] as const).map(([key, label]) => {
+              ['documents', L('资料', 'Materials'), items.length],
+              ['tasks', L('任务', 'Tasks'), threadTasks.length],
+              ['resources', L('资源', 'Resources'), 0],
+              ['preview', L('预览', 'Preview'), 0],
+              ...(gitStatus?.isRepo && thread?.workspacePath ? [['changes', L('改动', 'Changes'), 0] as const] : [])
+            ] as const).map(([key, label, count]) => {
               const active = tab === key;
               return (
                 <button
@@ -1404,11 +1423,11 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   onClick={() => onTabChange(key)}
                   className={
                     active
-                      ? 'active h-7 min-w-0 truncate whitespace-nowrap rounded-md bg-background px-1 text-xs font-medium text-foreground shadow-xs/5 ring-1 ring-border/70'
-                      : 'h-7 min-w-0 truncate whitespace-nowrap rounded-md px-1 text-xs font-medium text-muted-foreground hover:text-foreground'
+                      ? 'active h-7 min-w-0 whitespace-nowrap rounded-md bg-background text-[11px] font-medium text-foreground shadow-xs/5 ring-1 ring-border/70'
+                      : 'h-7 min-w-0 whitespace-nowrap rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground'
                   }
                 >
-                  {label}
+                  {label}{count > 0 && <span className="workbench-tab-count"> ({count})</span>}
                 </button>
               );
             })}
@@ -1436,7 +1455,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
       )}
 
       {/* Content Area */}
-      <div className="space-content" data-space-overview={!selection && !showTrash}>
+      <div className="space-content" data-space-overview={!selection && !showTrash} data-space-tool={tab === 'preview' && !selection ? 'preview' : undefined}>
         {showTrash ? (
           <div>
             <div className="space-recycle-heading">
@@ -1770,6 +1789,12 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
 
             {renderContextSection()}
           </div>
+        ) : tab === 'preview' ? (
+          thread && <React.Suspense fallback={null}><PreviewPane key={previewThreadId ?? thread.id} threadId={previewThreadId ?? thread.id} /></React.Suspense>
+        ) : tab === 'changes' ? (
+          thread && gitStatus?.isRepo && <React.Suspense fallback={null}>
+            <ChangesPane key={thread.id + ':' + thread.workspacePath} threadId={thread.id} status={gitStatus} refresh={readGit} />
+          </React.Suspense>
         ) : tab === 'documents' ? (
           <div className="material-library flex min-h-full flex-col gap-2.5">
             {thread && <WorkMateConflicts key={thread.id} threadId={thread.id} conflicts={props.workMateConflicts ?? []} />}
@@ -2298,6 +2323,9 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                       )}
                     </p>
                   )}
+                  {gitStatus?.reason === 'remote' && <p className="m-0 text-[11px] text-muted-foreground">
+                    {L('改动面板目前支持本机 Git 目录。', 'The Changes panel supports local Git workspaces.')}
+                  </p>}
 
                   {editingWsPath && (
                     <form

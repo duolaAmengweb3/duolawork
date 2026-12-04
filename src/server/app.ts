@@ -33,6 +33,9 @@ import { WorktreeManager } from './worktrees.js';
 import { WorkMateEngine } from './workmates.js';
 import { EMPTY_TURN_REPLY, redactSecrets } from './drivers/types.js';
 import { DesktopNodeTunnels, desktopTunnelConfig } from './desktop-node-tunnels.js';
+import { discoverGitWorkspace, gitWorkspaceStatus, gitWorkspaceDiff, discardGitFile, switchGitBranch } from './git-workspace.js';
+import { PreviewWorkspace, type PreviewNative } from './preview-workspace.js';
+export { normalizePreviewUrl, previewIsLoopback, shareablePreviewUrl } from './preview-workspace.js';
 import {
   isMemberQuotaSupported,
   isExcludedClaudeVps,
@@ -68,6 +71,7 @@ export interface DuolaWorkAppOptions {
   auth?: CloudAuthOptions;
   chooseDirectory?: (defaultPath?: string) => Promise<string | null>;
   setTheme?: (theme: 'light' | 'dark') => void;
+  previewNative?: PreviewNative;
   externalMcpCaller?: (toolName: string, args: Record<string, unknown>) => Promise<unknown>;
 }
 
@@ -83,6 +87,7 @@ export class DuolaWorkApp {
   public readonly registry: DriverRegistry;
   public readonly worktrees: WorktreeManager;
   public readonly threads: ThreadEngine;
+  public readonly preview: PreviewWorkspace;
   public readonly tasks: TaskEngine;
   public readonly scheduler: TaskScheduler;
   public readonly space: SpaceStore;
@@ -145,6 +150,9 @@ export class DuolaWorkApp {
       this.sandbox,
       this.registry
     );
+    this.preview = new PreviewWorkspace(this.db, options.previewNative, threadId =>
+      this.threads.emit({ type: 'thread.preview_updated', threadId }));
+    this.threads.preview = this.preview;
     this.tasks = new TaskEngine(
       this.db,
       this.artifacts,
@@ -2227,6 +2235,54 @@ export class DuolaWorkApp {
           switchMemberId: typeof body.switchMemberId === 'string' ? body.switchMemberId : undefined
         });
         return sendJson(res, 201, { thread, messages: this.threads.listMessages(thread.id) });
+      }
+
+      const previewMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/preview(?:\/(snapshot))?$/);
+      if (previewMatch) {
+        const threadId = decodeURIComponent(previewMatch[1]);
+        if (!this.threads.getThread(threadId)) return sendJson(res, 404, { error: '对话不存在' });
+        if (method === 'GET' && previewMatch[2]) {
+          const bytes = this.preview.snapshot(threadId, url.searchParams.get('id'));
+          if (!bytes) return sendJson(res, 404, { error: '预览截图已失效' });
+          res.writeHead(200, {
+            'Content-Type': 'image/png', 'Content-Length': bytes.length, 'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff'
+          });
+          res.end(bytes);
+          return;
+        }
+        if (method === 'GET') return sendJson(res, 200, this.preview.get(threadId));
+        if (method === 'PATCH' && !previewMatch[2]) return sendJson(res, 200,
+          this.preview.update(threadId, await readJsonBody(req, 16 * 1024)));
+      }
+
+      const gitMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/git\/(status|diff|discard|branch)$/);
+      if (gitMatch) {
+        const thread = this.threads.getThread(this.workmates.mainThreadId(decodeURIComponent(gitMatch[1])));
+        if (!thread) return sendJson(res, 404, { error: '对话不存在' });
+        const workspaceStatus = gitMatch[2] === 'status' && method === 'GET';
+        const linked = thread.workspaceNodeId ? this.nodeHub.getNode(thread.workspaceNodeId) : null;
+        const remote = ['1','true'].includes(process.env.DUOLAWORK_CLOUD_MODE ?? '') ||
+          Boolean(thread.workspaceNodeId && !(this.chooseDirectoryHandler && linked?.kind === 'local'));
+        const root = remote ? null : await discoverGitWorkspace(thread.workspacePath);
+        if (!root) {
+          const remoteFolder = remote || (Boolean(thread.workspacePath) && this.db.getMember(thread.activeOwnerMemberId)?.driverKind === 'remote-node');
+          const message = remoteFolder ? '目前仅支持查看本机 Git 工作区的改动' : '此对话未绑定 Git 工作区';
+          if (workspaceStatus) return sendJson(res, 200, { isRepo: false, ...(remoteFolder ? { reason: 'remote' } : {}) });
+          return sendJson(res, 409, { message });
+        }
+        if (workspaceStatus) return sendJson(res, 200, await gitWorkspaceStatus(root));
+        if (gitMatch[2] === 'diff' && method === 'GET') {
+          return sendJson(res, 200, await gitWorkspaceDiff(root, url.searchParams.get('path')));
+        }
+        if (gitMatch[2] === 'discard' && method === 'POST') {
+          const body = await readJsonBody(req, 16 * 1024);
+          return sendJson(res, 200, await discardGitFile(root, body.path, body.expected));
+        }
+        if (gitMatch[2] === 'branch' && method === 'POST') {
+          const body = await readJsonBody(req, 16 * 1024);
+          return sendJson(res, 200, await switchGitBranch(root, body.name, body.create === true));
+        }
       }
 
       const threadMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)$/);
