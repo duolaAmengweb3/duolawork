@@ -144,19 +144,11 @@ export function MemberQuotaDetails({ quota }: { quota?: MemberQuotaSnapshot }) {
   );
 }
 
-export function ComposerQuota({ member, revision }: { member?: MemberRecord | null; revision?: string }) {
-  const { L, locale } = useI18n();
-  const supported = isMemberQuotaSupported(member);
-  const { data, read, refresh } = useQuotaData<{ quota: MemberQuotaSnapshot | null }>(
-    `/api/v2/members/${encodeURIComponent(member?.id ?? '')}/quota`, supported
-  );
-  const [refreshing, setRefreshing] = useState(false);
-  useEffect(() => { void read().catch(() => {}); }, [read, revision]);
-  const quota = data?.quota;
-  if (quota?.status !== 'ok') return null;
+function compactQuota(quota: MemberQuotaSnapshot | null | undefined, locale: Locale) {
+  if (quota?.status !== 'ok') return;
   const groups = quotaGroups(quota);
   const [primary] = groups;
-  if (!primary) return null;
+  if (!primary) return;
   const buckets = orderedBuckets(primary.buckets);
   const fractional = buckets.filter(bucket => bucket.remainingFraction !== null);
   const highlighted = fractional.filter(bucket => ['weekly', '5h'].includes(bucket.window ?? ''));
@@ -171,9 +163,30 @@ export function ComposerQuota({ member, revision }: { member?: MemberRecord | nu
     })
   ].join('\n')).join('\n\n');
   const lowest = fractional.length ? Math.min(...fractional.map(bucket => bucket.remainingFraction!)) : null;
+  return { label, title, tone: quotaTone(lowest) };
+}
+
+export function NodeQuota({ quota }: { quota?: MemberQuotaSnapshot }) {
+  const { locale } = useI18n();
+  const compact = compactQuota(quota, locale);
+  return compact && <span className="composer-quota node-quota" data-tone={compact.tone} title={compact.title}>{compact.label}</span>;
+}
+
+export function ComposerQuota({ member, revision }: { member?: MemberRecord | null; revision?: string }) {
+  const { L, locale } = useI18n();
+  const supported = isMemberQuotaSupported(member);
+  const { data, read, refresh } = useQuotaData<{ quota: MemberQuotaSnapshot | null }>(
+    `/api/v2/members/${encodeURIComponent(member?.id ?? '')}/quota`, supported
+  );
+  const [refreshing, setRefreshing] = useState(false);
+  useEffect(() => { void read().catch(() => {}); }, [read, revision]);
+  const quota = data?.quota;
+  const compact = compactQuota(quota, locale);
+  if (!compact) return null;
+  const { label, title, tone } = compact;
   return (
     <button
-      type="button" className="composer-quota" data-testid="composer-quota" data-tone={quotaTone(lowest)}
+      type="button" className="composer-quota" data-testid="composer-quota" data-tone={tone}
       title={title} aria-label={L(`刷新额度 · ${label}`, `Refresh quota · ${label}`)} aria-busy={refreshing}
       onClick={async () => {
         if (refreshing) return;

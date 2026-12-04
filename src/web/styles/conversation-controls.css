@@ -62,3 +62,46 @@
 @media (pointer: coarse) {
   .conversation-approval-actions > button { min-height: 44px; }
 }
+
+.mobile-control { display: none; }
+.notification-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 8px; }
+.notification-fields input { display: block; width: 100%; min-width: 0; }
+
+@media (max-width: 768px) {
+  .mobile-control {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    background: var(--card);
+  }
+  .mobile-control button { min-height: 36px; white-space: nowrap; padding-inline: 8px; color: var(--foreground); }
+  .mobile-control button:disabled { color: var(--muted-foreground); }
+  .mobile-control button:last-child:enabled { color: var(--info-foreground); font-weight: 600; }
+  .dark .mobile-control button:enabled { color: #dce5f3; }
+  .dark .mobile-control button:last-child:enabled { color: #a9c5ff; }
+  [data-testid="turn-approval"] button,
+  [data-testid="turn-approval"] input,
+  .clarify-card button,
+  .notification-settings > div > label { min-height: 44px; }
+  .notification-settings > div > label { display: flex; align-items: center; gap: 5px; }
+  .notification-settings .notification-fields > label { display: block; }
+}
+
+@media (max-width: 768px) {
+  .comm-header:has(.comm-thread-actions) { padding-inline: 10px; height: 66px; gap: 4px; }
+  .comm-header:has(.comm-thread-actions) > div { gap: 4px; }
+  .comm-header:has(.comm-thread-actions) > div:first-child,
+  .comm-header:has(.comm-thread-actions) > div:first-child > div:last-child { min-width: 0; }
+  .comm-header:has(.comm-thread-actions) h1,
+  .comm-header:has(.comm-thread-actions) p > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .comm-header:has(.comm-thread-actions) p .inline-availability { white-space: nowrap; }
+  .comm-header:has(.comm-thread-actions) p button { flex-shrink: 0; padding: 3px; }
+  .comm-header:has(.comm-thread-actions) p button > span,
+  .comm-header .comm-thread-actions > button > span { display: none; }
+  .comm-header .comm-thread-actions { flex-shrink: 0; }
+  .comm-header .comm-thread-actions > button { width: 36px; height: 44px; padding: 0; justify-content: center; }
+}

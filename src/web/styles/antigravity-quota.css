@@ -105,7 +105,8 @@
 .dark :is(.quota-bucket, .composer-quota)[data-tone="warning"] { --quota-accent: #efb668; }
 .dark :is(.quota-bucket, .composer-quota)[data-tone="low"] { --quota-accent: #ff9399; }
 
-.composer-recipient .composer-quota {
+.composer-recipient .composer-quota,
+.node-quota {
   flex: 0 0 auto;
   max-width: 49%;
   padding: 1px 6px;
@@ -119,6 +120,8 @@
   font-variant-numeric: tabular-nums;
   line-height: 15px;
 }
+
+.node-quota { max-width: 100%; }
 
 .composer-recipient .composer-quota:hover {
   background: color-mix(in srgb, var(--quota-accent) 15%, transparent);

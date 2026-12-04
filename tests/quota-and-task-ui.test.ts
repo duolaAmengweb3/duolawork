@@ -12,11 +12,19 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-quota-ui-'));
   const app = new DuolaWorkApp({
     dbPath: path.join(root, 'db'), filesDir: path.join(root, 'files'), staticWebDir: path.resolve('dist/web'),
-    autoImportAgentHub: false, agentHubDir: root, chooseDirectory: async () => null
+    autoImportAgentHub: false, agentHubDir: root, chooseDirectory: async () => null,
+    externalMcpCaller: async tool => {
+      if (tool === 'system_info') return { connectorCount: 3, vaultCount: 8 };
+      if (tool === 'connector_list') return [
+        { id: 'github', name: 'GitHub 仓库', toolCount: 5 }, { id: 'lark', name: '飞书文档' },
+        { id: 'notion', name: 'Notion 工作区' }
+      ];
+      return {};
+    }
   });
   const browser = await chromium.launch({ channel: 'chrome' });
   try {
-    app.db.setSetting('duolabase', { enabled: false });
+    app.db.setSetting('duolabase', { enabled: true, endpoint: 'https://duolabase.example.test/mcp' });
     const member = app.db.upsertMember({
       id: 'agy-visual', name: 'Gemini (本机)', platformId: 'antigravity', location: 'local', driverKind: 'acp-stdio',
       config: { command: '/usr/local/bin/agy' }, capabilities: {
@@ -70,18 +78,6 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     const page = await browser.newPage({ viewport: { width: 1360, height: 900 }, colorScheme: 'light' });
     page.setDefaultTimeout(9000);
     await page.addInitScript(() => localStorage.setItem('dw2-column-width-space', '280'));
-    await page.route(/\/api\/v2\/bootstrap(?:\?|$)/, async route => {
-      const response = await route.fetch();
-      const data = await response.json();
-      data.duolabase = { ...data.duolabase, enabled: true, hasToken: true, endpoint: 'https://duolabase.example.test/mcp' };
-      await route.fulfill({ response, json: data });
-    });
-    await page.route('**/api/v2/duolabase/status', route =>
-      route.fulfill({ json: { systemInfo: { connectorCount: 3, vaultCount: 8 } } }));
-    await page.route(/\/api\/v2\/duolabase\/connectors(?:\?|$)/, route => route.fulfill({ json: [
-      { id: 'github', name: 'GitHub 仓库', toolCount: 5 }, { id: 'lark', name: '飞书文档' },
-      { id: 'notion', name: 'Notion 工作区' }
-    ] }));
     await page.goto(url);
     const panel = page.locator('#workbench-space');
     const tabs = panel.locator('.space-tabs');

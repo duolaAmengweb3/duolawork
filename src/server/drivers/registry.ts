@@ -78,6 +78,7 @@ export class DriverRegistry {
   private readonly activeAttemptCancels = new Map<string, (reason: string) => void>();
   private readonly turnMcp = new ScopedTurnMcp();
   public onLateThreadReceipt?: () => void;
+  public onQuota?: (quota: MemberQuotaSnapshot) => void;
 
   constructor(private readonly db: DuolaWorkDatabase) {
     this.webhookDriver = new WebhookBotDriver(db);
@@ -128,7 +129,10 @@ export class DriverRegistry {
       }).catch(() => quotaSnapshot(member.id, 'unavailable', undefined, provider)).then((quota) => {
         if (this.quotaRequests.get(member.id) === request) {
           this.quotaRequests.delete(member.id);
-          if (request.cacheable && quota.status !== 'unavailable') this.quotas.set(member.id, { key, expires: Date.now() + 180_000, quota });
+          if (request.cacheable && quota.status !== 'unavailable') {
+            this.quotas.set(member.id, { key, expires: Date.now() + 180_000, quota });
+            if (this.db.sqlite.isOpen) this.onQuota?.(quota);
+          }
         }
         return quota;
       })

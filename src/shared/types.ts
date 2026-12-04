@@ -154,6 +154,8 @@ export interface MemberRecord {
   updatedAt: string;
 }
 
+export type NodeUpgradeState = 'idle' | 'downloading' | 'draining' | 'restarting' | 'succeeded' | 'rolled_back' | 'failed';
+
 export interface ExecutionNodeRecord {
   id: string;
   name: string;
@@ -167,6 +169,16 @@ export interface ExecutionNodeRecord {
   };
   lastHeartbeatAt: string | null;
   appVersion: string | null;
+  hostName?: string;
+  nodeVersion?: string;
+  commit?: string;
+  requiredCommit?: string;
+  supportsUpgrade?: boolean;
+  upgradeState?: NodeUpgradeState;
+  connectedAt?: string;
+  offlineSince?: string;
+  heartbeatLatencyMs?: number;
+  activeTurns?: number;
   createdAt: string;
   updatedAt: string;
 }

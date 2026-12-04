@@ -1,3 +1,7 @@
+import { NodeUpgradePackages } from './node-upgrade.js';
+import { NODE_BUNDLE_PATH } from '../node-runner/updater.js';
+import { Notifications } from './notifications.js';
+import type { MobileStatus } from '../shared/notification-types.js';
 import { getWorkMateStage } from './workmate-workspace.js';
 import { parseRemoteObserver } from './drivers/remote-observation.js';
 import { acceptsRemoteObserver } from '../shared/types.js';
@@ -79,6 +83,9 @@ export class DuolaWorkApp {
   public readonly db: DuolaWorkDatabase;
   public readonly auth: CloudAuthManager;
   public readonly nodeHub: ExecutionNodeHub;
+  private readonly notifications: Notifications;
+  private readonly nodePackages: NodeUpgradePackages | null;
+  private nextQuotaPoll = 0;
   private readonly desktopNodeTunnels: DesktopNodeTunnels;
   private desktopNodeTunnelsEnabled = false;
   public readonly artifacts: ArtifactStore;
@@ -171,6 +178,26 @@ export class DuolaWorkApp {
     this.refreshRegisteredHubHealth = options.refreshRegisteredHubHealth ?? this.autoImportAgentHub;
     this.duolabase = new DuolaBaseClient(this.db, this.autoImportAgentHub, options.externalMcpCaller);
     this.buildInfo = options.buildInfo ?? loadBuildInfoFromDisk(this.staticWebDir);
+    this.nodeHub.requiredCommit = this.buildInfo.commit ?? '';
+    this.nodePackages = this.staticWebDir && this.buildInfo.commit
+      ? new NodeUpgradePackages(path.resolve(this.staticWebDir, '../node-runner'), this.buildInfo.commit) : null;
+    this.notifications = new Notifications(this.db, payload => this.threads.emit({ type: 'notification.created', payload }),
+      args => this.duolabase.callTool('connector_call', args, 12_000), this.auth.notificationOrigin());
+    this.registry.onQuota = quota => this.notifications.inspectQuota(quota);
+    this.nodeHub.onNodeHeartbeat = () => {
+      const settings = this.notifications.settings;
+      if (!settings.enabled) return;
+      const members = this.db.listMembers().filter(member => !isExcludedClaudeVps(member));
+      this.notifications.inspectNodes(this.nodeHub.listNodes(), new Set(members.flatMap(m => m.nodeId ? [m.nodeId] : [])));
+      if (this.notifications.monitorsQuota && Date.now() >= this.nextQuotaPoll) {
+        this.nextQuotaPoll = Date.now() + 180_000;
+        for (const member of members.filter(isMemberQuotaSupported)) {
+          void this.registry.memberQuota(member).then(quota => {
+            if (quota && this.db.sqlite.isOpen) this.notifications.inspectQuota(quota);
+          }).catch(() => {});
+        }
+      }
+    };
     this.lockFilePath = options.lockFilePath ?? null;
     this.chooseDirectoryHandler = options.chooseDirectory;
     this.setThemeHandler = options.setTheme;
@@ -180,6 +207,7 @@ export class DuolaWorkApp {
     this.eventSeq = Math.max(0, storedSeq);
 
     this.threads.subscribe((ev) => {
+      this.notifications.handleEvent(ev, taskId => this.tasks.getTask(taskId)?.kind === 'scheduled');
       if (ev.type === 'thread.message' || ev.type === 'thread.message_updated' || ev.type === 'thread.activity' || ev.type?.startsWith('task.')) this.workmates.kick();
       if (ev.type === 'thread.space_updated' && ev.threadId) {
         const mainThreadId = this.workmates.mainThreadId(ev.threadId);
@@ -1143,6 +1171,9 @@ export class DuolaWorkApp {
   }
 
   public async listen(port = 8780, host = '127.0.0.1'): Promise<{ port: number; url: string }> {
+    if (!['127.0.0.1', '::1'].includes(host) && !this.auth.isAuthRequired()) {
+      throw new Error('远程监听需要先配置 Cloud Sync 登录');
+    }
     if (this.httpServer) {
       const addr = this.httpServer.address();
       const actualPort = typeof addr === 'object' && addr ? addr.port : port;
@@ -1328,12 +1359,55 @@ export class DuolaWorkApp {
     this.db.close();
   }
 
+  private mobileStatus(): MobileStatus {
+    const running = this.db.sqlite.prepare(`
+      SELECT a.thread_id AS threadId, CASE WHEN a.target_kind='thread_message' THEN a.target_id END AS cardId,
+             COALESCE(m.node_id, json_extract(m.config_json, '$.nodeId'), 'local') AS node
+      FROM v2_dispatch_attempts a JOIN v2_members m ON a.member_id=m.id
+      JOIN v2_threads t ON t.id=a.thread_id
+      WHERE a.status IN ('dispatched','running','reconciling') AND a.slot_held=1 AND t.status='active'
+      ORDER BY a.dispatched_at DESC
+    `).all() as Array<{ threadId: string; cardId?: string; node: string }>;
+    const approval = this.db.sqlite.prepare(`
+      SELECT a.thread_id AS threadId, a.id AS cardId, COUNT(*) OVER () AS count
+      FROM v2_pending_approvals a JOIN v2_threads t ON t.id=a.thread_id
+      WHERE t.status='active' AND a.status='pending' ORDER BY a.created_at LIMIT 1
+    `).get() as { threadId: string; cardId: string; count: number } | undefined;
+    const clarification = this.db.sqlite.prepare(`
+      SELECT m.thread_id AS threadId, m.id AS cardId, COUNT(*) OVER () AS count
+      FROM v2_thread_messages m JOIN v2_threads t ON t.id=m.thread_id
+      WHERE t.status='active' AND CASE WHEN json_valid(m.clarification_card_json)
+        THEN COALESCE(json_extract(m.clarification_card_json, '$.answered'), 0)=0
+          AND json_extract(m.clarification_card_json, '$.answeredAt') IS NULL
+        ELSE 0 END
+      ORDER BY m.created_at LIMIT 1
+    `).get() as { threadId: string; cardId: string; count: number } | undefined;
+    const target = approval ?? clarification;
+    return {
+      nodes: new Set(running.map(turn => turn.node)).size, turns: running.length,
+      running: running[0] && { threadId: running[0].threadId, cardId: running[0].cardId },
+      pending: (approval?.count ?? 0) + (clarification?.count ?? 0),
+      confirmation: target && { threadId: target.threadId, cardId: target.cardId }
+    };
+  }
+
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = url.pathname;
     const method = req.method || 'GET';
 
     try {
+      if (pathname === NODE_BUNDLE_PATH && method === 'GET') {
+        res.setHeader('Cache-Control', 'no-store');
+        const header = String(req.headers.authorization ?? '');
+        const token = /^Bearer (.+)$/i.exec(header)?.[1];
+        const node = token && this.nodeHub.authenticateNode(token);
+        const bundle = node ? this.nodePackages?.take(url, node) : null;
+        if (!bundle) return sendJson(res, 404, { error: '升级下载地址已过期或无效' });
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bundle.length, 'X-Content-Type-Options': 'nosniff' });
+        res.end(bundle);
+        return;
+      }
       if (pathname === '/api/v2/health' && method === 'GET') {
         sendJson(res, 200, {
           status: 'ok',
@@ -1453,6 +1527,29 @@ export class DuolaWorkApp {
       }
 
       // Execution Nodes Management APIs
+      if (pathname === '/api/v2/mobile/status' && method === 'GET') {
+        res.setHeader('Cache-Control', 'no-store');
+        return sendJson(res, 200, this.mobileStatus());
+      }
+
+      if (pathname === '/api/v2/settings/notifications') {
+        if (method === 'PUT') this.notifications.setSettings(await readJsonBody(req));
+        else if (method !== 'GET') return sendJson(res, 405, { error: '请求方法不支持' });
+        return sendJson(res, 200, this.notifications.settings);
+      }
+
+      const nodeUpgrade = pathname.match(/^\/api\/v2\/nodes\/([^/]+)\/upgrade$/);
+      if (nodeUpgrade && method === 'POST') {
+        try {
+          if (!this.nodePackages) throw new Error();
+          const nodeId = decodeURIComponent(nodeUpgrade[1]);
+          const node = this.nodeHub.requestUpgrade(nodeId, () => this.nodePackages!.issue(nodeId));
+          return sendJson(res, 202, { node });
+        } catch {
+          return sendJson(res, 409, { error: '升级包不可用、节点离线或正在升级' });
+        }
+      }
+
       if (pathname === '/api/v2/nodes' && method === 'GET') {
         sendJson(res, 200, { nodes: this.nodeHub.listNodes(), desktopSsh: this.desktopNodeTunnelsEnabled });
         return;

@@ -110,7 +110,7 @@ function ApprovalCard({ approval, onRefresh }: { approval: TurnApproval; onRefre
     } finally { setPending(false); }
   };
   return (
-    <section className="conversation-controls" data-testid="turn-approval" aria-label={L('执行确认', 'Execution approval')}>
+    <section className="conversation-controls" id={approval.id} tabIndex={-1} data-testid="turn-approval" aria-label={L('执行确认', 'Execution approval')}>
       <strong>{approval.title}</strong>
       {approval.summary && <p>{approval.summary}</p>}
       {approval.detail && <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-muted px-2 py-1">{approval.detail}</pre>}

@@ -1,3 +1,5 @@
+import type { NodeUpgrade } from '../node-runner/updater.js';
+import type { NodeUpgradeState } from '../shared/types.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -50,6 +52,11 @@ interface LiveNodeSocket {
   nodeId: string;
   ws: WebSocket;
   lastPongAt: number;
+  connectedAt: string;
+  pingAt?: number;
+  latency?: number;
+  activeAttempts?: Set<string>;
+  supportsUpgrade?: boolean;
 }
 
 export interface NodeHelloMember {
@@ -73,6 +80,40 @@ export class ExecutionNodeHub {
     { revision: number; prefs: CompanionKeepalivePrefs; ackedAt: string }
   >();
   private heartbeatTimer: NodeJS.Timeout | null = null;
+
+  public requiredCommit = '';
+  public onNodeHeartbeat?: () => void;
+
+  private upgradeOf(nodeId: string) {
+    return this.db.getSetting<{ state: NodeUpgradeState; target: string; updatedAt: number }>(
+      'node.upgrade.' + nodeId, { state: 'idle', target: '', updatedAt: 0 });
+  }
+
+  public requestUpgrade(nodeId: string, issue: () => NodeUpgrade) {
+    const live = this.liveSockets.get(nodeId);
+    const node = this.getNode(nodeId);
+    if (!node || !node.supportsUpgrade || !live?.supportsUpgrade || !this.isNodeOnline(nodeId)) {
+      throw new Error('执行节点离线或尚未启用监督启动器');
+    }
+    if (!this.requiredCommit || node.commit === this.requiredCommit) throw new Error('执行节点已是当前版本');
+    if (this.isUpgrading(nodeId) || (node.upgradeState === 'downloading' && Date.now() - this.upgradeOf(nodeId).updatedAt < 90_000)) {
+      throw new Error('执行节点已在升级');
+    }
+    const manifest = issue();
+    this.setUpgrade(nodeId, 'downloading', manifest.targetCommit);
+    this.sendFrame(live.ws, { type: 'node.upgrade', ...manifest });
+    return this.getNode(nodeId);
+  }
+
+  private isUpgrading(nodeId: string) {
+    const current = this.upgradeOf(nodeId);
+    return current.state === 'draining' || current.state === 'restarting';
+  }
+
+  private setUpgrade(nodeId: string, state: NodeUpgradeState, target: string) {
+    this.db.setSetting('node.upgrade.' + nodeId, { state, target, updatedAt: Date.now() });
+    this.onNodesChanged?.(this.listNodes());
+  }
 
   public onNodesChanged?: (nodes: ExecutionNodeRecord[]) => void;
   public onMembersChanged?: () => void;
@@ -113,9 +154,11 @@ export class ExecutionNodeHub {
             continue;
           }
           if (live.ws.readyState === WebSocket.OPEN) {
+            live.pingAt = now;
             this.sendFrame(live.ws, { type: 'node.ping', ts: now });
           }
         }
+        this.onNodeHeartbeat?.();
       }, 15_000);
       this.heartbeatTimer.unref?.();
     }
@@ -351,6 +394,13 @@ export class ExecutionNodeHub {
     return Number(res.changes || 0) > 0;
   }
 
+  public authenticateNode(token: string): string | null {
+    if (!token) return null;
+    const row = this.db.sqlite.prepare('SELECT id FROM v2_nodes WHERE token_hash = ?')
+      .get(sha256Hex(token)) as { id: string } | undefined;
+    return row?.id ?? null;
+  }
+
   private handleUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): void {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const authHeader = String(req.headers.authorization || '').trim();
@@ -364,18 +414,13 @@ export class ExecutionNodeHub {
       return;
     }
 
-    const tokenHash = sha256Hex(rawToken);
-    const row = this.db.sqlite
-      .prepare(`SELECT id FROM v2_nodes WHERE token_hash = ?`)
-      .get(tokenHash) as { id: string } | undefined;
-
-    if (!row) {
+    const nodeId = this.authenticateNode(rawToken);
+    if (!nodeId) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
     }
 
-    const nodeId = String(row.id);
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       this.registerConnection(nodeId, ws);
     });
@@ -392,7 +437,7 @@ export class ExecutionNodeHub {
     }
 
     const nowIso = new Date().toISOString();
-    this.liveSockets.set(nodeId, { nodeId, ws, lastPongAt: Date.now() });
+    this.liveSockets.set(nodeId, { nodeId, ws, lastPongAt: Date.now(), connectedAt: nowIso });
     this.db.sqlite
       .prepare(`UPDATE v2_nodes SET status = 'online', last_heartbeat_at = ?, updated_at = ? WHERE id = ?`)
       .run(nowIso, nowIso, nodeId);
@@ -457,7 +502,22 @@ export class ExecutionNodeHub {
     if (live?.ws !== ws) return;
     live.lastPongAt = Date.now();
 
+    if (type === 'node.upgrade_state') {
+      const current = this.upgradeOf(nodeId);
+      const state = msg.state as NodeUpgradeState;
+      if (!live.supportsUpgrade || current.target !== msg.targetCommit) return;
+      const terminal = ['succeeded', 'rolled_back', 'failed'].includes(state);
+      if (state === 'succeeded' && this.getNode(nodeId)?.commit !== current.target) return;
+      const allowed = (state === 'draining' && current.state === 'downloading') ||
+        (state === 'restarting' && ['downloading', 'draining'].includes(current.state)) ||
+        (terminal && ['downloading', 'draining', 'restarting'].includes(current.state));
+      if (allowed) this.setUpgrade(nodeId, state, current.target);
+      if (terminal && (allowed || current.state === state)) this.sendFrame(ws, { type: 'node.upgrade_ack', targetCommit: current.target });
+      return;
+    }
+
     if (type === 'node.ping') {
+      if (Array.isArray(msg.activeAttempts)) live.activeAttempts = new Set(msg.activeAttempts.map(String));
       this.db.sqlite
         .prepare(`UPDATE v2_nodes SET last_heartbeat_at = ? WHERE id = ?`)
         .run(new Date().toISOString(), nodeId);
@@ -466,9 +526,11 @@ export class ExecutionNodeHub {
     }
 
     if (type === 'node.pong') {
+      if (live.pingAt && msg.ts === live.pingAt) live.latency = Date.now() - live.pingAt;
       this.db.sqlite
         .prepare(`UPDATE v2_nodes SET last_heartbeat_at = ? WHERE id = ?`)
         .run(new Date().toISOString(), nodeId);
+      this.onNodesChanged?.(this.listNodes());
       return;
     }
 
@@ -558,6 +620,13 @@ export class ExecutionNodeHub {
       live.confirmsAbort = msg.confirmsAbort === true;
       live.supportsMemberQuota = msg.supportsMemberQuota === true;
       live.supportsTurnControls = msg.supportsTurnControls === true;
+      live.supportsUpgrade = msg.supportsUpgrade === true;
+      live.activeAttempts = Array.isArray(msg.activeAttempts) ? new Set(msg.activeAttempts.map(String)) : undefined;
+      this.db.setSetting('node.runtime.' + nodeId, {
+        commit: /^[a-f0-9]{7,40}$/.test(String(msg.commit || '')) ? String(msg.commit) : undefined,
+        hostName: typeof msg.hostName === 'string' ? msg.hostName.slice(0, 120) : undefined,
+        nodeVersion: typeof msg.nodeVersion === 'string' ? msg.nodeVersion.slice(0, 24) : undefined
+      });
       const keepaliveRec = this.getCompanionKeepaliveRecord();
       this.sendFrame(ws, {
         type: 'node.welcome',
@@ -578,6 +647,8 @@ export class ExecutionNodeHub {
           if (this.activeTurns.get(turn.attemptId) !== turn || this.liveSockets.get(nodeId)?.ws !== ws) return;
           if (receipt.state === 'not_found' || receipt.state === 'failed') {
             this.activeTurns.delete(turn.attemptId);
+            live.activeAttempts?.delete(turn.attemptId);
+            this.onNodesChanged?.(this.listNodes());
             turn.reject(new Error(receipt.errorMessage || '执行节点重启，本轮处理已中断'));
           } else if (receipt.state === 'still_running') {
             turn.onEvent?.({ kind: 'activity', phase: 'processing' });
@@ -596,7 +667,16 @@ export class ExecutionNodeHub {
           if (stopped) this.sendFrame(ws, { type: 'turn.abort', attemptId: id });
         }
       }
-      this.onNodesChanged?.(this.listNodes());
+      live.pingAt = Date.now();
+      this.sendFrame(ws, { type: 'node.ping', ts: live.pingAt });
+      const upgrade = this.upgradeOf(nodeId);
+      if (live.supportsUpgrade && msg.upgradeProbation === true && upgrade.state === 'downloading' && msg.commit === upgrade.target) {
+        this.setUpgrade(nodeId, 'restarting', upgrade.target);
+      } else if (live.supportsUpgrade && msg.upgradePending === false && this.isUpgrading(nodeId)) {
+        this.setUpgrade(nodeId, 'failed', this.upgradeOf(nodeId).target);
+      } else {
+        this.onNodesChanged?.(this.listNodes());
+      }
       this.onMembersChanged?.();
       return;
     }
@@ -726,6 +806,8 @@ export class ExecutionNodeHub {
         ).run(new Date().toISOString(), nodeId, attemptId);
         if (recovered.changes) this.onMembersChanged?.();
         this.activeTurns.delete(attemptId);
+        live.activeAttempts?.delete(attemptId);
+        this.onNodesChanged?.(this.listNodes());
         turn.resolve({
           text: String(msg.text ?? ''),
           nativeSessionId: String(msg.nativeSessionId || ''),
@@ -773,6 +855,8 @@ export class ExecutionNodeHub {
       const turn = this.activeTurns.get(attemptId);
       if (turn) {
         this.activeTurns.delete(attemptId);
+        live.activeAttempts?.delete(attemptId);
+        this.onNodesChanged?.(this.listNodes());
         turn.reject(new Error(errText));
       } else if (attemptId) {
         this.onReplayedAttemptResult?.({
@@ -871,6 +955,7 @@ export class ExecutionNodeHub {
         new Error(`NODE_OFFLINE: 执行节点「${node?.name || nodeId}」当前离线，请上线后重试或切换其他成员`)
       );
     }
+    if (this.isUpgrading(nodeId)) return Promise.reject(new Error('执行节点正在切换版本，请稍后重试'));
     if (input.permissionMode && input.permissionMode !== 'full_access' && !live.supportsTurnControls) {
       return Promise.reject(new Error('执行节点需要更新后才能使用所选权限档位'));
     }
@@ -887,6 +972,7 @@ export class ExecutionNodeHub {
         resolve,
         reject
       });
+      this.onNodesChanged?.(this.listNodes());
 
       this.sendFrame(live.ws, {
         type: 'turn.dispatch',
@@ -1017,6 +1103,11 @@ export class ExecutionNodeHub {
   private mapNodeRow(row: Record<string, unknown>): ExecutionNodeRecord {
     const id = String(row.id);
     const liveOnline = this.isNodeOnline(id);
+    const live = this.liveSockets.get(id);
+    const activeTurns = [...this.activeTurns.values()].filter(turn => turn.nodeId === id).length;
+    const runtime = this.db.getSetting<Pick<ExecutionNodeRecord, 'commit' | 'hostName' | 'nodeVersion'>>('node.runtime.' + id, {});
+    const upgrade = this.upgradeOf(id);
+
     let caps: ExecutionNodeRecord['capabilities'] = { drivers: [] };
     try {
       caps = JSON.parse(String(row.capabilities_json || '{}')) as ExecutionNodeRecord['capabilities'];
@@ -1024,7 +1115,14 @@ export class ExecutionNodeHub {
       caps = { drivers: [] };
     }
     return {
-      id,
+      id, ...runtime,
+      requiredCommit: this.requiredCommit || undefined,
+      supportsUpgrade: live?.supportsUpgrade ?? false,
+      upgradeState: upgrade.state === 'downloading' && Date.now() - upgrade.updatedAt >= 90_000 ? 'failed' : upgrade.state,
+      connectedAt: live?.connectedAt,
+      offlineSince: !liveOnline && row.last_heartbeat_at ? (row.status === 'offline' ? String(row.updated_at) : String(row.last_heartbeat_at)) : undefined,
+      heartbeatLatencyMs: live?.latency,
+      activeTurns: Math.max(live?.activeAttempts?.size ?? 0, activeTurns),
       name: String(row.name),
       kind: row.kind === 'cloud' ? 'cloud' : 'local',
       platform: String(row.platform || 'unknown'),

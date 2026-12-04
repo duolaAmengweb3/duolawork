@@ -1,3 +1,4 @@
+import type { MobileTarget } from '../shared/notification-types.js';
 import { ViewCache, ViewCacheContext, useViewCache, useViewData } from './view-cache.js';
 import { Toaster } from 'sonner';
 import { ModelPicker } from './ModelPicker.js';
@@ -102,6 +103,15 @@ const pendingApprovalsUrl = (threadId: string) => '/api/v2/approvals?status=pend
 const ConnectorsPage = React.lazy(() =>
   import('./ConnectorsPage.js').then((m) => ({ default: m.ConnectorsPage }))
 );
+const MobileControl = React.lazy(() => import('./MobileControl.js'));
+const workbenchLink = new URLSearchParams(location.search);
+function revealCard(cardId: string, tries = 30) {
+  const card = document.getElementById(cardId);
+  if (card) {
+    card.scrollIntoView({ block: 'center' });
+    card.focus({ preventScroll: true });
+  } else if (tries > 0) setTimeout(() => revealCard(cardId, tries - 1), 100);
+}
 const MembersUsagePage = React.lazy(() =>
   import('./MembersUsagePage.js').then((m) => ({ default: m.MembersUsagePage }))
 );
@@ -350,7 +360,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
   // Unified center navigation: conversation, task detail, archive, or management pages
-  const [viewMode, setViewMode] = useState<MainViewMode>('thread');
+  const [viewMode, setViewMode] = useState<MainViewMode>(workbenchLink.get('view') === 'members' ? 'members' : 'thread');
   const [activeThreadId, setActiveThreadId] = useState<string>('');
   const controlsEnabled = Boolean(activeThreadId && !isPendingThreadId(activeThreadId));
   const queueUrl = threadUrl(activeThreadId) + '/queue';
@@ -698,7 +708,14 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       ...activeThreads.map(thread => thread.id),
       ...(data.mates as WorkMateRecord[] | undefined ?? []).map(mate => mate.thread.id)
     ]);
-    const initialId = savedId && activeIds.has(savedId) ? savedId : activeThreads[0]?.id || '';
+    const linked = workbenchLink.get('thread');
+    const initialId = linked && activeIds.has(linked) ? linked
+      : savedId && activeIds.has(savedId) ? savedId : activeThreads[0]?.id || '';
+    if (linked === initialId) {
+      const card = workbenchLink.get('card');
+      if (card) revealCard(card);
+      workbenchLink.delete('thread');
+    }
     setActiveThreadId(prev => preserveSelection && (activeIds.has(prev) || isPendingThreadId(prev)) ? prev : initialId);
     if (data.members?.length > 0 && !newTaskLeadId) {
       setNewTaskLeadId(data.members[0].id);
@@ -1097,6 +1114,12 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       try {
         const parsed = JSON.parse(ev.data);
         const cur = liveViewRef.current;
+        if (parsed.type === 'notification.created') {
+          window.dispatchEvent(new CustomEvent('dw-notice', { detail: parsed.payload }));
+          return;
+        }
+        if (/^(approval\.|task\.run_|thread\.message(?:_updated)?$|connected$)/.test(parsed.type) &&
+          matchMedia('(max-width: 768px)').matches) window.dispatchEvent(new Event('dw-mobile-status'));
 
         if (parsed.type === 'auth.revoked') {
           es.close();
@@ -3404,6 +3427,11 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
           }
         }}
       >
+        <React.Suspense fallback={null}><MobileControl open={({ threadId, cardId }: MobileTarget) => {
+          handleSelectExistingThread(threadId);
+          setSpaceOpen(false);
+          if (cardId) revealCard(cardId);
+        }} /></React.Suspense>
         {(viewMode !== 'thread' || !activeThread) && (
           <div className="mobile-nav-bar">{mobileNavigation}</div>
         )}
@@ -3538,7 +3566,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 </div>
               </div>
 
-              <div>
+              <div className="comm-thread-actions">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -3547,7 +3575,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                     setNewTaskThreadId('');
                     setTaskModalOpen((v) => !v);
                   }}
-                  className="dw-btn dw-btn-ghost dw-btn-sm"
+                  className="dw-btn dw-btn-ghost dw-btn-sm" aria-label={t('assignTask')} title={t('assignTask')}
                 >
                   <ListTodo size={15} />
                   <span>{t('assignTask')}</span>
@@ -3562,7 +3590,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                   {showRightSpace ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
                 </button>
                 {!isPendingThreadId(activeThreadId) && <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-expanded={wakeControlsOpen}
-                  onClick={() => setWakeControlsOpen(value => !value)}><Clock size={15} />{L('唤醒', 'Wake-ups')}</button>}
+                  aria-label={L('唤醒', 'Wake-ups')} title={L('唤醒', 'Wake-ups')}
+                  onClick={() => setWakeControlsOpen(value => !value)}><Clock size={15} /><span>{L('唤醒', 'Wake-ups')}</span></button>}
               </div>
             </header>
 
@@ -3952,6 +3981,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                         <React.Fragment key={m.id}>
                           {lateReplies && m.handoffMeta && renderHandoffDivider(`${m.id}-handoff`, m.handoffMeta, lateReplies)}
                           <article
+                            id={m.id} tabIndex={-1}
                             className={`chat-message ${isUser ? 'owner-message' : ''}`}
                           >
                           <AgentAvatar

@@ -95,6 +95,16 @@ export class CloudAuthManager {
     this.allowedOrigins = new Set(origins.map((o) => o.replace(/\/+$/, '')));
   }
 
+  public notificationOrigin(): string {
+    for (const origin of this.allowedOrigins) {
+      try {
+        const url = new URL(origin);
+        if (url.protocol === 'https:' && !url.username && !url.password) return url.origin;
+      } catch { /* Skip malformed configuration. */ }
+    }
+    return '';
+  }
+
   public isAuthRequired(): boolean {
     return this.required || Boolean(this.getEffectivePasswordHash());
   }

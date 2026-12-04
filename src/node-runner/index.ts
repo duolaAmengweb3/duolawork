@@ -1,3 +1,5 @@
+import { hostname } from 'node:os';
+import { downloadNodeBundle, drainNode, type NodeUpgrade } from './updater.js';
 import https from 'node:https';
 import { readTurnExport, runWithChatImages, type ChatImageDelivery } from '../server/drivers/chat-image-delivery.js';
 import { execFile } from 'node:child_process';
@@ -54,6 +56,12 @@ interface OutboxEntry {
   state?: 'started' | 'acked';
 }
 
+declare const __DW_NODE_COMMIT__: string;
+declare const __DW_NODE_VERSION__: string;
+const nodeCommit = typeof __DW_NODE_COMMIT__ === 'string' ? __DW_NODE_COMMIT__ : '';
+const nodeVersion = typeof __DW_NODE_VERSION__ === 'string' ? __DW_NODE_VERSION__ : '';
+type UpgradeReport = { state: 'succeeded' | 'rolled_back' | 'failed'; targetCommit: string };
+
 export interface NodeRunnerConfig {
   serverUrl: string; // e.g. https://work.manyaitool.com or http://127.0.0.1:8780
   nodeToken: string;
@@ -95,6 +103,58 @@ export class DuolaWorkNodeRunner {
   private companionKeepalive: CompanionKeepalivePrefs;
   private companionKeepaliveRevision = 0;
   private controlPlaneSynced = false;
+  private readonly upgradeRoot = process.send ? process.env.DUOLAWORK_UPGRADE_ROOT : undefined;
+  private upgradeReport: UpgradeReport | null = this.upgradeRoot ? JSON.parse(process.env.DUOLAWORK_UPGRADE_REPORT || 'null') : null;
+  private upgrading = false;
+  private stagedUpgrade: { targetCommit: string; state: 'draining' | 'restarting' } | null = null;
+  private draining = Boolean(this.upgradeRoot && process.env.DUOLAWORK_UPGRADE_PROBATION === '1');
+
+  public bindUpgradeSupervisor() {
+    if (!this.upgradeRoot) return;
+    process.on('disconnect', () => void this.close().finally(() => process.exit(0)));
+    process.on('message', raw => {
+      const msg = raw as { type?: string; report?: UpgradeReport };
+      if (msg.type === 'upgrade.stop') void this.close().finally(() => process.exit(0));
+      if ((msg.type === 'upgrade.accept' || msg.type === 'upgrade.reject') && msg.report) {
+        this.upgradeReport = msg.report;
+        this.stagedUpgrade = null;
+        this.draining = false;
+        this.upgrading = false;
+        this.sendUpgradeReport();
+      }
+    });
+  }
+
+  private sendUpgradeReport() {
+    if (this.stagedUpgrade && this.controlPlaneSynced) this.send({ type: 'node.upgrade_state', ...this.stagedUpgrade });
+    if (!this.draining && this.upgradeReport && this.controlPlaneSynced) {
+      this.send({ type: 'node.upgrade_state', ...this.upgradeReport });
+    }
+  }
+
+  private async upgrade(request: NodeUpgrade) {
+    if (!this.upgradeRoot || this.upgrading || this.draining || !process.connected) return;
+    this.upgrading = true;
+    try {
+      await downloadNodeBundle(request, this.config.serverUrl, this.upgradeRoot, this.config.nodeToken);
+      this.draining = true;
+      this.stagedUpgrade = { state: 'draining', targetCommit: request.targetCommit };
+      this.sendUpgradeReport();
+      await drainNode(() => this.runningAttempts.size);
+      this.flushOutbox();
+      this.stagedUpgrade = { state: 'restarting', targetCommit: request.targetCommit };
+      this.sendUpgradeReport();
+      await new Promise<void>((resolve, reject) => {
+        process.send!({ type: 'upgrade.stage', package: request }, error => error ? reject(error) : resolve());
+      });
+    } catch {
+      this.upgrading = this.draining = false;
+      this.stagedUpgrade = null;
+      this.upgradeReport = { state: 'failed', targetCommit: request.targetCommit };
+      this.sendUpgradeReport();
+    }
+  }
+
   public onCompanionKeepaliveChanged?: (prefs: CompanionKeepalivePrefs) => void;
 
   constructor(private readonly config: NodeRunnerConfig) {
@@ -296,10 +356,16 @@ export class DuolaWorkNodeRunner {
         confirmsAbort: true,
         supportsMemberQuota: true,
         supportsTurnControls: true,
+        supportsUpgrade: Boolean(this.upgradeRoot && nodeCommit),
+        commit: nodeCommit,
+        upgradeProbation: Boolean(this.draining && !this.stagedUpgrade),
+        upgradePending: Boolean(this.upgrading || this.draining || this.upgradeReport),
+        hostName: hostname(),
+        nodeVersion: process.versions.node,
         name: this.config.name,
         kind: this.config.kind,
         platform: process.platform,
-        version: this.config.appVersion || '2.0.0',
+        version: nodeVersion || this.config.appVersion || '2.0.0',
         drivers: [...this.drivers.keys()],
         allowWorkspaceBrowse: Boolean(this.config.allowWorkspaceBrowse),
         allowedWorkspaceRoots: this.config.allowedWorkspaceRoots ?? [],
@@ -312,6 +378,7 @@ export class DuolaWorkNodeRunner {
         if (this.ws?.readyState === WebSocket.OPEN) {
           this.send({ type: 'node.ping', ts: Date.now(), activeAttempts: [...this.runningAttempts.keys()] });
           this.flushOutbox();
+          this.sendUpgradeReport();
         }
       }, 15_000);
       this.pingTimer.unref?.();
@@ -327,6 +394,8 @@ export class DuolaWorkNodeRunner {
       if (msg.type === 'node.welcome') {
         this.canResumeTools = msg.resumesToolCalls === true;
         this.controlPlaneSynced = true;
+        if (this.upgradeRoot && process.connected) process.send?.({ type: 'upgrade.welcome', targetCommit: nodeCommit }, () => {});
+        this.sendUpgradeReport();
         if (msg.companionKeepalive && typeof msg.companionKeepalive === 'object') {
           this.companionKeepalive = normalizeCompanionKeepalive(msg.companionKeepalive);
         }
@@ -355,6 +424,7 @@ export class DuolaWorkNodeRunner {
 
     ws.on('close', () => {
       if (this.ws === ws) {
+        if (this.upgradeRoot && process.connected) process.send?.({ type: 'upgrade.disconnected' }, () => {});
         this.cancelApprovals();
         this.ws = null;
         this.controlPlaneSynced = false;
@@ -384,6 +454,18 @@ export class DuolaWorkNodeRunner {
 
   private async handleServerFrame(msg: any): Promise<void> {
     const type = String(msg?.type || '');
+
+    if (type === 'node.upgrade') {
+      void this.upgrade(msg);
+      return;
+    }
+    if (type === 'node.upgrade_ack') {
+      if (this.upgradeReport?.targetCommit === msg.targetCommit) {
+        this.upgradeReport = null;
+        if (this.upgradeRoot && process.connected) process.send?.({ type: 'upgrade.ack', targetCommit: msg.targetCommit }, () => {});
+      }
+      return;
+    }
 
     if (type === 'node.ping') {
       this.send({ type: 'node.pong', ts: msg.ts ?? Date.now() });
@@ -542,6 +624,10 @@ export class DuolaWorkNodeRunner {
         return;
       }
 
+      if (this.draining) {
+        this.recordAndEmitOutbox({ attemptId, ok: false, errorMessage: '执行节点正在切换版本，请稍后重试', createdAt: Date.now() });
+        return;
+      }
       const member = msg.member as MemberRecord;
       if (isExcludedClaudeVps(member)) {
         this.recordAndEmitOutbox({
@@ -1175,6 +1261,7 @@ async function runCliIfMain(): Promise<void> {
     cfg.outboxPath = path.join(path.dirname(configPath), 'outbox.json');
   }
   const runner = new DuolaWorkNodeRunner(cfg);
+  runner.bindUpgradeSupervisor();
   let companionTimer: NodeJS.Timeout | null = null;
   runner.onCompanionKeepaliveChanged = () => {
     if (process.platform === 'darwin' && cfg.kind === 'local') {

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,7 +70,8 @@ await esbuild({
   logLevel: 'silent'
 });
 await esbuild({
-  entryPoints: [path.join(rootDir, 'src/node-runner/index.ts')],
+  entryPoints: [path.join(rootDir, 'src/node-runner/index.ts'), path.join(rootDir, 'src/node-runner/supervisor.ts')],
+  define: { __DW_NODE_COMMIT__: JSON.stringify(commit), __DW_NODE_VERSION__: JSON.stringify(buildInfo.version) },
   outdir: distNodeDir,
   outExtension: { '.js': '.mjs' },
   bundle: true,
@@ -82,6 +83,13 @@ await esbuild({
   sourcemap: false,
   logLevel: 'silent'
 });
+
+const nodeBundle = fs.readFileSync(path.join(distNodeDir, 'index.mjs'));
+fs.writeFileSync(path.join(distNodeDir, 'manifest.json'), JSON.stringify({
+  targetCommit: commit,
+  expectedSha256: createHash('sha256').update(nodeBundle).digest('hex'),
+  sizeBytes: nodeBundle.length
+}) + '\n');
 
 console.log('[build] 4/4 writing dist/build-info.json & checking bundle constraints...');
 const buildInfoPath = path.join(rootDir, 'dist', 'build-info.json');

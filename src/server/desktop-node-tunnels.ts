@@ -1,3 +1,4 @@
+import { NODE_BUNDLE_PATH } from '../node-runner/updater.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import http from 'node:http';
 import type { DuolaWorkDatabase } from './db.js';
@@ -22,10 +23,12 @@ export class DesktopNodeTunnels {
 
   constructor(private readonly db: DuolaWorkDatabase, private readonly hub: ExecutionNodeHub) {}
 
-  async start(pair: http.RequestListener): Promise<void> {
+  async start(handleNodeRequest: http.RequestListener): Promise<void> {
     if (this.server) return;
     const server = http.createServer({ requestTimeout: 15_000 }, (req, res) => {
-      if (req.method === 'POST' && req.url === '/api/v2/nodes/pair') pair(req, res);
+      const endpoint = req.url?.split('?')[0];
+      if ((req.method === 'POST' && endpoint === '/api/v2/nodes/pair')
+        || (req.method === 'GET' && endpoint === NODE_BUNDLE_PATH)) handleNodeRequest(req, res);
       else { res.writeHead(404); res.end(); }
     });
     server.on('upgrade', (req, socket) => {

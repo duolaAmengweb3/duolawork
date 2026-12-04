@@ -29,7 +29,7 @@ import {
   type ThreeTierUsage
 } from '../shared/types.js';
 import { AgentAvatar } from './AgentAvatar.js';
-import { MemberQuotaDetails, useQuotaData } from './AntigravityQuota.js';
+import { MemberQuotaDetails, NodeQuota, useQuotaData } from './AntigravityQuota.js';
 import { Badge } from './components/ui/badge.js';
 import { Button } from './components/ui/button.js';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty.js';
@@ -96,6 +96,13 @@ const USAGE_BAR_COLORS = [
   'bg-neutral-500 dark:bg-neutral-400'
 ];
 
+const SettingsNotifications = React.lazy(() => import('./SettingsNotifications.js'));
+const upgradeLabels = {
+  idle: ['', ''], downloading: ['下载中', 'Downloading'], draining: ['等待回合结束', 'Draining'],
+  restarting: ['重启验证中', 'Verifying restart'], succeeded: ['已更新', 'Updated'],
+  rolled_back: ['已回滚', 'Rolled back'], failed: ['更新失败', 'Update failed']
+};
+
 export function MembersUsagePage({
   members,
   nodes = [],
@@ -142,6 +149,13 @@ export function MembersUsagePage({
   );
   const recent = usage.data?.recent ?? [];
   const sessions = sessionData.data?.sessions ?? [];
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [upgradeNode, setUpgradeNode] = useState('');
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
   const [nodePairInfo, setNodePairInfo] = useState<{
     code: string;
     expiresAt: string;
@@ -1193,43 +1207,44 @@ export function MembersUsagePage({
               )}
               {nodes.length === 0 ? (
                 <div className="px-4 py-7 text-center text-xs text-muted-foreground">
-                  {L('暂无已配对的执行节点，点击右上角按钮生成配对码即可接入。', 'No paired nodes yet. Generate a pairing code above to connect.')}
+                  {L('先确认 Node 24+ 和已登录的 CLI，再生成配对码。', 'Check Node 24+ and CLI sign-in, then generate a pairing code.')}
                 </div>
               ) : (
-                <div className="max-h-[260px] divide-y divide-border overflow-y-auto coss-scroll">
-                  {nodes.map((n) => (
-                    <div key={n.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-[13px] font-medium text-foreground">
-                            {n.name}
-                          </span>
-                          <Badge variant={n.status === 'online' ? 'success' : 'warning'} size="sm">
-                            {n.status === 'online' ? L('在线', 'Online') : L('离线', 'Offline')}
-                          </Badge>
-                        </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                          {n.kind === 'cloud' ? L('云端节点', 'Cloud') : L('本地电脑', 'Local')} · {n.platform} ·{' '}
-                          {n.lastHeartbeatAt
-                            ? new Date(n.lastHeartbeatAt).toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                second: '2-digit'
-                              })
-                            : L('尚未连入', 'Not connected yet')}
-                        </div>
+                <div className="divide-y divide-border">
+                  {nodes.map(n => {
+                    const state = n.upgradeState ?? 'idle';
+                    const timestamp = n.status === 'online' ? n.connectedAt : n.offlineSince;
+                    const elapsed = timestamp ? Math.max(0, Math.floor((now - Date.parse(timestamp)) / 60000)) : null;
+                    const outdated = Boolean(n.requiredCommit && n.commit !== n.requiredCommit);
+                    const busy = ['downloading', 'draining', 'restarting'].includes(state);
+                    return <section key={n.id} data-testid="execution-node-card" className="grid gap-1 px-4 py-3 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong className="text-sm break-all">{n.name}</strong>
+                        <Badge variant={n.status === 'online' ? 'success' : 'warning'} size="sm">
+                          {n.status === 'online' ? L('在线', 'Online') : L('离线', 'Offline')}
+                          {elapsed !== null ? ` · ${elapsed} min` : ''}
+                        </Badge>
+                        {state !== 'idle' && <Badge variant="secondary" size="sm">{L(...upgradeLabels[state] as [string, string])}</Badge>}
+                        <Button variant="ghost" size="xs" className="ml-auto" onClick={() => void handleRevokeNode(n.id)}>{L('吊销', 'Revoke')}</Button>
                       </div>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => void handleRevokeNode(n.id)}
-                        className="text-destructive-foreground hover:bg-destructive/8"
-                      >
-                        <Trash2 size={12} />
-                        <span>{L('吊销', 'Revoke')}</span>
-                      </Button>
-                    </div>
-                  ))}
+                      <div className="text-muted-foreground break-all">{n.hostName || n.platform} · Node {n.nodeVersion ?? '—'} · {L('心跳', 'Heartbeat')} {n.heartbeatLatencyMs === undefined ? '—' : `${n.heartbeatLatencyMs} ms`} · {L('活跃回合', 'Active turns')} {n.activeTurns ?? 0}</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono">v{n.appVersion || '—'} / {n.commit || '—'}{outdated ? ' → ' + n.requiredCommit : ''}</span>
+                        {outdated && n.status === 'online' && (n.supportsUpgrade ?
+                          <Button variant="outline" size="xs" disabled={busy || upgradeNode === n.id}
+                            onClick={async () => {
+                              setUpgradeNode(n.id);
+                              try { await workMateRequest(`/api/v2/nodes/${encodeURIComponent(n.id)}/upgrade`, 'POST'); }
+                              catch (error) { setError((error as Error).message); }
+                              finally { setUpgradeNode(''); }
+                            }}>{L('一键更新', 'Update node')}</Button>
+                          : <span className="text-muted-foreground">{L('启用监督启动器后可更新', 'Enable the supervisor to update')}</span>)}
+                      </div>
+                      {members.filter(m => m.nodeId === n.id).map(m => <div key={m.id} className="flex flex-wrap items-center gap-x-2">
+                        <span>{m.name}</span><NodeQuota quota={quotaData?.quotas[m.id]} />
+                      </div>)}
+                    </section>;
+                  })}
                 </div>
               )}
             </FramePanel>
@@ -1311,6 +1326,12 @@ export function MembersUsagePage({
             </Frame>
           )}
         </div>
+
+        <section className="grid gap-2 border-t border-border py-2">
+          <button type="button" className="dw-btn dw-btn-outline w-fit" aria-expanded={showNotifications}
+            onClick={() => setShowNotifications(!showNotifications)}>{L('通知设置', 'Notification settings')}</button>
+          {showNotifications && <React.Suspense fallback={null}><SettingsNotifications /></React.Suspense>}
+        </section>
 
         <div className="flex items-center justify-between gap-2 border-y border-border py-2 text-sm">
           <strong>{L('新对话默认权限', 'Default permissions for new conversations')}</strong>
