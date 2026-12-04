@@ -1929,6 +1929,9 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     });
     if (res.ok) {
       const data = await res.json();
+      if (data.nativeStopped === false) {
+        showChatNotice(L('停止请求已发送，执行端尚未确认。', 'Stop requested. The executor has not confirmed yet.'));
+      }
       if (activeThreadIdRef.current === targetThreadId && data.messages) {
         setMessagesThreadId(targetThreadId);
         views.put(threadUrl(targetThreadId),{messages:data.messages});

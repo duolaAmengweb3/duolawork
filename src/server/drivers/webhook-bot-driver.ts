@@ -1,6 +1,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { DispatchAttemptRecord, MemberRecord } from '../../shared/types.js';
+import type { DuolaWorkDatabase } from '../db.js';
 import {
+  EMPTY_TURN_REPLY,
   emptyUnobservableUsage,
   redactSecrets,
   type AgentDriver,
@@ -12,15 +14,18 @@ import {
   type TurnStreamEvent
 } from './types.js';
 
-interface PendingWebhookAttempt {
-  attemptId: string;
-  memberId: string;
-  callbackTokenHash: string;
-  settled: boolean;
-  responseText?: string;
-  errorMessage?: string;
+interface WebhookWaiter {
   resolve: (text: string) => void;
   reject: (err: Error) => void;
+}
+
+interface WebhookReceipt {
+  member_id: string;
+  token_hash: string;
+  expires_at: number;
+  status: 'pending' | 'completed' | 'failed' | 'canceled';
+  text: string | null;
+  error: string | null;
 }
 
 /**
@@ -33,9 +38,35 @@ interface PendingWebhookAttempt {
  */
 export class WebhookBotDriver implements AgentDriver {
   public readonly kind = 'webhook-bot' as const;
-  private readonly pending = new Map<string, PendingWebhookAttempt>();
-  private readonly completedCache = new Map<string, { text: string; at: string }>();
-  private readonly hmacKey = randomBytes(32);
+  private readonly waiters = new Map<string, WebhookWaiter>();
+  private readonly hmacKey: Buffer;
+
+  constructor(private readonly db: DuolaWorkDatabase) {
+    this.hmacKey = this.db.inTransaction(() => {
+      const saved = this.db.getSetting<string>('webhook_callback_hmac_key', '');
+      if (saved) return Buffer.from(saved, 'hex');
+      const key = randomBytes(32);
+      this.db.setSetting('webhook_callback_hmac_key', key.toString('hex'));
+      return key;
+    });
+  }
+
+  private receipt(attemptId: string): WebhookReceipt | undefined {
+    return this.db.sqlite.prepare('SELECT * FROM v2_webhook_receipts WHERE attempt_id = ?')
+      .get(attemptId) as WebhookReceipt | undefined;
+  }
+
+  private terminate(attemptId: string, status: 'failed' | 'canceled', error: string): boolean {
+    const updated = this.db.sqlite.prepare(`
+      UPDATE v2_webhook_receipts SET status = ?, error = ? WHERE attempt_id = ? AND status = 'pending'
+    `).run(status, redactSecrets(error), attemptId);
+    if (updated.changes) this.waiters.get(attemptId)?.reject(new Error(error));
+    return Boolean(updated.changes);
+  }
+
+  public async close(): Promise<void> {
+    for (const waiter of this.waiters.values()) waiter.reject(new Error('SHUTDOWN'));
+  }
 
   private hashToken(token: string): string {
     return createHmac('sha256', this.hmacKey).update(token).digest('hex');
@@ -64,8 +95,20 @@ export class WebhookBotDriver implements AgentDriver {
     onEvent?: (ev: TurnStreamEvent) => void
   ): Promise<TurnExecutionResult> {
     const rawToken = 'dw2_cb_' + randomBytes(20).toString('hex');
-    const tokenHash = this.hashToken(rawToken);
     const timeoutMs = input.timeoutMs ?? 120_000;
+    const expiresAt = Date.now() + timeoutMs;
+    this.db.sqlite.prepare('DELETE FROM v2_webhook_receipts WHERE expires_at < ?').run(Date.now() - 86400_000);
+    const inserted = this.db.sqlite.prepare(`
+      INSERT INTO v2_webhook_receipts (attempt_id, member_id, token_hash, expires_at, status)
+      VALUES (?, ?, ?, ?, 'pending') ON CONFLICT(attempt_id) DO NOTHING
+    `).run(input.attemptId, input.member.id, this.hashToken(rawToken), expiresAt);
+    const receipt = this.receipt(input.attemptId)!;
+    if (receipt.member_id !== input.member.id || this.waiters.has(input.attemptId)) throw new Error('Webhook 回合已在处理');
+    if (receipt.status === 'completed') {
+      return { text: receipt.text!, nativeSessionId: input.nativeSessionId, nativeTurnId: input.attemptId,
+        providerUsage: emptyUnobservableUsage() };
+    }
+    if (receipt.status !== 'pending') throw new Error(receipt.error || 'Webhook 回执已结束');
 
     const isolatedPrompt =
       `[独立任务单元 · 请勿引用此前无关对话 | attempt=${input.attemptId} | scope=${input.scopeKey}]\n` +
@@ -77,15 +120,8 @@ export class WebhookBotDriver implements AgentDriver {
       resolveFn = res;
       rejectFn = rej;
     });
-
-    this.pending.set(input.attemptId, {
-      attemptId: input.attemptId,
-      memberId: input.member.id,
-      callbackTokenHash: tokenHash,
-      settled: false,
-      resolve: resolveFn,
-      reject: rejectFn
-    });
+    void waitPromise.catch(() => {});
+    this.waiters.set(input.attemptId, { resolve: resolveFn, reject: rejectFn });
 
     onEvent?.({
       kind: 'dispatched_meta',
@@ -93,32 +129,29 @@ export class WebhookBotDriver implements AgentDriver {
     });
     onEvent?.({ kind: 'started' });
 
-    const timer = setTimeout(() => {
-      const entry = this.pending.get(input.attemptId);
-      if (entry && !entry.settled) {
-        entry.settled = true;
-        this.pending.delete(input.attemptId);
-        rejectFn(new Error('Webhook Bot 等待回调超时'));
-      }
-    }, timeoutMs);
+    const timer = setTimeout(() => this.terminate(input.attemptId, 'failed', 'Webhook Bot 等待回调超时'),
+      Math.max(0, receipt.expires_at - Date.now()));
 
     try {
       const webhookUrl = typeof input.member.config.webhookUrl === 'string' ? input.member.config.webhookUrl : null;
-      if (webhookUrl) {
-        const res = await fetch(webhookUrl, {
+      if (inserted.changes && webhookUrl) {
+        void fetch(webhookUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(timeoutMs),
           body: JSON.stringify({
             attemptId: input.attemptId,
             memberId: input.member.id,
             callbackToken: rawToken,
             prompt: isolatedPrompt
           })
+        }).then(res => {
+          if (!res.ok) this.terminate(input.attemptId, 'failed', `Webhook POST failed (${res.status})`);
+        }).catch(() => {
+          // A lost POST response does not prove that the receiver missed it.
+          // The original callback can still settle the durable receipt.
         });
-        if (!res.ok) {
-          throw new Error(`Webhook POST failed (${res.status})`);
-        }
-      } else if (typeof input.member.config.localSimulator === 'function') {
+      } else if (inserted.changes && typeof input.member.config.localSimulator === 'function') {
         // Deterministic test hook for webhook callback verification
         const sim = input.member.config.localSimulator as (payload: {
           attemptId: string;
@@ -127,7 +160,7 @@ export class WebhookBotDriver implements AgentDriver {
         }) => void | Promise<void>;
         void Promise.resolve(
           sim({ attemptId: input.attemptId, callbackToken: rawToken, prompt: isolatedPrompt })
-        ).catch((err) => rejectFn(err as Error));
+        ).catch((err: Error) => this.terminate(input.attemptId, 'failed', err.message));
       }
 
       onEvent?.({ kind: 'activity', phase: 'waiting_reply' });
@@ -142,7 +175,7 @@ export class WebhookBotDriver implements AgentDriver {
       throw new Error(redactSecrets((err as Error).message));
     } finally {
       clearTimeout(timer);
-      this.pending.delete(input.attemptId);
+      this.waiters.delete(input.attemptId);
     }
   }
 
@@ -155,10 +188,7 @@ export class WebhookBotDriver implements AgentDriver {
     text?: string;
     error?: string;
   }): { status: 'accepted' | 'duplicate_noop'; httpStatus: 200 } {
-    if (this.completedCache.has(input.attemptId)) {
-      return { status: 'duplicate_noop', httpStatus: 200 };
-    }
-    const entry = this.pending.get(input.attemptId);
+    const entry = this.receipt(input.attemptId);
     if (!entry) {
       const err = new Error('未知或已过期的回调 attemptId') as Error & { statusCode?: number };
       err.statusCode = 403;
@@ -167,51 +197,55 @@ export class WebhookBotDriver implements AgentDriver {
 
     const candidateHash = this.hashToken(input.callbackToken || '');
     const a = Buffer.from(candidateHash, 'utf8');
-    const b = Buffer.from(entry.callbackTokenHash, 'utf8');
+    const b = Buffer.from(entry.token_hash, 'utf8');
     if (a.length !== b.length || !timingSafeEqual(a, b)) {
       const err = new Error('Webhook callbackToken 签名校验失败') as Error & { statusCode?: number };
       err.statusCode = 403;
       throw err;
     }
 
-    entry.settled = true;
-    this.pending.delete(input.attemptId);
-    if (input.error) {
-      entry.reject(new Error(input.error));
-    } else {
-      const cleanText = String(input.text ?? '').trim();
-      this.completedCache.set(input.attemptId, { text: cleanText, at: new Date().toISOString() });
-      entry.resolve(cleanText);
+    if (entry.status !== 'pending') return { status: 'duplicate_noop', httpStatus: 200 };
+    if (entry.expires_at <= Date.now()) {
+      this.terminate(input.attemptId, 'failed', 'Webhook Bot 等待回调超时');
+      throw Object.assign(new Error('Webhook 回调已过期'), { statusCode: 403 });
     }
+    const text = String(input.text ?? '').trim();
+    const error = input.error ? redactSecrets(input.error) : text ? null : EMPTY_TURN_REPLY;
+    const updated = this.db.sqlite.prepare(`
+      UPDATE v2_webhook_receipts SET status = ?, text = ?, error = ? WHERE attempt_id = ? AND status = 'pending'
+    `).run(error ? 'failed' : 'completed', error ? null : text, error, input.attemptId);
+    if (!updated.changes) return { status: 'duplicate_noop', httpStatus: 200 };
+    const waiter = this.waiters.get(input.attemptId);
+    if (error) waiter?.reject(new Error(error));
+    else waiter?.resolve(text);
     return { status: 'accepted', httpStatus: 200 };
   }
 
   public async reconcileAttempt(
-    _member: MemberRecord,
+    member: MemberRecord,
     attempt: DispatchAttemptRecord
   ): Promise<ReconcileResult> {
-    const cached = this.completedCache.get(attempt.id);
-    if (cached) {
+    const cached = this.receipt(attempt.id);
+    if (!cached || cached.member_id !== member.id) return { state: 'not_found' };
+    if (cached.status === 'completed') {
       return {
         state: 'completed',
-        text: cached.text,
+        text: cached.text!,
         nativeSessionId: attempt.nativeSessionId,
         nativeTurnId: attempt.id,
         providerUsage: emptyUnobservableUsage()
       };
     }
-    if (this.pending.has(attempt.id)) {
-      return { state: 'still_running' };
+    if (cached.status === 'pending') {
+      if (cached.expires_at > Date.now()) return { state: 'still_running', waitingForReceipt: true };
+      this.terminate(attempt.id, 'failed', 'Webhook Bot 等待回调超时');
+      return { state: 'failed', errorMessage: 'Webhook Bot 等待回调超时' };
     }
-    return { state: 'not_found' };
+    return { state: 'failed', errorMessage: cached.error ?? undefined };
   }
 
-  public async abortTurn(_member: MemberRecord, attempt: DispatchAttemptRecord): Promise<boolean> {
-    const entry = this.pending.get(attempt.id);
-    if (!entry) return false;
-    entry.settled = true;
-    this.pending.delete(attempt.id);
-    entry.reject(new Error('Webhook 任务已取消'));
-    return true;
+  public async abortTurn(member: MemberRecord, attempt: DispatchAttemptRecord): Promise<boolean> {
+    return this.receipt(attempt.id)?.member_id === member.id &&
+      this.terminate(attempt.id, 'canceled', 'Webhook 任务已取消');
   }
 }

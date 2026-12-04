@@ -48,7 +48,8 @@ const maxReworks = 3;
 function canObserve(member: MemberRecord | null) {
   if (!member) return false;
   return ['codex-app-server', 'claude-cli', 'mock'].includes(member.driverKind) ||
-    (member.driverKind === 'acp-stdio' && supportsAcpObservation(member)) || Boolean(remoteObservationConfig(member));
+    ((member.driverKind === 'acp-stdio' || member.driverKind === 'remote-node' && member.config.localDriverKind === 'acp-stdio') &&
+      supportsAcpObservation(member)) || Boolean(remoteObservationConfig(member));
 }
 
 export class WorkMateEngine {

@@ -16,6 +16,7 @@ import { stopProcessGroup } from './process-stop.js';
 import {
   emptyUnobservableUsage,
   redactSecrets,
+  requireTurnReply,
   sanitizeToolSummary,
   type AgentDriver,
   type EnsuredSession,
@@ -306,6 +307,7 @@ export class ClaudeCliDriver implements AgentDriver {
     if (!outcome.ok) {
       throw new Error(outcome.errorMessage || '本机 Claude Code 执行失败');
     }
+    if (!input.allowEmptyReply) requireTurnReply(outcome.text);
 
     return {
       text: outcome.text,

@@ -103,6 +103,16 @@ export class DuolaWorkDatabase {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS v2_webhook_receipts (
+        attempt_id TEXT PRIMARY KEY,
+        member_id TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','completed','failed','canceled')),
+        text TEXT,
+        error TEXT
+      );
+
       CREATE TABLE IF NOT EXISTS v2_members (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -840,7 +850,7 @@ export class DuolaWorkDatabase {
     const cfgPath = path.join(agentHubDir, 'config.json');
     const hasHubConfig = fs.existsSync(cfgPath);
     const geminiVpsId = 'member_ccdf940ba6d3426da01b9f65048909e2';
-    this.upsertMember({
+    if (this.getMember(geminiVpsId)?.driverKind !== 'remote-node') this.upsertMember({
       id: geminiVpsId,
       name: 'Gemini2VPS',
       platformId: 'antigravity',

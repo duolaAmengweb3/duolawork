@@ -3,10 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import type { DispatchAttemptRecord, MemberRecord, ProviderUsageMetrics } from '../../shared/types.js';
 import { JsonRpcStdioClient } from './jsonrpc-stdio.js';
+import { IdleRpcPool } from './idle-rpc-pool.js';
 import { resolveLocalProxyEnv } from './codex-driver.js';
 import {
   emptyUnobservableUsage,
   redactSecrets,
+  requireTurnReply,
   sanitizeToolSummary,
   type AgentDriver,
   type EnsuredSession,
@@ -55,21 +57,33 @@ async function callSessionWithMcpFallback(
   method: 'session/resume' | 'session/new',
   params: { sessionId?: string; cwd: string },
   mcpServers: ReturnType<typeof buildAcpMcpServers>,
-  timeoutMs = 30_000
+  onDegraded: (message: string) => void
 ): Promise<any> {
+  const timeoutMs = 30_000;
+  const report = (remaining: number) => {
+    const message = remaining
+      ? '执行端拒绝部分 MCP 连接，本轮仅保留协作空间工具'
+      : '执行端拒绝 MCP 连接，本轮没有注入 MCP 工具';
+    console.warn('[duolawork ACP]', message);
+    onDegraded(message);
+  };
   try {
     return await rpc.call(method, { ...params, mcpServers }, timeoutMs);
   } catch (err) {
-    if (mcpServers.length === 0) throw err;
+    if (mcpServers.length === 0 || rpc.isClosed || /JSON-RPC timeout/.test((err as Error).message)) throw err;
     const localOnly = mcpServers.filter((s) => s.name === 'duolawork-space');
     if (localOnly.length > 0 && localOnly.length < mcpServers.length) {
       try {
-        return await rpc.call(method, { ...params, mcpServers: localOnly }, timeoutMs);
+        const session = await rpc.call(method, { ...params, mcpServers: localOnly }, timeoutMs);
+        report(localOnly.length);
+        return session;
       } catch {
         // fall through to empty mcpServers
       }
     }
-    return await rpc.call(method, { ...params, mcpServers: [] }, timeoutMs);
+    const session = await rpc.call(method, { ...params, mcpServers: [] }, timeoutMs);
+    report(0);
+    return session;
   }
 }
 
@@ -93,7 +107,26 @@ export function supportsAcpRework(member: MemberRecord) {
 
 export class AcpStdioDriver implements AgentDriver {
   public readonly kind = 'acp-stdio' as const;
-  private readonly activeClients = new Map<string, { rpc: JsonRpcStdioClient; sessionId: string }>();
+  private readonly idle = new IdleRpcPool<{
+    rpc: JsonRpcStdioClient;
+    capabilities: Record<string, any>;
+    sessionId: string;
+    session: any;
+    mcpKey: string;
+    warning?: string;
+  }>();
+  private readonly activeClients = new Map<string, {
+    rpc: JsonRpcStdioClient; sessionId: string; finished: Promise<void>; cancelled: boolean;
+  }>();
+
+  private clientKey(input: SessionBindingInput) {
+    return JSON.stringify([input.member.id, this.resolveBinary(input.member), input.member.config.args,
+      input.member.config.defaultCwd, input.scopeKey, input.cwd, Boolean(input.readOnly), Boolean(input.workspaceOnly)]);
+  }
+
+  public async close(): Promise<void> {
+    await Promise.allSettled([this.idle.close(), ...[...this.activeClients.values()].map(({ rpc }) => rpc.stop())]);
+  }
 
   private resolveBinary(member: MemberRecord): string {
     const configured = typeof member.config.command === 'string' ? member.config.command : '';
@@ -211,21 +244,29 @@ export class AcpStdioDriver implements AgentDriver {
     }
   }
 
-  public async ensureSession(input: SessionBindingInput): Promise<EnsuredSession> {
-    const { rpc, capabilities } = await this.openInitializedAcp(input.member, input.cwd, input.readOnly, input.workspaceOnly);
-    const mcpServers = buildAcpMcpServers(input.mcpServers);
+  private async prepare(input: SessionBindingInput) {
+    const retained = this.idle.take(this.clientKey(input));
+    const { rpc, capabilities } = retained ?? await this.openInitializedAcp(input.member, input.cwd, input.readOnly, input.workspaceOnly);
+    const mcpServers = buildAcpMcpServers(input.readOnly || input.workspaceOnly ? [] : input.mcpServers);
+    const mcpKey = JSON.stringify(mcpServers);
+    let warning: string | undefined;
+    const degraded = (message: string) => { warning = message; };
     try {
       const canResume = capabilities?.agentCapabilities?.loadSession !== false;
+      if (retained && retained.sessionId === input.existingNativeSessionId && retained.mcpKey === mcpKey) {
+        return { ...retained, resumed: true };
+      }
       if (input.existingNativeSessionId && canResume) {
         try {
           const data = await callSessionWithMcpFallback(
             rpc,
             'session/resume',
             { sessionId: input.existingNativeSessionId, cwd: input.cwd },
-            mcpServers
+            mcpServers,
+            degraded
           );
           const id = String(data?.sessionId || input.existingNativeSessionId);
-          return { nativeSessionId: id, resumed: true };
+          return { rpc, capabilities, session: data, sessionId: id, resumed: true, mcpKey, warning };
         } catch {
           // Fall back to new session if old session id cannot resume
         }
@@ -234,25 +275,35 @@ export class AcpStdioDriver implements AgentDriver {
         rpc,
         'session/new',
         { cwd: input.cwd },
-        mcpServers
+        mcpServers,
+        degraded
       );
       const id = String(created?.sessionId || '');
       if (!id) throw new Error('ACP session/new 未返回 sessionId');
-      return { nativeSessionId: id, resumed: false };
-    } finally {
+      return { rpc, capabilities, session: created, sessionId: id, resumed: false, mcpKey, warning };
+    } catch (error) {
       await rpc.stop();
+      throw error;
     }
+  }
+
+  public async ensureSession(input: SessionBindingInput): Promise<EnsuredSession> {
+    const client = await this.prepare(input);
+    this.idle.put(this.clientKey(input), client);
+    return { nativeSessionId: client.sessionId, resumed: client.resumed };
   }
 
   public async runTurn(
     input: TurnDispatchInput,
     onEvent?: (ev: TurnStreamEvent) => void
   ): Promise<TurnExecutionResult> {
-    const { rpc } = await this.openInitializedAcp(input.member, input.cwd, input.readOnly, input.workspaceOnly);
-    const mcpServers = buildAcpMcpServers(input.mcpServers);
+    const client = await this.prepare({ ...input, existingNativeSessionId: input.nativeSessionId });
+    const { rpc, sessionId, session } = client;
+    const sessionReset = sessionId !== input.nativeSessionId;
     const timeoutMs = input.timeoutMs ?? 10 * 60_000;
-    let sessionId = input.nativeSessionId;
-    let sessionReset = false;
+    let reusable = false;
+    let finish!: () => void;
+    const active = { rpc, sessionId, finished: new Promise<void>(resolve => { finish = resolve; }), cancelled: false };
     const progress = progressOnOutput(onEvent);
     let text = '';
 
@@ -271,20 +322,8 @@ export class AcpStdioDriver implements AgentDriver {
     };
 
     try {
-      let session;
-      if (input.readOnly || input.workspaceOnly) {
-        session = await callSessionWithMcpFallback(rpc, 'session/new', { cwd: input.cwd }, []);
-        sessionId = String(session?.sessionId || '');
-        if (!sessionId) throw new Error('ACP 未建立独立巡检会话');
-      } else {
-        try {
-          session=await callSessionWithMcpFallback(rpc, 'session/resume', {sessionId,cwd:input.cwd}, mcpServers);
-        } catch {
-          session=await callSessionWithMcpFallback(rpc, 'session/new', {cwd:input.cwd}, mcpServers);
-          sessionId=String(session?.sessionId || sessionId);
-          sessionReset=true;
-        }
-      }
+      if (client.warning) onEvent?.({ kind: 'tool', toolName: 'MCP 接入降级',
+        toolId: 'acp-mcp-degraded', toolSummary: client.warning, toolStatus: 'error' });
       if (input.member.inference) {
         const selected=await selectAcpModel(rpc,sessionId,session,input.member.inference.model);
         if (input.member.inference.effort) {
@@ -303,7 +342,7 @@ export class AcpStdioDriver implements AgentDriver {
         } else throw new Error('执行端未确认工作区返工模式');
       }
 
-      this.activeClients.set(input.attemptId, { rpc, sessionId });
+      this.activeClients.set(input.attemptId, active);
 
       let receivingThought = false;
       const onNotif = (method: string, params: Record<string, any>) => {
@@ -365,15 +404,15 @@ export class AcpStdioDriver implements AgentDriver {
           prompt: [{ type: 'text', text: effectivePrompt }]
         },
         timeoutMs
-      );
-      rpc.off('notification', onNotif);
+      ).finally(() => rpc.off('notification', onNotif));
 
-      if (res?.stopReason === 'cancelled') {
+      if (active.cancelled || res?.stopReason === 'cancelled') {
         throw new Error('ACP 会话请求已取消');
       }
-      if (input.readOnly && !text.trim()) throw new Error('ACP 巡检未返回验收结论');
+      if (!input.allowEmptyReply) requireTurnReply(text);
 
       const usage = parseAcpUsage(res?.usage);
+      reusable = true;
       return {
         text: text.trim(),
         nativeSessionId: sessionId,
@@ -383,7 +422,10 @@ export class AcpStdioDriver implements AgentDriver {
       };
     } finally {
       this.activeClients.delete(input.attemptId);
-      await rpc.stop();
+      rpc.onRequest = undefined;
+      if (reusable && !active.cancelled) this.idle.put(this.clientKey(input), client);
+      else await rpc.stop();
+      finish();
     }
   }
 
@@ -395,12 +437,19 @@ export class AcpStdioDriver implements AgentDriver {
     const active = this.activeClients.get(attempt.id);
     if (!active) return false;
     try {
+      active.cancelled = true;
       active.rpc.sendRaw({
         jsonrpc: '2.0',
         method: 'session/cancel',
         params: { sessionId: active.sessionId }
       });
-      return await active.rpc.stopConfirmed();
+      let timeout: NodeJS.Timeout | undefined;
+      const finished = await Promise.race([
+        active.finished.then(() => true),
+        new Promise<false>(resolve => { timeout = setTimeout(() => resolve(false), 3500); })
+      ]);
+      clearTimeout(timeout);
+      return finished || await active.rpc.stopConfirmed();
     } catch {
       return false;
     }

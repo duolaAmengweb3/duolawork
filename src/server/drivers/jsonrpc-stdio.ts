@@ -22,6 +22,7 @@ export class JsonRpcStdioClient extends EventEmitter {
   >();
   private closed = false;
   private closing = false;
+  private stopping?: Promise<boolean>;
   private stderrTail = '';
   public onRequest?: (method: string, params: Record<string, any>) => Promise<unknown>;
 
@@ -45,6 +46,7 @@ export class JsonRpcStdioClient extends EventEmitter {
     this.child.on('error', (err) => this.failAll(err));
     this.child.on('exit', (code, sig) => {
       this.failAll(new Error(`Native process exited (${sig || code})${code ? ': ' + this.stderrTail : ''}`));
+      if (!this.closing && process.platform !== 'win32') void this.stopConfirmed();
     });
   }
 
@@ -134,36 +136,18 @@ export class JsonRpcStdioClient extends EventEmitter {
   }
 
   public async stop(): Promise<void> {
-    if (this.closed) return;
-    this.closing = true;
-    const sendSignal = (sig: NodeJS.Signals) => {
-      try {
-        if (process.platform !== 'win32' && this.child.pid) {
-          process.kill(-this.child.pid, sig);
-        } else {
-          this.child.kill(sig);
-        }
-      } catch {
-        // ignore ESRCH
-      }
-    };
-    this.child.stdin.end();
-    sendSignal('SIGTERM');
-    await Promise.race([
-      new Promise<void>((r) => this.child.once('exit', () => r())),
-      new Promise<void>((r) => setTimeout(r, 1500))
-    ]);
-    if (!this.closed) {
-      sendSignal('SIGKILL');
-    }
-    this.failAll(new Error('Stdio client stopped'));
+    await this.stopConfirmed();
   }
 
-  public async stopConfirmed(): Promise<boolean> {
+  public stopConfirmed(): Promise<boolean> {
+    return this.stopping ??= this.stopNative();
+  }
+
+  private async stopNative(): Promise<boolean> {
     this.closing = true;
-    this.child.stdin.end();
+    if (!this.child.stdin.destroyed) this.child.stdin.end();
     const stopped = await stopProcessGroup(this.child);
-    if (stopped) this.failAll(new Error('Stdio client stopped'));
+    this.failAll(new Error('Stdio client stopped'));
     return stopped;
   }
 }

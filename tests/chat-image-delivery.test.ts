@@ -74,8 +74,8 @@ readline.createInterface({ input:process.stdin }).on('line', line=>{
     notify('turn/completed',{turn:{id:'test-turn',status:'completed'}});
   } else send({id,result:{}});
 });`, { mode: 0o700 });
+  const driver = new CodexAppServerDriver();
   try {
-    const driver = new CodexAppServerDriver();
     const member = { createdAt:new Date().toISOString(), updatedAt:new Date().toISOString(), id:'runner',name:'Codex',platformId:'codex',driverKind:'codex-app-server' as const,
       location:'local' as const, status:'ready' as const,statusMessage:'',config:{command:bin},
       capabilities:{supportsCancel:true,supportsSessionResume:true,supportsIsolatedSessions:true,maxConcurrentRuns:1} };
@@ -97,5 +97,5 @@ readline.createInterface({ input:process.stdin }).on('line', line=>{
       assert.match(result.text,/!\[生成图 1\]\(\/api\/v2\/chat-images\/img_fixture\)/);
       previous = {nativeSessionId:session.nativeSessionId,bridgeMeta:session.bridgeMeta!};
     }
-  } finally { fs.rmSync(cwd, {recursive:true,force:true}); }
+  } finally { await driver.close(); fs.rmSync(cwd, {recursive:true,force:true}); }
 });

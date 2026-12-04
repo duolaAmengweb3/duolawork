@@ -18,6 +18,8 @@ import { RemoteBridgeDriver } from './remote-bridge-driver.js';
 import { RemoteNodeDriver } from './remote-node-driver.js';
 import {
   emptyUnobservableUsage,
+  EMPTY_TURN_REPLY,
+  requireTurnReply,
   redactSecrets,
   type AgentDriver,
   type DynamicToolDefinition,
@@ -70,7 +72,7 @@ export class DriverRegistry {
   public mcpServersProvider?: (toolPolicy?: string) => McpHttpServerConfig[];
 
   constructor(private readonly db: DuolaWorkDatabase) {
-    this.webhookDriver = new WebhookBotDriver();
+    this.webhookDriver = new WebhookBotDriver(db);
     this.mockDriver = new MockDriver();
     this.remoteNodeDriver = new RemoteNodeDriver();
     this.register(new CodexAppServerDriver());
@@ -205,6 +207,10 @@ export class DriverRegistry {
     for (const [, cancel] of entries) {
       cancel(reason);
     }
+  }
+
+  public async close(): Promise<void> {
+    await Promise.allSettled([...this.drivers.values()].map(driver => driver.close?.()));
   }
 
   public recoverLateThreadReply(attempt: DispatchAttemptRecord, receipt: {
@@ -448,6 +454,7 @@ export class DriverRegistry {
         [];
       const ensured = await Promise.race([
         driver.ensureSession({
+          attemptId,
           member: input.member,
           scopeKey: input.scopeKey,
           cwd: input.cwd,
@@ -544,6 +551,7 @@ export class DriverRegistry {
       const execPromise = runWithChatImages(driver,
         {
           attemptId,
+          allowEmptyReply: input.targetKind !== 'thread_message',
           member: input.member,
           scopeKey: input.scopeKey,
           cwd: input.cwd,
@@ -636,6 +644,7 @@ export class DriverRegistry {
       if (cancelReason) {
         throw new Error(cancelReason);
       }
+      if (input.targetKind === 'thread_message') requireTurnReply(res.text);
 
       const settledPrompt = res.sessionReset && fallbackFullPrompt ? fallbackFullPrompt : activePrompt;
       const settledHandoffBytes =
@@ -697,7 +706,7 @@ export class DriverRegistry {
             msg.includes('HTTP 5') ||
             msg.includes('fetch failed') ||
             (msg === 'SHUTDOWN' &&
-              (input.member.driverKind === 'remote-bridge' || input.member.driverKind === 'remote-node')));
+              ['remote-bridge', 'remote-node', 'webhook-bot'].includes(input.member.driverKind)));
         try {
           this.db.sqlite
             .prepare(
@@ -799,6 +808,9 @@ export class DriverRegistry {
       }
 
       if (!['prepared', 'dispatched', 'running', 'reconciling'].includes(this.getAttempt(att.id)?.status ?? '')) continue;
+      if (att.targetKind === 'thread_message' && rec.state === 'completed' && !rec.text?.trim()) {
+        rec = { state: 'failed', errorMessage: EMPTY_TURN_REPLY };
+      }
       if (rec.state === 'completed' && rec.text !== undefined) {
         const usage: ThreeTierUsage = {
           workbenchDispatches: att.usage.workbenchDispatches || 1,

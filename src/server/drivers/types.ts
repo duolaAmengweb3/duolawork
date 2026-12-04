@@ -231,6 +231,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
 ];
 
 export interface SessionBindingInput {
+  attemptId?: string;
   readOnly?: boolean;
   workspaceOnly?: boolean;
   member: MemberRecord;
@@ -272,6 +273,8 @@ export function progressOnOutput(onEvent?: (ev: TurnStreamEvent) => void) {
 }
 
 export interface TurnDispatchInput {
+  /** Task delivery may be carried by a verified artifact instead of chat text. */
+  allowEmptyReply?: boolean;
   readOnly?: boolean;
   workspaceOnly?: boolean;
   attemptId: string;
@@ -318,6 +321,7 @@ export interface ReconcileResult {
 
 export interface AgentDriver {
   readonly kind: DriverKind;
+  close?(): Promise<void>;
   listModels?(member: MemberRecord, selectedModel?: string): Promise<import('../../shared/types.js').ModelCatalog>;
   checkHealth(member: MemberRecord): Promise<{ status: MemberStatus; message: string }>;
   ensureSession(input: SessionBindingInput): Promise<EnsuredSession>;
@@ -331,6 +335,12 @@ export interface AgentDriver {
   ): Promise<ReconcileResult>;
   abortTurn(member: MemberRecord, attempt: DispatchAttemptRecord): Promise<boolean>;
   disposeScope?(member: MemberRecord, bridgeMeta?: Record<string, unknown> | null): Promise<void>;
+}
+
+export const EMPTY_TURN_REPLY = '执行端已结束，但没有返回正文或可交付的图片';
+
+export function requireTurnReply(text: string, generatedImages?: readonly GeneratedImage[]): void {
+  if (!text.trim() && !generatedImages?.length) throw new Error(EMPTY_TURN_REPLY);
 }
 
 export function emptyUnobservableUsage(): ProviderUsageMetrics {

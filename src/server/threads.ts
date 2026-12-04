@@ -493,6 +493,7 @@ export class ThreadEngine {
    */
   public async abortActiveTurn(threadId: string): Promise<{
     aborted: boolean;
+    nativeStopped: boolean | null;
     message: ThreadMessageRecord | null;
   }> {
     const attemptRow = this.db.sqlite
@@ -505,6 +506,7 @@ export class ThreadEngine {
 
     const now = new Date().toISOString();
     let aborted = false;
+    let nativeStopped: boolean | null = null;
 
     const activeMsgRow = this.db.sqlite
       .prepare(
@@ -553,6 +555,7 @@ export class ThreadEngine {
         } catch {
           aborted = false;
         }
+        nativeStopped = aborted;
       } else if (attempt) {
         aborted = true;
       }
@@ -583,10 +586,10 @@ export class ThreadEngine {
       if (msg) {
         this.emit({ type: 'thread.message_updated', threadId, payload: msg });
       }
-      return { aborted: aborted || Boolean(attemptRow), message: msg };
+      return { aborted: aborted || Boolean(attemptRow), nativeStopped, message: msg };
     }
 
-    return { aborted, message: null };
+    return { aborted, nativeStopped, message: null };
   }
 
   public getRequestMessage(threadId: string, key: string) {

@@ -22,6 +22,7 @@ import {
 } from '../shared/types.js';
 
 interface PendingRpc {
+  nodeId: string;
   resolve: (value: any) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
@@ -40,6 +41,7 @@ interface ActiveNodeTurn {
 
 interface LiveNodeSocket {
   resumesToolCalls?: boolean;
+  confirmsAbort?: boolean;
   nodeId: string;
   ws: WebSocket;
   lastPongAt: number;
@@ -515,33 +517,40 @@ export class ExecutionNodeHub {
           continue;
         }
         const existing = this.db.getMember(m.id);
+        const migrating = existing?.driverKind === 'remote-bridge';
+        if (existing && (existing.nodeId ?? existing.config.nodeId) !== nodeId && !migrating) continue;
+        if (migrating && this.db.sqlite.prepare(`
+          SELECT 1 FROM v2_dispatch_attempts WHERE member_id = ?
+          AND status IN ('prepared','dispatched','running','reconciling')
+        `).get(m.id)) continue;
         // A hello advertises configured members. Only a checked login or a new
         // successful turn clears a credential failure for the same node.
         const keepAuthFailure = existing?.nodeId === nodeId && existing.status === 'auth_required';
-        this.db.upsertMember({
-          id: m.id,
-          name: m.name,
-          platformId: m.platformId || 'custom',
-          driverKind: 'remote-node',
-          location: nodeKind,
-          nodeId,
-          capabilities: {
-            supportsIsolatedSessions: m.capabilities?.supportsIsolatedSessions ?? true,
-            supportsSessionResume: m.capabilities?.supportsSessionResume ?? true,
-            supportsCancel: m.capabilities?.supportsCancel ?? true,
-            maxConcurrentRuns: m.capabilities?.maxConcurrentRuns ?? 2
-          },
-          status: keepAuthFailure ? 'auth_required' : m.status ?? 'ready',
-          statusMessage: keepAuthFailure ? existing.statusMessage : m.statusMessage || `在线 (${node?.name || nodeId})`,
-          config: {
-            ...(existing?.config ?? {}),
-            ...(m.config ?? {}),
-            localDriverKind: m.localDriverKind || 'acp-stdio'
-          }
+        this.db.inTransaction(() => {
+          if (migrating) this.db.sqlite.prepare('DELETE FROM v2_handoff_cursors WHERE member_id = ?').run(m.id);
+          const config = migrating ? { ...m.config } : { ...existing?.config, ...m.config };
+          this.db.upsertMember({
+            id: m.id,
+            name: m.name,
+            platformId: m.platformId || 'custom',
+            driverKind: 'remote-node',
+            location: nodeKind,
+            nodeId,
+            capabilities: {
+              supportsIsolatedSessions: m.capabilities?.supportsIsolatedSessions ?? true,
+              supportsSessionResume: m.capabilities?.supportsSessionResume ?? true,
+              supportsCancel: m.capabilities?.supportsCancel ?? true,
+              maxConcurrentRuns: m.capabilities?.maxConcurrentRuns ?? 2
+            },
+            status: keepAuthFailure ? 'auth_required' : m.status ?? 'ready',
+            statusMessage: keepAuthFailure ? existing.statusMessage : m.statusMessage || `在线 (${node?.name || nodeId})`,
+            config: { ...config, localDriverKind: m.localDriverKind || 'acp-stdio' }
+          });
         });
       }
 
       live.resumesToolCalls = msg.resumesToolCalls === true;
+      live.confirmsAbort = msg.confirmsAbort === true;
       const keepaliveRec = this.getCompanionKeepaliveRecord();
       this.sendFrame(ws, {
         type: 'node.welcome',
@@ -588,7 +597,7 @@ export class ExecutionNodeHub {
     if (type === 'rpc.result') {
       const reqId = String(msg.reqId || '');
       const pending = this.pendingRpcs.get(reqId);
-      if (!pending) return;
+      if (!pending || pending.nodeId !== nodeId) return;
       this.pendingRpcs.delete(reqId);
       clearTimeout(pending.timer);
       if (msg.ok) {
@@ -711,9 +720,7 @@ export class ExecutionNodeHub {
           providerUsage: usage
         });
       }
-      if (attemptId) {
-        this.sendFrame(ws, { type: 'turn.ack', attemptId });
-      }
+      if (attemptId) this.ackSettled(ws, attemptId);
       return;
     }
 
@@ -750,9 +757,7 @@ export class ExecutionNodeHub {
           errorMessage: errText
         });
       }
-      if (attemptId) {
-        this.sendFrame(ws, { type: 'turn.ack', attemptId });
-      }
+      if (attemptId) this.ackSettled(ws, attemptId);
       return;
     }
   }
@@ -771,7 +776,7 @@ export class ExecutionNodeHub {
         reject(new Error(`节点响应超时 (${type})`));
       }, timeoutMs);
       timer.unref?.();
-      this.pendingRpcs.set(reqId, { resolve, reject, timer });
+      this.pendingRpcs.set(reqId, { nodeId, resolve, reject, timer });
       this.sendFrame(live.ws, { type, reqId, ...payload });
     });
   }
@@ -793,6 +798,7 @@ export class ExecutionNodeHub {
       nodeId,
       'session.ensure',
       {
+        attemptId: input.attemptId,
         member: {
           id: input.member.id,
           name: input.member.name,
@@ -809,6 +815,8 @@ export class ExecutionNodeHub {
         cwd: input.cwd,
         existingNativeSessionId: input.existingNativeSessionId ?? null,
         existingBridgeMeta: input.existingBridgeMeta ?? null,
+        readOnly: input.readOnly,
+        workspaceOnly: input.workspaceOnly,
         dynamicTools: input.dynamicTools ?? [],
         mcpServers: input.mcpServers ?? []
       },
@@ -843,6 +851,7 @@ export class ExecutionNodeHub {
       this.sendFrame(live.ws, {
         type: 'turn.dispatch',
         attemptId: input.attemptId,
+        allowEmptyReply: input.allowEmptyReply,
         member: {
           id: input.member.id,
           name: input.member.name,
@@ -859,6 +868,8 @@ export class ExecutionNodeHub {
         cwd: input.cwd,
         nativeSessionId: input.nativeSessionId,
         bridgeMeta: input.bridgeMeta ?? null,
+        readOnly: input.readOnly,
+        workspaceOnly: input.workspaceOnly,
         prompt: input.prompt,
         fallbackFullPrompt: input.fallbackFullPrompt ?? null,
         timeoutMs: input.timeoutMs ?? 900_000,
@@ -870,15 +881,23 @@ export class ExecutionNodeHub {
   }
 
   public async abortTurn(nodeId: string, attemptId: string): Promise<boolean> {
-    const active = this.activeTurns.get(attemptId);
-    if (active?.nodeId === nodeId) {
-      this.activeTurns.delete(attemptId);
-      active.reject(new Error('ATTEMPT_CANCELED'));
-    }
     const live = this.liveSockets.get(nodeId);
     if (!live || live.ws.readyState !== WebSocket.OPEN) return false;
-    this.sendFrame(live.ws, { type: 'turn.abort', attemptId });
-    return true;
+    if (!live.confirmsAbort) {
+      this.sendFrame(live.ws, { type: 'turn.abort', attemptId });
+      return false;
+    }
+    return this.sendRpc<boolean>(nodeId, 'turn.abort', { attemptId }, 12_000).catch(() => false);
+  }
+
+  private ackSettled(ws: WebSocket, attemptId: string) {
+    // A live Promise resolves before the registry commits the result. If the
+    // workbench exits first, the executor must still have its durable receipt.
+    setImmediate(() => {
+      if (this.db.sqlite.isOpen && this.db.sqlite.prepare(
+        "SELECT 1 FROM v2_dispatch_attempts WHERE id = ? AND status IN ('succeeded','failed','timed_out','late_ignored')"
+      ).get(attemptId)) this.sendFrame(ws, { type: 'turn.ack', attemptId });
+    });
   }
 
   public async reconcileAttempt(nodeId: string, attemptId: string): Promise<ReconcileResult> {

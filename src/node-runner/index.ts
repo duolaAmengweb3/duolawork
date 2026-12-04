@@ -10,12 +10,14 @@ import tls from 'node:tls';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
-import { AcpStdioDriver } from '../server/drivers/acp-driver.js';
+import { AcpStdioDriver, resolveDefaultAcpArgs } from '../server/drivers/acp-driver.js';
+import { discoverLocalAgents } from '../server/discovery.js';
 import { ClaudeCliDriver } from '../server/drivers/claude-cli-driver.js';
 import { CodexAppServerDriver, resolveLocalProxyEnv } from '../server/drivers/codex-driver.js';
 import { MockDriver } from '../server/drivers/mock-driver.js';
 import {
   redactSecrets,
+  requireTurnReply,
   SPACE_TOOL_NAMES,
   type AgentDriver,
   type DynamicToolDefinition,
@@ -44,6 +46,7 @@ interface OutboxEntry {
   providerUsage?: TurnExecutionResult['providerUsage'];
   errorMessage?: string;
   createdAt: number;
+  state?: 'started' | 'acked';
 }
 
 export interface NodeRunnerConfig {
@@ -78,7 +81,7 @@ export class DuolaWorkNodeRunner {
   private readonly pendingToolCalls = new Map<string, { frame: Record<string, unknown>; sent: boolean; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private readonly activeMcpAttempts = new Map<
     string,
-    { token: string; tools: DynamicToolDefinition[]; delivery?: ChatImageDelivery }
+    { token: string; tools: DynamicToolDefinition[]; delivery?: ChatImageDelivery; expiry?: NodeJS.Timeout }
   >();
   private loopbackMcpServer: http.Server | null = null;
   private loopbackMcpPort: number | null = null;
@@ -169,7 +172,7 @@ export class DuolaWorkNodeRunner {
       pending.reject(new Error('NODE_STOPPED'));
     }
     this.pendingToolCalls.clear();
-    this.activeMcpAttempts.clear();
+    for (const id of this.activeMcpAttempts.keys()) this.clearMcp(id);
     if (this.loopbackMcpServer) {
       try {
         this.loopbackMcpServer.close();
@@ -187,6 +190,38 @@ export class DuolaWorkNodeRunner {
       }
       this.ws = null;
     }
+  }
+
+  public async close(): Promise<void> {
+    this.stop();
+    await Promise.allSettled([...this.drivers.values()].map(driver => driver.close?.()));
+  }
+
+  private clearMcp(id: string) {
+    clearTimeout(this.activeMcpAttempts.get(id)?.expiry);
+    this.activeMcpAttempts.delete(id);
+  }
+
+  private turnMcpServers(msg: any, member: MemberRecord): McpHttpServerConfig[] {
+    if (msg.readOnly || msg.workspaceOnly) return [];
+    const servers: McpHttpServerConfig[] = Array.isArray(msg.mcpServers) ? [...msg.mcpServers] : [];
+    const tools = Array.isArray(msg.dynamicTools)
+      ? msg.dynamicTools.filter((tool: DynamicToolDefinition) => SPACE_TOOL_NAMES.has(tool.name)) : [];
+    const id = typeof msg.attemptId === 'string' ? msg.attemptId : '';
+    if (!id || !this.loopbackMcpPort || !tools.length || !['acp-stdio', 'claude-cli'].includes(member.driverKind)) return servers;
+    let active = this.activeMcpAttempts.get(id);
+    if (!active) {
+      active = { token: randomUUID().replace(/-/g, ''), tools };
+      this.activeMcpAttempts.set(id, active);
+    }
+    clearTimeout(active.expiry);
+    if (!this.runningAttempts.has(id)) {
+      active.expiry = setTimeout(() => this.clearMcp(id), 60_000);
+      active.expiry.unref();
+    }
+    servers.push({ name: 'duolawork-space', url: `http://127.0.0.1:${this.loopbackMcpPort}/mcp/${encodeURIComponent(id)}`,
+      headers: { Authorization: 'Bearer ' + active.token } });
+    return servers;
   }
 
   private async ensureLoopbackMcpServer(): Promise<void> {
@@ -452,6 +487,7 @@ export class DuolaWorkNodeRunner {
       this.send({
         type: 'node.hello',
         resumesToolCalls: true,
+        confirmsAbort: true,
         name: this.config.name,
         kind: this.config.kind,
         platform: process.platform,
@@ -467,6 +503,7 @@ export class DuolaWorkNodeRunner {
       this.pingTimer = setInterval(() => {
         if (this.ws?.readyState === WebSocket.OPEN) {
           this.send({ type: 'node.ping', ts: Date.now(), activeAttempts: [...this.runningAttempts.keys()] });
+          this.flushOutbox();
         }
       }, 15_000);
       this.pingTimer.unref?.();
@@ -565,7 +602,9 @@ export class DuolaWorkNodeRunner {
 
     if (type === 'turn.ack') {
       const attemptId = String(msg.attemptId || '');
-      if (attemptId && this.outbox.delete(attemptId)) {
+      const entry = this.outbox.get(attemptId);
+      if (entry && !entry.state) {
+        this.outbox.set(attemptId, { attemptId, ok: entry.ok, createdAt: entry.createdAt, state: 'acked' });
         this.saveOutbox();
       }
       return;
@@ -634,11 +673,13 @@ export class DuolaWorkNodeRunner {
         const ensured = await driver.ensureSession({
           member,
           scopeKey: String(msg.scopeKey || ''),
-          cwd: String(msg.cwd || os.tmpdir()),
+          cwd: this.workingDirectory(msg.cwd, msg.scopeKey),
+          readOnly: msg.readOnly === true,
+          workspaceOnly: msg.workspaceOnly === true,
           existingNativeSessionId: msg.existingNativeSessionId ?? null,
           existingBridgeMeta: msg.existingBridgeMeta ?? null,
           dynamicTools: Array.isArray(msg.dynamicTools) ? msg.dynamicTools : [],
-          mcpServers: Array.isArray(msg.mcpServers) ? (msg.mcpServers as McpHttpServerConfig[]) : []
+          mcpServers: this.turnMcpServers(msg, member)
         });
         this.send({ type: 'rpc.result', reqId, ok: true, result: ensured });
       } catch (err) {
@@ -650,11 +691,12 @@ export class DuolaWorkNodeRunner {
     if (type === 'turn.dispatch') {
       const attemptId = String(msg.attemptId || '');
       if (!attemptId) return;
+      if (this.runningAttempts.has(attemptId)) return;
 
       // Idempotent replay if already completed in local outbox!
       const cached = this.outbox.get(attemptId);
       if (cached) {
-        this.emitOutboxEntry(cached);
+        if (!cached.state) this.emitOutboxEntry(cached);
         return;
       }
 
@@ -670,28 +712,17 @@ export class DuolaWorkNodeRunner {
       }
 
       const driver = this.resolveDriver(member.driverKind);
-      this.runningAttempts.set(attemptId, { member, driver, cwd: String(msg.cwd || os.tmpdir()) });
+      const cwd = this.workingDirectory(msg.cwd, msg.scopeKey);
+      this.outbox.set(attemptId, { attemptId, ok: false, state: 'started', createdAt: Date.now() });
+      if (!this.saveOutbox()) {
+        this.outbox.delete(attemptId);
+        this.send({ type: 'turn.failed', attemptId, errorMessage: '执行节点无法持久化回执，回合尚未启动' });
+        return;
+      }
+      this.runningAttempts.set(attemptId, { member, driver, cwd });
 
       const dynamicTools: DynamicToolDefinition[] = Array.isArray(msg.dynamicTools) ? msg.dynamicTools : [];
-      const incomingMcpServers: McpHttpServerConfig[] = Array.isArray(msg.mcpServers)
-        ? (msg.mcpServers as McpHttpServerConfig[])
-        : [];
-      const effectiveMcpServers: McpHttpServerConfig[] = [...incomingMcpServers];
-
-      const spaceToolsForMcp = dynamicTools.filter((t) => SPACE_TOOL_NAMES.has(t.name));
-      if (
-        (member.driverKind === 'acp-stdio' || member.driverKind === 'claude-cli') &&
-        spaceToolsForMcp.length > 0 &&
-        this.loopbackMcpPort
-      ) {
-        const mcpToken = randomUUID().replace(/-/g, '');
-        this.activeMcpAttempts.set(attemptId, { token: mcpToken, tools: spaceToolsForMcp });
-        effectiveMcpServers.push({
-          name: 'duolawork-space',
-          url: `http://127.0.0.1:${this.loopbackMcpPort}/mcp/${encodeURIComponent(attemptId)}`,
-          headers: { Authorization: `Bearer ${mcpToken}` }
-        });
-      }
+      const effectiveMcpServers = this.turnMcpServers(msg, member);
 
       const incomingImages: TurnImageAttachment[] = Array.isArray(msg.images)
         ? (msg.images as TurnImageAttachment[])
@@ -740,9 +771,12 @@ export class DuolaWorkNodeRunner {
       void runWithChatImages(driver,
           {
             attemptId,
+            allowEmptyReply: msg.allowEmptyReply === true,
             member,
             scopeKey: String(msg.scopeKey || ''),
-            cwd: String(msg.cwd || os.tmpdir()),
+            cwd,
+            readOnly: msg.readOnly === true,
+            workspaceOnly: msg.workspaceOnly === true,
             nativeSessionId: String(msg.nativeSessionId || ''),
             bridgeMeta: msg.bridgeMeta ?? null,
             prompt: promptWithImages,
@@ -779,8 +813,9 @@ export class DuolaWorkNodeRunner {
           }
         )
         .then((res) => {
+          if (!msg.allowEmptyReply) requireTurnReply(res.text);
           this.runningAttempts.delete(attemptId);
-          this.activeMcpAttempts.delete(attemptId);
+          this.clearMcp(attemptId);
           cleanupTempImages();
           this.recordAndEmitOutbox({
             attemptId,
@@ -795,7 +830,7 @@ export class DuolaWorkNodeRunner {
         })
         .catch((err) => {
           this.runningAttempts.delete(attemptId);
-          this.activeMcpAttempts.delete(attemptId);
+          this.clearMcp(attemptId);
           cleanupTempImages();
           this.recordAndEmitOutbox({
             attemptId,
@@ -810,9 +845,10 @@ export class DuolaWorkNodeRunner {
     if (type === 'turn.abort') {
       const attemptId = String(msg.attemptId || '');
       const running = this.runningAttempts.get(attemptId);
-      if (running) {
-        await running.driver.abortTurn(running.member, { id: attemptId } as any).catch(() => {});
-      }
+      const stopped = running
+        ? await running.driver.abortTurn(running.member, { id: attemptId } as any).catch(() => false)
+        : false;
+      if (msg.reqId) this.send({ type: 'rpc.result', reqId: msg.reqId, ok: true, result: stopped });
       return;
     }
 
@@ -825,6 +861,10 @@ export class DuolaWorkNodeRunner {
       }
       const cached = this.outbox.get(attemptId);
       if (cached) {
+        if (cached.state === 'acked') {
+          this.send({ type: 'rpc.result', reqId, ok: true, result: { state: 'not_found' } });
+          return;
+        }
         if (cached.ok) {
           this.send({
             type: 'rpc.result',
@@ -945,6 +985,17 @@ export class DuolaWorkNodeRunner {
     return d;
   }
 
+  private workingDirectory(cwd: unknown, scopeKey: unknown): string {
+    const requested = typeof cwd === 'string' ? cwd : os.tmpdir();
+    // The control plane's unbound-chat scratch path can be on another OS.
+    // Explicit shared directories still go to the requested native path.
+    if (requested.split(/[\\/]/).includes('duolawork-v2-workspaces')) {
+      const scope = String(scopeKey ?? 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
+      return path.join(os.tmpdir(), 'duolawork-node-workspaces', scope || 'default');
+    }
+    return requested;
+  }
+
   private recordAndEmitOutbox(entry: OutboxEntry): void {
     this.outbox.set(entry.attemptId, entry);
     this.saveOutbox();
@@ -980,7 +1031,7 @@ export class DuolaWorkNodeRunner {
         mutated = true;
         continue;
       }
-      this.emitOutboxEntry(entry);
+      if (!entry.state) this.emitOutboxEntry(entry);
     }
     if (mutated) this.saveOutbox();
   }
@@ -992,21 +1043,28 @@ export class DuolaWorkNodeRunner {
       const cutoff = Date.now() - OUTBOX_TTL_MS;
       for (const e of raw) {
         if (e?.attemptId && e.createdAt >= cutoff) {
-          this.outbox.set(e.attemptId, e);
+          this.outbox.set(e.attemptId, e.state === 'started'
+            ? { attemptId: e.attemptId, ok: false, createdAt: e.createdAt,
+                errorMessage: '节点进程重启时该轮尚未生成回执，原回合不会自动重做' }
+            : e);
         }
       }
     } catch {
-      // ignore corrupted outbox
+      throw new Error('执行节点回执文件无法读取，已停止以避免重复运行');
     }
   }
 
-  private saveOutbox(): void {
-    if (!this.outboxPath) return;
+  private saveOutbox(): boolean {
+    if (!this.outboxPath) return true;
+    const temporary = this.outboxPath + '.tmp';
     try {
       fs.mkdirSync(path.dirname(this.outboxPath), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(this.outboxPath, JSON.stringify([...this.outbox.values()], null, 2), { mode: 0o600 });
+      fs.writeFileSync(temporary, JSON.stringify([...this.outbox.values()]), { mode: 0o600, flush: true });
+      fs.renameSync(temporary, this.outboxPath);
+      return true;
     } catch {
-      // ignore outbox persistence errors
+      console.error('[duolawork-node] unable to persist outbox');
+      return false;
     }
   }
 
@@ -1129,7 +1187,7 @@ async function runCliIfMain(): Promise<void> {
     const nameIdx = args.indexOf('--name');
     const kindIdx = args.indexOf('--kind');
     const serverUrl = (serverIdx >= 0 ? args[serverIdx + 1] : '').replace(/\/+$/, '');
-    const code = codeIdx >= 0 ? args[codeIdx + 1] : '';
+    const code = args.includes('--code-stdin') ? fs.readFileSync(0, 'utf8').trim() : codeIdx >= 0 ? args[codeIdx + 1] : '';
     const name = nameIdx >= 0 ? args[nameIdx + 1] : os.hostname();
     const kind = kindIdx >= 0 && args[kindIdx + 1] === 'cloud' ? 'cloud' : 'local';
     if (!serverUrl || !code) {
@@ -1154,7 +1212,22 @@ async function runCliIfMain(): Promise<void> {
       allowWorkspaceBrowse: kind === 'local',
       allowedWorkspaceRoots: kind === 'local' ? [os.homedir()] : [],
       outboxPath: path.join(path.dirname(configPath), 'outbox.json'),
-      members: []
+      members: args.includes('--discover') ? discoverLocalAgents({ probeAuth: false }).candidates
+        .flatMap((candidate): NodeHelloMember[] => {
+          if (!candidate.binaryPath || kind === 'cloud' && candidate.id === 'claude') return [];
+          const driver = candidate.driverKind as NodeHelloMember['localDriverKind'];
+          return [{
+            id: data.node.id + '_' + candidate.id,
+            name: `${data.node.name} · ${candidate.binaryName}`,
+            platformId: candidate.platformId,
+            localDriverKind: driver,
+            status: candidate.status === 'ready' ? 'ready' : 'auth_required',
+            statusMessage: candidate.hint,
+            capabilities: { supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: true, maxConcurrentRuns: 1 },
+            config: { command: candidate.binaryPath,
+              ...(driver === 'acp-stdio' ? { args: resolveDefaultAcpArgs(candidate.binaryPath) } : {}) }
+          }];
+        }) : []
     };
     fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 });
     fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
@@ -1189,8 +1262,7 @@ async function runCliIfMain(): Promise<void> {
   for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     process.on(sig, () => {
       if (companionTimer) clearInterval(companionTimer);
-      runner.stop();
-      process.exit(0);
+      void runner.close().finally(() => process.exit(0));
     });
   }
 }

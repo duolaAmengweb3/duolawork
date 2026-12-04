@@ -135,7 +135,11 @@ export function MembersUsagePage({
     code: string;
     expiresAt: string;
     kind: 'cloud' | 'local';
+    origin: string;
   } | null>(null);
+  const [desktopTunnels, setDesktopTunnels] = useState<Array<{ host: string; remotePort: number }> | null>(null);
+  const [sshHost, setSshHost] = useState('');
+  const [sshPort, setSshPort] = useState('18780');
   const [loginMagicInfo, setLoginMagicInfo] = useState<{ code: string; expiresAt: string } | null>(null);
   const [query, setQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'attention'>('all');
@@ -159,6 +163,14 @@ export function MembersUsagePage({
     views.peek('/api/v2/settings/companion-keepalive') ? 'ready' : 'loading'
   );
   const [keepaliveError, setKeepaliveError] = useState<string>('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch('/api/v2/nodes/desktop-ssh', { signal: controller.signal }).then(async res => {
+      if (res.ok) setDesktopTunnels((await res.json()).tunnels);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   const loadDiscover = useMemo(
     () => async () => {
@@ -304,7 +316,7 @@ export function MembersUsagePage({
     }
   };
 
-  const handleGenerateNodePair = async (kind: 'cloud' | 'local') => {
+  const handleGenerateNodePair = async (kind: 'cloud' | 'local', origin = window.location.origin) => {
     setError('');
     const res = await fetch('/api/v2/nodes/pair-code', {
       method: 'POST',
@@ -316,8 +328,30 @@ export function MembersUsagePage({
       setError(data.message || L('生成节点配对码失败', 'Failed to generate pairing code'));
       return;
     }
-    setNodePairInfo({ code: data.code, expiresAt: data.expiresAt, kind });
+    setNodePairInfo({ code: data.code, expiresAt: data.expiresAt, kind, origin });
     toast.success(L('已生成 5 分钟有效的节点配对码', 'Generated 5-min node pairing code'));
+  };
+
+  const connectDesktopNode = async () => {
+    try {
+      const remotePort = Number(sshPort);
+      const res = await fetch('/api/v2/nodes/desktop-ssh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: sshHost.trim(), remotePort })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || data.error);
+      setDesktopTunnels(data.tunnels);
+      await handleGenerateNodePair('cloud', `http://127.0.0.1:${remotePort}`);
+    } catch (error) {
+      setError((error as Error).message);
+    }
+  };
+
+  const removeDesktopTunnel = async (host: string) => {
+    const res = await fetch('/api/v2/nodes/desktop-ssh?' + new URLSearchParams({ host }), { method: 'DELETE' });
+    if (res.ok) setDesktopTunnels((await res.json()).tunnels);
   };
 
   const handleRevokeNode = async (nodeId: string) => {
@@ -415,7 +449,7 @@ export function MembersUsagePage({
     'acp-stdio': L('本机 ACP', 'Local ACP'),
     'claude-cli': L('本机 Claude Code', 'Local Claude Code'),
     'remote-node': L('跨机节点', 'Remote Node'),
-    'remote-bridge': L('远端桥接', 'Remote Bridge'),
+    'remote-bridge': L('历史兼容桥接', 'Legacy bridge'),
     'webhook-bot': 'Webhook',
     mock: L('模拟运行端', 'Mock Runtime')
   };
@@ -629,8 +663,7 @@ export function MembersUsagePage({
                           'codex-app-server',
                           'claude-cli',
                           'acp-stdio',
-                          'webhook-bot',
-                          'remote-bridge'
+                          'webhook-bot'
                         ] as DriverKind[]
                       ).map((dk) => (
                         <Button
@@ -691,7 +724,7 @@ export function MembersUsagePage({
             <div>
               <FrameTitle className="flex items-center gap-1.5 text-[13px]">
                 <Sparkles size={14} className="text-blue-500" />
-                <span>{t('discoverTitle')}</span>
+                <span>{L('本机 CLI 自动发现', 'Discover local CLIs')}</span>
               </FrameTitle>
               <FrameDescription className="text-[11.5px]">{t('discoverDesc')}</FrameDescription>
             </div>
@@ -1069,13 +1102,13 @@ export function MembersUsagePage({
               <div className="min-w-0">
                 <FrameTitle className="flex items-center gap-1.5 text-[13px]">
                   <Server size={14} className="text-muted-foreground" />
-                  <span>{L('执行节点', 'Execution Nodes')}</span>
+                  <span>{L('跨机执行节点', 'Cross-machine execution nodes')}</span>
                 </FrameTitle>
                 <FrameDescription className="text-[11.5px]">
-                  {L('接入 VPS 或个人电脑节点运行本地 Agent', 'Pair VPS or local machine nodes to run Agents')}
+                  {L('用 node-runner 云端配对，或从桌面版通过 SSH 直连 VPS', 'Pair a node-runner in the cloud or connect to a VPS over SSH')}
                 </FrameDescription>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              {desktopTunnels === null && <div className="flex items-center gap-1.5 shrink-0">
                 <Button variant="outline" size="xs" onClick={() => void handleGenerateNodePair('cloud')}>
                   <Server size={11} />
                   <span>VPS</span>
@@ -1084,9 +1117,37 @@ export function MembersUsagePage({
                   <Laptop size={11} />
                   <span>{L('本机', 'Local')}</span>
                 </Button>
-              </div>
+              </div>}
             </FrameHeader>
             <FramePanel className="overflow-hidden p-0">
+              {desktopTunnels !== null && (
+                <div className="space-y-2 border-b border-border px-4 py-3 text-xs">
+                  <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+                    event.preventDefault();
+                    void connectDesktopNode();
+                  }}>
+                    <label className="flex min-w-32 flex-1 flex-col gap-1">
+                      {L('SSH 主机别名', 'SSH host alias')}
+                      <Input nativeInput required value={sshHost} onChange={event => setSshHost(event.target.value)} />
+                    </label>
+                    <label className="flex w-24 flex-col gap-1">
+                      {L('远端端口', 'Remote port')}
+                      <Input nativeInput type="number" min={1024} max={65535} value={sshPort}
+                        onChange={event => setSshPort(event.target.value)} />
+                    </label>
+                    <Button type="submit" size="xs" variant="outline">{L('直连并生成配对码', 'Connect and pair')}</Button>
+                  </form>
+                  <p className="text-muted-foreground">{L('使用已验证主机密钥的 SSH 别名，并在 VPS 执行配对命令。', 'Use a trusted SSH host alias and run the pairing command on the VPS.')}</p>
+                  {desktopTunnels.map(tunnel => (
+                    <div className="flex items-center justify-between" key={tunnel.host}>
+                      <span>{tunnel.host}:{tunnel.remotePort}</span>
+                      <Button type="button" size="xs" variant="ghost" onClick={() => void removeDesktopTunnel(tunnel.host)}>
+                        {L('关闭通道', 'Close tunnel')}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
               {nodePairInfo && (
                 <div className="border-b border-border bg-info/6 px-4 py-3 text-xs">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -1101,11 +1162,7 @@ export function MembersUsagePage({
                       variant="outline"
                       size="xs"
                       onClick={() => {
-                        const origin =
-                          typeof window !== 'undefined'
-                            ? window.location.origin
-                            : 'https://work.manyaitool.com';
-                        const cmd = `node dist/node-runner/index.mjs pair --server ${origin} --code ${nodePairInfo.code} --kind ${nodePairInfo.kind}`;
+                        const cmd = `node dist/node-runner/index.mjs pair --server ${nodePairInfo.origin} --code ${nodePairInfo.code} --kind ${nodePairInfo.kind} --discover`;
                         void navigator.clipboard?.writeText(cmd);
                         toast.success(L('已复制节点配对命令', 'Copied pairing command'));
                       }}
@@ -1115,7 +1172,7 @@ export function MembersUsagePage({
                     </Button>
                   </div>
                   <code className="block break-all font-mono text-[11px] text-muted-foreground">
-                    {`node dist/node-runner/index.mjs pair --server ${typeof window !== 'undefined' ? window.location.origin : 'https://work.manyaitool.com'} --code ${nodePairInfo.code} --kind ${nodePairInfo.kind}`}
+                    {`node dist/node-runner/index.mjs pair --server ${nodePairInfo.origin} --code ${nodePairInfo.code} --kind ${nodePairInfo.kind} --discover`}
                   </code>
                 </div>
               )}

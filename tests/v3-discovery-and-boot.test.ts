@@ -243,7 +243,8 @@ test('DW3-03: EmptyThreadWelcome scenarios, bilingual i18n toggle persistence, t
     // 5. Open Members & Usage page -> verify BYOS Discovery & Companion Keepalive switches (default OFF) & toggle back to Chinese
     await sidebar.getByRole('button', { name: /^Members & Usage/ }).click();
     await page.getByTestId('byos-discovery-card').waitFor();
-    await page.getByText('Auto-Discover Local Agents (BYOS)').waitFor();
+    await page.getByText('Discover local CLIs', { exact: true }).waitFor();
+    await page.getByText('Cross-machine execution nodes', { exact: true }).waitFor();
 
     await page.getByTestId('companion-keepalive-card').waitFor();
     const deepseekSwitch = page.getByTestId('keepalive-toggle-deepseek');
@@ -266,7 +267,7 @@ test('DW3-03: EmptyThreadWelcome scenarios, bilingual i18n toggle persistence, t
 
     await page.getByTestId('locale-toggle').click();
     await page.getByRole('heading', { name: '成员与用量统计' }).waitFor();
-    await page.getByText('本机 Agent 一键发现').waitFor();
+    await page.getByText('本机 CLI 自动发现', { exact: true }).waitFor();
   } finally {
     await browser.close();
     await app.close();

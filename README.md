@@ -139,11 +139,17 @@ DUOLAWORK_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
   DUOLAWORK_NOTARY_PROFILE=duolawork-notary npm run package:dmg
 
 # Pair an outbound execution node against a self-hosted Cloud Control Plane
-node dist/node-runner/index.mjs pair --server https://your-cloud-domain --code <PAIR_CODE> --kind local
+node dist/node-runner/index.mjs pair --server https://your-cloud-domain --code <PAIR_CODE> --kind local --discover
 node dist/node-runner/index.mjs
 ```
 
 </details>
+
+### Connect execution runtimes
+
+Use **Discover local CLIs** in Members & Usage for agents installed on the same machine as DuolaWork. For another machine, run the built node runner there and use the pairing command from **Cross-machine execution nodes**.
+
+On the desktop app, enter a trusted OpenSSH host alias and a free remote port. Run the generated pairing command on that host and keep the node runner running there. Its control-plane address is the remote loopback address, and the desktop app restores the SSH tunnel on startup. The tunnel forwards the pairing and authenticated node WebSocket endpoints. Existing legacy bridges appear as compatibility connections.
 
 ### Remote WorkMate checks and reviews
 

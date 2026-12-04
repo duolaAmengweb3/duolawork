@@ -5,9 +5,11 @@ import path from 'node:path';
 import type { DispatchAttemptRecord, MemberRecord, ProviderUsageMetrics } from '../../shared/types.js';
 import { compareNodeVersionDesc } from '../db.js';
 import { JsonRpcStdioClient } from './jsonrpc-stdio.js';
+import { IdleRpcPool } from './idle-rpc-pool.js';
 import {
   emptyUnobservableUsage,
   redactSecrets,
+  requireTurnReply,
   sanitizeToolSummary,
   type AgentDriver,
   type EnsuredSession,
@@ -127,7 +129,18 @@ export class CodexAppServerDriver implements AgentDriver {
   public readonly kind = 'codex-app-server' as const;
   private readonly activeTurns = new Map<string, ActiveCodexTurn>();
   // Retain unmaterialized session RPC clients until their first turn completes!
-  private readonly preparedSessionClients = new Map<string, JsonRpcStdioClient>();
+  private readonly preparedSessionClients = new IdleRpcPool<{ rpc: JsonRpcStdioClient }>();
+
+  private clientKey(input: SessionBindingInput, sessionId: string) {
+    return JSON.stringify([input.member.id, this.resolveBinary(input.member), input.member.config.args,
+      input.scopeKey, input.cwd, Boolean(input.readOnly), Boolean(input.workspaceOnly),
+      toolsetSignature(input.dynamicTools ?? []), sessionId]);
+  }
+
+  public async close(): Promise<void> {
+    await Promise.allSettled([this.preparedSessionClients.close(),
+      ...[...this.activeTurns.values()].map(({ rpc }) => rpc.stop())]);
+  }
 
   private resolveBinary(member: MemberRecord): string {
     const configured = typeof member.config.command === 'string' ? member.config.command : '';
@@ -235,8 +248,10 @@ export class CodexAppServerDriver implements AgentDriver {
     const compatible = input.existingBridgeMeta?.codexToolset === codexToolset ||
       (!input.existingBridgeMeta?.codexToolset && dynamicTools.length === 0);
     if (input.existingNativeSessionId && compatible) {
-      const prepared = this.preparedSessionClients.get(input.existingNativeSessionId);
-      if (prepared && !prepared.isClosed) {
+      const key = this.clientKey(input, input.existingNativeSessionId);
+      const prepared = this.preparedSessionClients.take(key);
+      if (prepared) {
+        this.preparedSessionClients.put(key, prepared);
         return { nativeSessionId: input.existingNativeSessionId, resumed: true, bridgeMeta };
       }
       const rpc = await this.openInitializedClient(input.member, input.cwd);
@@ -248,7 +263,7 @@ export class CodexAppServerDriver implements AgentDriver {
           sandbox: input.readOnly ? 'read-only' : input.workspaceOnly ? 'workspace-write' : 'danger-full-access'
         });
         const id = String(resumed?.thread?.id || input.existingNativeSessionId);
-        this.preparedSessionClients.set(id, rpc);
+        this.preparedSessionClients.put(this.clientKey(input, id), { rpc });
         return { nativeSessionId: id, resumed: true, bridgeMeta };
       } catch {
         await rpc.stop();
@@ -266,7 +281,7 @@ export class CodexAppServerDriver implements AgentDriver {
       });
       const id = String(created?.thread?.id || '');
       if (!id) throw new Error('Codex app-server 未返回 thread.id');
-      this.preparedSessionClients.set(id, rpc);
+      this.preparedSessionClients.put(this.clientKey(input, id), { rpc });
       return { nativeSessionId: id, resumed: false, bridgeMeta };
     } catch (err) {
       await rpc.stop();
@@ -293,10 +308,7 @@ export class CodexAppServerDriver implements AgentDriver {
 
     let sessionId = input.nativeSessionId;
     let sessionReset = false;
-    let rpc = this.preparedSessionClients.get(sessionId);
-    if (rpc) {
-      this.preparedSessionClients.delete(sessionId);
-    }
+    let rpc = this.preparedSessionClients.take(this.clientKey(input, sessionId))?.rpc;
     if (!rpc || rpc.isClosed) {
       rpc = await this.openInitializedClient(input.member, input.cwd);
       try {
@@ -319,12 +331,14 @@ export class CodexAppServerDriver implements AgentDriver {
       }
     }
 
+    let reusable = false;
     let turnId: string | null = null;
     const finalChunks = new Map<string, string>();
     const progress = progressOnOutput(onEvent);
     let streamedDeltaText = '';
     let latestAgentText = '';
     let modelRequests = 0;
+    let usageBaseline: Record<string, number> | null = null;
     let lastCumulative: Record<string, number> | null = null;
     let lastSingleUsage: Record<string, number> | null = null;
 
@@ -337,7 +351,12 @@ export class CodexAppServerDriver implements AgentDriver {
         lastSingleUsage = lastObj;
       }
       if (totalObj && typeof totalObj.inputTokens === 'number') {
-        lastCumulative = { ...totalObj };
+        if (!usageBaseline && typeof lastObj?.inputTokens === 'number') {
+          usageBaseline = Object.fromEntries(Object.entries(totalObj).map(([field, amount]) =>
+            [field, Number(amount) - Number(lastObj[field] ?? 0)]));
+        }
+        lastCumulative = Object.fromEntries(Object.entries(totalObj).map(([field, amount]) =>
+          [field, Number(amount) - (usageBaseline?.[field] ?? 0)]));
       }
     };
 
@@ -447,7 +466,8 @@ export class CodexAppServerDriver implements AgentDriver {
       };
 
       rpc.on('notification', handleNotif);
-      rpc.once('closed', (err) => finishReject(err));
+      const onClosed = (err: Error) => finishReject(err);
+      rpc.once('closed', onClosed);
 
       const timer = setTimeout(() => {
         finishReject(new Error('Codex 原生回合超时'));
@@ -483,6 +503,7 @@ export class CodexAppServerDriver implements AgentDriver {
       } finally {
         clearTimeout(timer);
         rpc.off('notification', handleNotif);
+        rpc.off('closed', onClosed);
       }
 
       const finalText =
@@ -490,10 +511,13 @@ export class CodexAppServerDriver implements AgentDriver {
           ? [...finalChunks.values()].join('\n\n').trim()
           : (latestAgentText || streamedDeltaText).trim();
 
+      const images = [...generatedImages.values()];
+      if (!input.allowEmptyReply) requireTurnReply(finalText, images);
       const usage = computeCodexUsage(modelRequests, lastCumulative, lastSingleUsage);
+      reusable = true;
       return {
         text: finalText,
-        ...(generatedImages.size ? { generatedImages: [...generatedImages.values()] } : {}),
+        ...(images.length ? { generatedImages: images } : {}),
         bridgeMeta: { ...input.bridgeMeta, codexToolset: toolsetSignature(input.dynamicTools ?? []) },
         nativeSessionId: sessionId,
         nativeTurnId: turnId,
@@ -502,7 +526,9 @@ export class CodexAppServerDriver implements AgentDriver {
       };
     } finally {
       this.activeTurns.delete(input.attemptId);
-      await rpc.stop();
+      rpc.onRequest = undefined;
+      if (reusable) this.preparedSessionClients.put(this.clientKey(input, sessionId), { rpc });
+      else await rpc.stop();
     }
   }
 

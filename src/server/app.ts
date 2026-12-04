@@ -31,7 +31,8 @@ import { TaskEngine } from './tasks-fsm.js';
 import { ThreadEngine } from './threads.js';
 import { WorktreeManager } from './worktrees.js';
 import { WorkMateEngine } from './workmates.js';
-import { redactSecrets } from './drivers/types.js';
+import { EMPTY_TURN_REPLY, redactSecrets } from './drivers/types.js';
+import { DesktopNodeTunnels, desktopTunnelConfig } from './desktop-node-tunnels.js';
 import {
   isExcludedClaudeVps,
   normalizeCompanionKeepalive,
@@ -71,6 +72,8 @@ export class DuolaWorkApp {
   public readonly db: DuolaWorkDatabase;
   public readonly auth: CloudAuthManager;
   public readonly nodeHub: ExecutionNodeHub;
+  private readonly desktopNodeTunnels: DesktopNodeTunnels;
+  private desktopNodeTunnelsEnabled = false;
   public readonly artifacts: ArtifactStore;
   public readonly sandbox: AuthSandbox;
   public readonly handoff: HandoffEngine;
@@ -125,6 +128,7 @@ export class DuolaWorkApp {
     this.db = new DuolaWorkDatabase(dbPath);
     this.auth = new CloudAuthManager(this.db, options.auth);
     this.nodeHub = new ExecutionNodeHub(this.db, this.auth);
+    this.desktopNodeTunnels = new DesktopNodeTunnels(this.db, this.nodeHub);
     this.artifacts = new ArtifactStore(this.db);
     this.sandbox = new AuthSandbox(this.db);
     this.handoff = new HandoffEngine(this.db);
@@ -228,7 +232,7 @@ export class DuolaWorkApp {
         return;
       }
       const now = new Date().toISOString();
-      if (payload.ok) {
+      if (payload.ok && (att.targetKind !== 'thread_message' || payload.text?.trim())) {
         const usage: ThreeTierUsage = {
           workbenchDispatches: att.usage.workbenchDispatches || 1,
           nativeTurns: 1,
@@ -258,7 +262,7 @@ export class DuolaWorkApp {
              SET status = 'failed', slot_held = 0, error_message = ?, settled_at = ?
              WHERE id = ?`
           )
-          .run(payload.errorMessage || '节点重放回执失败', now, payload.attemptId);
+          .run(payload.ok ? EMPTY_TURN_REPLY : payload.errorMessage || '节点重放回执失败', now, payload.attemptId);
       }
       this.threads.syncReconciledThreadTurns();
       void this.tasks.reconcileInFlightTaskRuns().catch(() => {});
@@ -1141,6 +1145,12 @@ export class DuolaWorkApp {
       server.once('error', reject);
       server.listen(port, host, () => resolve());
     });
+    const boundAddress = server.address();
+    this.desktopNodeTunnelsEnabled = Boolean(!this.auth.isAuthRequired() && boundAddress && typeof boundAddress !== 'string' &&
+      boundAddress.address === '127.0.0.1');
+    if (this.desktopNodeTunnelsEnabled) {
+      await this.desktopNodeTunnels.start((req, res) => void this.handleHttp(req, res));
+    }
 
     if (!this.sseKeepaliveTimer) {
       this.sseKeepaliveTimer = setInterval(() => {
@@ -1237,7 +1247,9 @@ export class DuolaWorkApp {
     this.workmates.close();
     this.scheduler.stop();
     this.registry.cancelAllActiveAttempts('SHUTDOWN');
+    this.desktopNodeTunnels.close();
     this.nodeHub.close();
+    await this.registry.close();
     if (this.httpServer) {
       const srv = this.httpServer;
       this.httpServer = null;
@@ -1397,7 +1409,21 @@ export class DuolaWorkApp {
 
       // Execution Nodes Management APIs
       if (pathname === '/api/v2/nodes' && method === 'GET') {
-        sendJson(res, 200, { nodes: this.nodeHub.listNodes() });
+        sendJson(res, 200, { nodes: this.nodeHub.listNodes(), desktopSsh: this.desktopNodeTunnelsEnabled });
+        return;
+      }
+
+      if (pathname === '/api/v2/nodes/desktop-ssh') {
+        if (!this.desktopNodeTunnelsEnabled) return sendJson(res, 404, { error: '仅支持本机桌面端的 SSH 直连' });
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          this.desktopNodeTunnels.put(desktopTunnelConfig(body.host, body.remotePort));
+        } else if (method === 'DELETE') {
+          this.desktopNodeTunnels.remove(url.searchParams.get('host') ?? '');
+        } else if (method !== 'GET') {
+          return sendJson(res, 405, { error: '请求方法不支持' });
+        }
+        sendJson(res, 200, { tunnels: this.desktopNodeTunnels.list() });
         return;
       }
 
