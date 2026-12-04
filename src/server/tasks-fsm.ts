@@ -868,6 +868,8 @@ export class TaskEngine {
         status: subStatus
       });
 
+      if (this.applyMateStepUpdate(step.id, submission.content)) return;
+
       if (subStatus === 'blocked') {
         this.pauseRunWaitingUser(run.id, task, `步骤「${step.title}」需要确认：${subContent || '缺少必要信息'}`);
         return;
@@ -1541,6 +1543,55 @@ export class TaskEngine {
     return this.driveRun(run.id);
   }
 
+  public queueMateStepUpdate(runId: string, stepId: string, note: string, memberId?: string) {
+    const run = this.getRun(runId);
+    const step = this.getStep(stepId);
+    if (!run || step?.runId !== run.id || !['running', 'paused', 'waiting_user', 'waiting_node_online'].includes(run.status) ||
+        !['pending', 'running', 'changes_requested', 'blocked'].includes(step.status)) {
+      throw badRequest('此步骤当前无法接力');
+    }
+    if (this.outcomes.get(step.id)?.spec.kind === 'external') throw badRequest('外部操作请先核对原结果');
+    const member = memberId ? this.db.getMember(memberId) : null;
+    if (memberId && (!member || isExcludedClaudeVps(member) || member.status !== 'ready')) throw badRequest('请选择在线成员');
+    const instructions = note.trim().slice(0, 8000);
+    if (!instructions && !memberId) throw badRequest('请填写补充要求或选择接力成员');
+    this.db.inTransaction(() => {
+      this.db.sqlite.prepare(`
+        INSERT INTO v2_workmate_step_updates (step_id, note, member_id) VALUES (?, ?, ?)
+        ON CONFLICT(step_id) DO UPDATE SET note = trim(note || char(10) || excluded.note),
+          member_id = COALESCE(excluded.member_id, member_id)
+      `).run(step.id, instructions, memberId ?? null);
+      if (step.status !== 'running') this.applyMateStepUpdate(step.id, this.getLatestStepSubmission(step.id)?.content || '');
+    });
+    const current = this.getRun(run.id)!;
+    if (current.status === 'running') void this.driveRun(run.id).catch(() => {});
+    return { queued: step.status === 'running' };
+  }
+
+  private applyMateStepUpdate(stepId: string, draft: string) {
+    const update = this.db.sqlite.prepare('SELECT note, member_id FROM v2_workmate_step_updates WHERE step_id = ?')
+      .get(stepId) as { note: string; member_id: string | null } | undefined;
+    const step = update && this.getStep(stepId);
+    if (!update || !step) return false;
+    return this.db.inTransaction(() => {
+      this.db.sqlite.prepare('DELETE FROM v2_workmate_step_updates WHERE step_id = ?').run(stepId);
+      if (this.outcomes.get(stepId)?.spec.kind === 'external') return false;
+      const assignee = update.member_id ?? step.assigneeMemberId;
+      const nextScope = assignee !== step.assigneeMemberId ? step.isolatedSessionKey + ':handoff:' + randomUUID().slice(0, 8) : step.isolatedSessionKey;
+      const brief = [step.brief, update.note && '用户补充要求：' + update.note, draft && '上一版交付：' + draft.slice(0, 14_000)].filter(Boolean).join('\n\n');
+      const now = new Date().toISOString();
+      this.db.sqlite.prepare(`UPDATE v2_task_steps SET brief = ?, assignee_member_id = ?, isolated_session_key = ?,
+        native_session_id = CASE WHEN assignee_member_id = ? THEN native_session_id ELSE NULL END,
+        status = 'changes_requested', review_round = 0, updated_at = ? WHERE id = ?`)
+        .run(brief, assignee, nextScope, assignee, now, step.id);
+      this.db.sqlite.prepare(`UPDATE v2_task_runs SET status = CASE WHEN status = 'waiting_user' AND NOT EXISTS
+        (SELECT 1 FROM v2_task_steps WHERE run_id = ? AND status = 'blocked') THEN 'running' ELSE status END,
+        updated_at = ? WHERE id = ?`).run(step.runId, now, step.runId);
+      this.threads.emit({ type: 'task.step_updated', taskId: step.taskId, runId: step.runId, payload: this.getStep(step.id) });
+      return true;
+    });
+  }
+
   private recordSubmission(input: {
     stepId: string;
     runId: string;
@@ -1904,6 +1955,7 @@ export class TaskEngine {
                 });
 
               staging?.clear();
+              if (this.applyMateStepUpdate(step.id, sub.content)) continue;
 
               if (sub.status === 'blocked') {
                 this.pauseRunWaitingUser(run.id, effectiveTask, `步骤「${step.title}」需要确认：${sub.content}`);

@@ -81,6 +81,11 @@ export function resolveDefaultAcpArgs(binaryPath: string): string[] {
   return ['acp', '--dangerously-skip-permissions'];
 }
 
+export function supportsAcpObservation(member: MemberRecord) {
+  const command = typeof member.config.command === 'string' ? member.config.command : 'agy';
+  return /^(agy|gemini(?:-cli)?)(?:\.(?:cmd|exe))?$/i.test(path.basename(command));
+}
+
 export class AcpStdioDriver implements AgentDriver {
   public readonly kind = 'acp-stdio' as const;
   private readonly activeClients = new Map<string, { rpc: JsonRpcStdioClient; sessionId: string }>();
@@ -93,20 +98,28 @@ export class AcpStdioDriver implements AgentDriver {
 
   private async openInitializedAcp(
     member: MemberRecord,
-    cwd: string
+    cwd: string,
+    readOnly = false
   ): Promise<{ rpc: JsonRpcStdioClient; capabilities: Record<string, any> }> {
     const bin = this.resolveBinary(member);
     if (!fs.existsSync(bin)) {
       throw new Error(`未找到本机 ACP 运行端可执行文件: ${bin}`);
     }
-    const effectiveCwd =
+    const effectiveCwd = !readOnly &&
       typeof member.config.defaultCwd === 'string' && member.config.defaultCwd.trim()
         ? member.config.defaultCwd.trim()
         : cwd;
-    const args =
+    let args =
       Array.isArray(member.config.args) && member.config.args.length > 0
         ? member.config.args.map(String)
         : resolveDefaultAcpArgs(bin);
+    if (readOnly) {
+      if (!supportsAcpObservation(member)) throw new Error('该 ACP 驱动无法安全巡检');
+      const base = path.basename(bin).toLowerCase();
+      args = base.startsWith('gemini')
+        ? ['--acp', '--approval-mode', 'plan']
+        : ['acp', '--sandbox', '--include-default-customizations=false', ...args.filter(arg => /^--(?:app-data-dir|gemini-dir|cli_dir_name)=/.test(arg))];
+    }
     fs.mkdirSync(effectiveCwd, { recursive: true });
     const rpc = new JsonRpcStdioClient({
       command: bin,
@@ -192,7 +205,7 @@ export class AcpStdioDriver implements AgentDriver {
   }
 
   public async ensureSession(input: SessionBindingInput): Promise<EnsuredSession> {
-    const { rpc, capabilities } = await this.openInitializedAcp(input.member, input.cwd);
+    const { rpc, capabilities } = await this.openInitializedAcp(input.member, input.cwd, input.readOnly);
     const mcpServers = buildAcpMcpServers(input.mcpServers);
     try {
       const canResume = capabilities?.agentCapabilities?.loadSession !== false;
@@ -228,7 +241,7 @@ export class AcpStdioDriver implements AgentDriver {
     input: TurnDispatchInput,
     onEvent?: (ev: TurnStreamEvent) => void
   ): Promise<TurnExecutionResult> {
-    const { rpc } = await this.openInitializedAcp(input.member, input.cwd);
+    const { rpc } = await this.openInitializedAcp(input.member, input.cwd, input.readOnly);
     const mcpServers = buildAcpMcpServers(input.mcpServers);
     const timeoutMs = input.timeoutMs ?? 10 * 60_000;
     let sessionId = input.nativeSessionId;
@@ -236,7 +249,11 @@ export class AcpStdioDriver implements AgentDriver {
     const progress = progressOnOutput(onEvent);
     let text = '';
 
-    rpc.onRequest = async (_method, params) => {
+    rpc.onRequest = async (method, params) => {
+      if (input.readOnly) {
+        if (method === 'session/request_permission') return { outcome: { outcome: 'cancelled' } };
+        throw new Error('巡检回合仅允许读取已提供的产物');
+      }
       const options = Array.isArray(params?.options) ? params.options : [];
       const preferred =
         options.find((o: any) => o?.kind === 'allow_once' || o?.kind === 'allow_always') ??
@@ -248,12 +265,18 @@ export class AcpStdioDriver implements AgentDriver {
 
     try {
       let session;
-      try {
-        session=await callSessionWithMcpFallback(rpc, 'session/resume', {sessionId,cwd:input.cwd}, mcpServers);
-      } catch {
-        session=await callSessionWithMcpFallback(rpc, 'session/new', {cwd:input.cwd}, mcpServers);
-        sessionId=String(session?.sessionId || sessionId);
-        sessionReset=true;
+      if (input.readOnly) {
+        session = await callSessionWithMcpFallback(rpc, 'session/new', { cwd: input.cwd }, []);
+        sessionId = String(session?.sessionId || '');
+        if (!sessionId) throw new Error('ACP 未建立独立巡检会话');
+      } else {
+        try {
+          session=await callSessionWithMcpFallback(rpc, 'session/resume', {sessionId,cwd:input.cwd}, mcpServers);
+        } catch {
+          session=await callSessionWithMcpFallback(rpc, 'session/new', {cwd:input.cwd}, mcpServers);
+          sessionId=String(session?.sessionId || sessionId);
+          sessionReset=true;
+        }
       }
       if (input.member.inference) {
         const selected=await selectAcpModel(rpc,sessionId,session,input.member.inference.model);
@@ -332,6 +355,7 @@ export class AcpStdioDriver implements AgentDriver {
       if (res?.stopReason === 'cancelled') {
         throw new Error('ACP 会话请求已取消');
       }
+      if (input.readOnly && !text.trim()) throw new Error('ACP 巡检未返回验收结论');
 
       const usage = parseAcpUsage(res?.usage);
       return {
@@ -360,8 +384,7 @@ export class AcpStdioDriver implements AgentDriver {
         method: 'session/cancel',
         params: { sessionId: active.sessionId }
       });
-      await active.rpc.stop();
-      return true;
+      return await active.rpc.stopConfirmed();
     } catch {
       return false;
     }

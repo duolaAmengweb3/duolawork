@@ -36,6 +36,36 @@ export function readWorkMateFile(workspace: string, relativePath: string) {
   return { path: relativePath, content: current?.content ?? null, baseSha256: current?.sha256 ?? null };
 }
 
+export function recordWorkMateFileChange(db: DuolaWorkDatabase, workspace: string, originalPath: string,
+  copy: { path: string; conflict: boolean; baseSha256: string }) {
+  const root = fs.realpathSync(workspace);
+  const now = new Date().toISOString();
+  db.sqlite.prepare(`
+    INSERT INTO v2_workmate_file_changes (workspace, path, sha256, changed_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(workspace, path) DO UPDATE SET sha256 = excluded.sha256, changed_at = excluded.changed_at
+    WHERE sha256 <> excluded.sha256
+  `).run(root, copy.path, copy.baseSha256, now);
+  if (!copy.conflict) return;
+  db.sqlite.prepare(`
+    INSERT OR IGNORE INTO v2_workmate_conflicts (workspace, path, original_path, created_at) VALUES (?, ?, ?, ?)
+  `).run(root, copy.path, originalPath, now);
+}
+
+export function listWorkMateFileChanges(db: DuolaWorkDatabase, workspace: string | null) {
+  if (!workspace || !fs.existsSync(workspace)) return [];
+  return db.sqlite.prepare(`
+    SELECT path, sha256 FROM v2_workmate_file_changes WHERE workspace = ? ORDER BY changed_at DESC LIMIT 10
+  `).all(fs.realpathSync(workspace));
+}
+
+export function listWorkMateConflicts(db: DuolaWorkDatabase, workspace: string | null) {
+  if (!workspace || !fs.existsSync(workspace)) return [];
+  return db.sqlite.prepare(`
+    SELECT path, original_path AS originalPath FROM v2_workmate_conflicts
+    WHERE workspace = ? ORDER BY created_at DESC LIMIT 25
+  `).all(fs.realpathSync(workspace)) as Array<{ path: string; originalPath: string }>;
+}
+
 // All managed writes are synchronous in the workbench server. Each write checks the
 // version it was based on and stages complete bytes before publishing to the shared path.
 export function writeWorkMateFile(workspace: string, relativePath: string, baseSha256: string | null, content: string, writer: string, identity?: string) {
@@ -53,14 +83,14 @@ export function writeWorkMateFile(workspace: string, relativePath: string, baseS
     if (identity) {
       try {
         const preserved = readText(conflict);
-        if (preserved?.sha256 === desired) return { path: path.relative(workspace, conflict), baseSha256: desired, conflict: true };
+        if (preserved?.sha256 === desired) return { path: path.relative(fs.realpathSync(workspace), conflict), baseSha256: desired, conflict: true };
         if (preserved) conflict = path.join(dir, `${name}.conflict-${label}-${randomUUID().slice(0, 8)}${ext}`);
       } catch {
         conflict = path.join(dir, `${name}.conflict-${label}-${randomUUID().slice(0, 8)}${ext}`);
       }
     }
     fs.linkSync(temporary, conflict);
-    return { path: path.relative(workspace, conflict), baseSha256: desired, conflict: true };
+    return { path: path.relative(fs.realpathSync(workspace), conflict), baseSha256: desired, conflict: true };
   };
   try {
     const current = readText(target);
@@ -169,7 +199,9 @@ function openStage(db: DuolaWorkDatabase, attemptId: string, data: StageData) {
           if (!fs.existsSync(parent)) fs.mkdirSync(parent);
           if (fs.realpathSync(parent) !== parent || !fs.statSync(parent).isDirectory()) throw new Error('工作目录已变化：' + parent);
         }
-        return [writeWorkMateFile(root, file.path, baseline, draft.content, writer, digest(attemptId).slice(0, 12))];
+        const published = writeWorkMateFile(root, file.path, baseline, draft.content, writer, digest(attemptId).slice(0, 12));
+        recordWorkMateFileChange(db, root, file.path, published);
+        return [published];
       });
     },
     markFailed() { db.setSetting('workmate.stage-error:' + attemptId, true); },

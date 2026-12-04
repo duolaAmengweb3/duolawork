@@ -28,12 +28,13 @@ const Columns = createContext<{
 } | null>(null);
 
 type WorkbenchProps = ComponentProps<'div'> & {
+  sidebarVisible?: boolean;
   spaceVisible: boolean;
   wideSpace: boolean;
   leaveWideSpace: () => void;
 };
 
-export function WorkbenchColumns({ spaceVisible, wideSpace, leaveWideSpace, children, ...props }: WorkbenchProps) {
+export function WorkbenchColumns({ sidebarVisible = true, spaceVisible, wideSpace, leaveWideSpace, children, ...props }: WorkbenchProps) {
   const container = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(() => window.innerWidth);
   const [preferred, setPreferred] = useState<Widths>(() => ({
@@ -51,15 +52,15 @@ export function WorkbenchColumns({ spaceVisible, wideSpace, leaveWideSpace, chil
   }, []);
 
   const sidebarLimit = Math.max(minimum.sidebar, width - centerMin - (spaceVisible ? minimum.space : 0));
-  const sidebar = Math.min(preferred.sidebar ?? (width <= 1150 ? 210 : 244), sidebarLimit);
+  const sidebar = sidebarVisible ? Math.min(preferred.sidebar ?? (width <= 1150 ? 210 : 244), sidebarLimit) : 0;
   const spaceLimit = Math.max(minimum.space, width - sidebar - centerMin);
   const space = wideSpace ? spaceLimit : Math.min(preferred.space ?? (width <= 1050 ? 365 : 410), spaceLimit);
-  const maximum = { sidebar: sidebarLimit, space: Math.max(minimum.space, width - centerMin - minimum.sidebar) };
+  const maximum = { sidebar: sidebarLimit, space: Math.max(minimum.space, width - centerMin - (sidebarVisible ? minimum.sidebar : 0)) };
 
   function change(side: Side, value: number | null) {
     const available = (container.current?.clientWidth ?? width) - centerMin;
     if (value !== null) {
-      const reserved = side === 'space' ? minimum.sidebar : spaceVisible ? minimum.space : 0;
+      const reserved = side === 'space' ? (sidebarVisible ? minimum.sidebar : 0) : spaceVisible ? minimum.space : 0;
       value = Math.max(minimum[side], Math.min(value, available - reserved));
     }
     if (side === 'space' && wideSpace) leaveWideSpace();
@@ -123,7 +124,7 @@ export function ColumnDivider({ side }: { side: Side }) {
 
   return (
     <div
-      className="workbench-divider" role="separator" tabIndex={0} aria-orientation="vertical"
+      className={`workbench-divider workbench-divider-${side}`} role="separator" tabIndex={0} aria-orientation="vertical"
       aria-label={sideLabel} aria-controls={side === 'sidebar' ? 'workbench-sidebar' : 'workbench-space'}
       aria-valuemin={minimum[side]} aria-valuemax={maximum[side]} aria-valuenow={current[side]}
       aria-valuetext={`${current[side]} ${L('像素', 'px')}`} title={L(`拖动调整${label[side].zh}，双击恢复默认宽度`, `Drag to resize ${label[side].en.toLowerCase()}, double-click to reset`)}

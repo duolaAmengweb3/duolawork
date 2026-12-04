@@ -73,6 +73,7 @@ import { PaginationBar, usePagination } from './components/ui/pagination.js';
 import { formatCronHuman } from './lib/format.js';
 import { useI18n, type Locale } from './lib/i18n.js';
 import { openMaterialPopout } from './lib/popout.js';
+import { WorkMateConflicts, type WorkMateConflict } from './WorkMateConflicts.js';
 
 export interface SpaceTaskSummary extends TaskRecord {
   latestRun: TaskRunRecord | null;
@@ -92,6 +93,7 @@ export interface SpaceReferenceChip {
 export type WorkbenchNavPage = 'connectors' | 'vault' | 'members' | 'schedules';
 
 export interface CollaborationSpacePanelProps {
+  workMateConflicts?: WorkMateConflict[];
   thread: ThreadRecord | null;
   materialsState: 'ready' | 'loading' | 'error';
   members: MemberRecord[];
@@ -1726,6 +1728,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
           </div>
         ) : tab === 'documents' ? (
           <div className="material-library flex min-h-full flex-col gap-3">
+            {thread && <WorkMateConflicts key={thread.id} threadId={thread.id} conflicts={props.workMateConflicts ?? []} />}
             {/* Search & Quick Actions Toolbar */}
             <div className="flex items-center gap-1.5">
               <div className="relative flex min-w-0 flex-1 items-center">

@@ -304,6 +304,7 @@ export class DriverRegistry {
    */
   public async dispatchTurn(input: {
     readOnly?: boolean;
+    workspaceOnly?: boolean;
     attemptId?: string;
     idempotencyKey: string;
     targetKind: DispatchAttemptRecord['targetKind'];
@@ -453,6 +454,7 @@ export class DriverRegistry {
           existingNativeSessionId: input.existingNativeSessionId,
           existingBridgeMeta: input.existingBridgeMeta,
           readOnly: input.readOnly,
+          workspaceOnly: input.workspaceOnly,
           dynamicTools: input.dynamicTools,
           ...(effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {})
         }),
@@ -550,6 +552,7 @@ export class DriverRegistry {
           prompt: activePrompt,
           fallbackFullPrompt,
           readOnly: input.readOnly,
+          workspaceOnly: input.workspaceOnly,
           timeoutMs: timeoutMs + 5000,
           dynamicTools: input.dynamicTools,
           ...(effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {}),

@@ -153,6 +153,29 @@ export class DuolaWorkDatabase {
         UNIQUE(source_thread_id, event_id)
       );
       CREATE INDEX IF NOT EXISTS idx_workmate_flows_target ON v2_workmate_flows(target_thread_id, status);
+      CREATE TABLE IF NOT EXISTS v2_workmate_flow_members (
+        flow_id TEXT PRIMARY KEY REFERENCES v2_workmate_flows(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS v2_workmate_step_updates (
+        step_id TEXT PRIMARY KEY REFERENCES v2_task_steps(id) ON DELETE CASCADE,
+        note TEXT NOT NULL,
+        member_id TEXT REFERENCES v2_members(id)
+      );
+      CREATE TABLE IF NOT EXISTS v2_workmate_conflicts (
+        workspace TEXT NOT NULL,
+        path TEXT NOT NULL,
+        original_path TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace, path)
+      );
+      CREATE TABLE IF NOT EXISTS v2_workmate_file_changes (
+        workspace TEXT NOT NULL,
+        path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        changed_at TEXT NOT NULL,
+        PRIMARY KEY (workspace, path)
+      );
 
       CREATE TABLE IF NOT EXISTS v2_workmate_watches (
         id TEXT PRIMARY KEY,
@@ -168,6 +191,12 @@ export class DuolaWorkDatabase {
         CHECK ((target_message_id IS NULL) <> (target_run_id IS NULL)),
         UNIQUE(mate_thread_id, target_message_id),
         UNIQUE(mate_thread_id, target_run_id)
+      );
+      CREATE TABLE IF NOT EXISTS v2_workmate_reworks (
+        watch_id TEXT PRIMARY KEY REFERENCES v2_workmate_watches(id) ON DELETE CASCADE,
+        round INTEGER NOT NULL,
+        revision_flow_id TEXT REFERENCES v2_workmate_flows(id) ON DELETE SET NULL,
+        settled INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS v2_handoff_cursors (
         thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,

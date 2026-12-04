@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Clock, Maximize2, Minimize2, Plus, X } from 'lucide-react';
-import type { MemberRecord, TaskRecord, TaskRunRecord, ThreadMessageRecord, WorkMateFlowMode, WorkMateFlowRecord, WorkMateRecord, WorkMateWatchRecord } from '../shared/types.js';
+import type { ArtifactRecord, MemberRecord, StepReviewRecord, StepSubmissionRecord, TaskRecord, TaskRunRecord, TaskStepRecord, ThreadMessageRecord, WorkMateFlowMode, WorkMateFlowRecord, WorkMateRecord, WorkMateWatchRecord } from '../shared/types.js';
 import { MarkdownView } from './markdown.js';
+import { WorkMateForward } from './WorkMateForward.js';
+import { WorkMateConflicts, type WorkMateConflict } from './WorkMateConflicts.js';
 import { useI18n } from './lib/i18n.js';
 
 type WorkMateView = {
   mates: WorkMateRecord[];
   flows: WorkMateFlowRecord[];
   watches: WorkMateWatchRecord[];
+  conflicts?: WorkMateConflict[];
   execution: ThreadMessageRecord | null;
   tasks: Array<TaskRecord & { latestRun: TaskRunRecord | null; slotQueued?: boolean }>;
 };
@@ -22,14 +25,14 @@ export async function workMateRequest<T>(url: string, method = 'GET', body?: unk
   return result as T;
 }
 
-export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, openTask }:
+export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, selectedId, onSelectMate }:
   { mainThreadId: string; members: MemberRecord[]; full: boolean; toggleFull: () => void; close: () => void;
-    openTask: (taskId: string, runId?: string) => void }) {
+    selectedId: string; onSelectMate: (id: string) => void }) {
   const { L } = useI18n();
   const path = '/api/v2/threads/';
   const base = path + encodeURIComponent(mainThreadId) + '/workmates';
   const [view, setView] = useState<WorkMateView | null>(null);
-  const [selectedId, setSelectedId] = useState('');
+  const [selectedTaskId, setSelectedTaskId] = useState('');
   const [messages, setMessages] = useState<ThreadMessageRecord[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
@@ -39,14 +42,16 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
   const [ownerId, setOwnerId] = useState('');
   const [check, setCheck] = useState(false);
   const [review, setReview] = useState(true);
+  const [autoRework, setAutoRework] = useState(false);
   const [minutes, setMinutes] = useState('10');
   const [instructions, setInstructions] = useState('');
   const [watchTarget, setWatchTarget] = useState('');
   const [clarifications, setClarifications] = useState<Record<string, string[]>>({});
   const mate = view?.mates.find(item => item.thread.id === selectedId) ?? view?.mates[0];
   const mateId = mate?.thread.id ?? '';
+  const selectedTask = view?.tasks.find(task => task.id === selectedTaskId && task.sourceThreadId === mateId);
   const draft = drafts[mateId] || '';
-  const watch = view?.watches.find(item => item.mateThreadId === mateId && item.status === 'active');
+  const watch = view?.watches.find(item => item.mateThreadId === mateId && (item.status === 'active' || item.autoRework));
   const task = view?.execution;
   const targetChoices = [
     ...(task && ['running', 'queued', 'completed'].includes(task.turnStatus) ? [{ id: 'message:' + task.id,
@@ -179,7 +184,7 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
       event.preventDefault();
       void act(async () => {
         const created = await workMateRequest<WorkMateRecord>(base, 'POST', { title, memberId: ownerId || undefined });
-        setSelectedId(created.thread.id);
+        onSelectMate(created.thread.id);
         setTitle('');
         setEditing(null);
       });
@@ -194,13 +199,14 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
 
     <nav className="workmate-tabs" aria-label={L('切换 Mate', 'Choose Mate')}>
       {view?.mates.map(item => <button key={item.thread.id} type="button" className="dw-btn dw-btn-sm" aria-pressed={mateId === item.thread.id}
-        onClick={() => { setSelectedId(item.thread.id); setEditing(null); setError(''); }}>{item.isDefault ? L('主 Mate', 'Main Mate') : item.thread.title}</button>)}
+        onClick={() => { onSelectMate(item.thread.id); setEditing(null); setError(''); }}>{item.isDefault ? L('主 Mate', 'Main Mate') : item.thread.title}</button>)}
     </nav>
 
     {mate && <div className="workmate-actions">
       <span>{members.find(member => member.id === mate.thread.activeOwnerMemberId)?.name}</span>
       <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" onClick={() => {
         setCheck(Boolean(watch?.intervalSeconds)); setReview(watch?.review ?? true);
+        setAutoRework(watch?.autoRework ?? false);
         setInstructions(watch?.instructions ?? ''); setMinutes(String((watch?.intervalSeconds ?? 600) / 60));
         setWatchTarget(watch?.targetRunId ? 'run:' + watch.targetRunId : watch?.targetMessageId ? 'message:' + watch.targetMessageId : targetChoices[0]?.id ?? '');
         setEditing(editing === 'watch' ? null : 'watch');
@@ -218,7 +224,7 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
         await workMateRequest(base + '/watch', 'POST', {
           mateThreadId: mateId, targetMessageId: watchTarget.startsWith('message:') ? watchTarget.slice(8) : undefined,
           targetRunId: watchTarget.startsWith('run:') ? watchTarget.slice(4) : undefined,
-          intervalSeconds: check && !target.completed ? Number(minutes) * 60 : null, review, instructions
+          intervalSeconds: check && !target.completed ? Number(minutes) * 60 : null, review, autoRework: review && autoRework, instructions
         });
         setEditing(null);
       });
@@ -230,28 +236,39 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
       <label><input type="checkbox" checked={check && !target?.completed} disabled={!target || target.completed} onChange={event => setCheck(event.target.checked)} /> {L('定时检查', 'Periodic check')}</label>
       {check && !target?.completed && <label>{L('间隔（分钟）', 'Interval in minutes')} <input className="dw-input" type="number" min="0.25" max="1440" step="0.25" value={minutes} onChange={event => setMinutes(event.target.value)} /></label>}
       <label><input type="checkbox" checked={review} onChange={event => setReview(event.target.checked)} /> {L('完工后自动验收', 'Review on completion')}</label>
+      {review && <label><input type="checkbox" checked={autoRework} onChange={event => setAutoRework(event.target.checked)} />
+        {L('允许自动返工（最多 3 轮）', 'Allow automatic revisions (up to 3 rounds)')}</label>}
       <textarea className="dw-input" value={instructions} onChange={event => setInstructions(event.target.value)} placeholder={L('检查或验收要求', 'Check or review criteria')} rows={2} />
       <button type="submit" className="dw-btn dw-btn-primary dw-btn-sm" disabled={pending || !target || (!review && (!check || target.completed))}>{L('保存本次唤醒', 'Save for this run')}</button>
     </form>}
 
     {error && <p className="workmate-error" role="alert">{error}</p>}
+    <WorkMateConflicts key={mainThreadId} threadId={mainThreadId} conflicts={view?.conflicts ?? []} />
     {relevantFlows.length > 0 && <ul className="workmate-flows" aria-label={L('协作投递状态', 'Delivery status')}>
       {relevantFlows.map(flow => <li key={flow.id}>
-        <span>{flow.kind === 'review' ? L('完工验收', 'Review') : flow.kind === 'check' ? L('定时检查', 'Check') : flow.sourceThreadId === mateId ? L('发回主会话', 'To main conversation') : L('发给 Mate', 'To Mate')}</span>
+        <span>{flow.kind === 'review' ? L('完工验收', 'Review') : flow.kind === 'check' ? L('定时检查', 'Check')
+          : flow.kind === 'rework' ? L('返工', 'Revision') : L('协作转发', 'Handoff')}</span>
         <span title={flow.error ?? undefined}>{flowStatus[flow.status]}{flow.error ? ' · ' + flow.error : ''}</span>
       </li>)}
     </ul>}
     {view?.tasks.some(taskItem => taskItem.sourceThreadId === mateId) && <div className="workmate-tasks">
-      {view.tasks.filter(item => item.sourceThreadId === mateId).slice(0, 8).map(item =>
-        <button key={item.id} type="button" className="dw-btn dw-btn-outline dw-btn-sm" onClick={() => openTask(item.id, item.latestRun?.id)}>
+      {view.tasks.filter(item => item.sourceThreadId === mateId).map(item =>
+        <button key={item.id} type="button" className="dw-btn dw-btn-outline dw-btn-sm" aria-pressed={selectedTask?.id === item.id}
+          onClick={() => setSelectedTaskId(current => current === item.id ? '' : item.id)}>
           {item.title}<small>{item.slotQueued ? L('等待成员槽位', 'Waiting for an agent slot') : item.latestRun?.status ?? item.status}</small>
         </button>)}
     </div>}
 
-    <div className="workmate-messages" ref={listRef} role="log" aria-live="polite">
+    {selectedTask ? <WorkMateTaskCard key={selectedTask.id} task={selectedTask} members={members}
+      refreshKey={selectedTask.latestRun?.updatedAt || selectedTask.updatedAt}
+      close={() => setSelectedTaskId('')} /> : <div className="workmate-messages" ref={listRef} role="log" aria-live="polite">
       {messages.map(message => <article key={message.id} className={message.authorKind === 'user' ? 'workmate-user' : ''}>
         <small>{message.authorKind === 'user' ? L('你', 'You') : message.authorKind === 'task_receipt' ? L('任务交付', 'Task delivery') : members.find(member => member.id === message.authorId)?.name || 'Mate'}</small>
-        {message.body && <MarkdownView text={message.body} />}
+        {message.body && <MarkdownView text={message.body.replace(/<duolawork_verdict>[\s\S]*?<\/duolawork_verdict>/gi, '').trim()} />}
+        <WorkMateForward message={message} targets={[
+          { id: mainThreadId, title: L('主会话', 'Main conversation') },
+          ...(view?.mates ?? []).map(item => ({ id: item.thread.id, title: item.isDefault ? L('主 Mate', 'Main Mate') : item.thread.title }))
+        ]} />
         {message.turnStatus === 'running' && <small>{message.activity?.phase === 'queued' ? L('等待成员槽位', 'Waiting for an agent slot') : L('执行中…', 'Working…')}</small>}
         {message.clarificationCard && !message.clarificationCard.answered && <form className="workmate-form" onSubmit={event => {
           event.preventDefault();
@@ -279,8 +296,8 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
           <button type="submit" className="dw-btn dw-btn-primary dw-btn-sm" disabled={pending || Boolean(active)}>{L('确认任务要求', 'Confirm task requirements')}</button>
         </form>}
       </article>)}
-    </div>
-    {mate && <form className="workmate-composer" onSubmit={chat}>
+    </div>}
+    {mate && !selectedTask && <form className="workmate-composer" onSubmit={chat}>
       <textarea className="dw-input" value={draft} onChange={event => setDraft(event.target.value)} placeholder={L('给这个 Mate 发消息…', 'Message this Mate…')} aria-label={L('Mate 消息', 'Message to Mate')} rows={2} />
       <div>
         <button type="submit" className="dw-btn dw-btn-primary dw-btn-sm" disabled={pending || Boolean(active) || !draft.trim()}>{L('发送', 'Send')}</button>
@@ -299,4 +316,113 @@ export function WorkMatePanel({ mainThreadId, members, full, toggleFull, close, 
       </div>
     </form>}
   </aside>;
+}
+
+type MateTaskDetail = {
+  runs: TaskRunRecord[];
+  activeRun: TaskRunRecord | null;
+  steps: Array<TaskStepRecord & { submissions: StepSubmissionRecord[]; reviews: StepReviewRecord[] }>;
+  artifact: ArtifactRecord | null;
+};
+
+function WorkMateTaskCard({ task, members, refreshKey, close }: {
+  task: TaskRecord; members: MemberRecord[]; refreshKey: string; close: () => void;
+}) {
+  const { L } = useI18n();
+  const [detail, setDetail] = useState<MateTaskDetail | null>(null);
+  const [runId, setRunId] = useState('');
+  const [stepId, setStepId] = useState('');
+  const [note, setNote] = useState('');
+  const [assignee, setAssignee] = useState('');
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const path = '/api/v2/tasks/' + encodeURIComponent(task.id);
+  useEffect(() => {
+    let current = true;
+    void workMateRequest<MateTaskDetail>(path + (runId ? '?runId=' + encodeURIComponent(runId) : ''))
+      .then(result => { if (current) setDetail(result); })
+      .catch(error => { if (current) setStatus((error as Error).message); });
+    return () => { current = false; };
+  }, [path, runId, refreshKey, revision]);
+  const run = detail?.activeRun;
+  const actionable = detail?.steps.filter(step => ['pending', 'running', 'changes_requested', 'blocked'].includes(step.status)) ?? [];
+  const step = actionable.find(item => item.id === stepId) ?? actionable[0];
+  const manual = run?.progress?.find(item => item.confirmation === 'manual');
+  const done = detail?.steps.filter(item => item.status === 'accepted').length ?? 0;
+  const stateLabel = (state: string) => ({
+    pending: L('待执行', 'Pending'), running: L('执行中', 'In progress'), blocked: L('待确认', 'Needs confirmation'),
+    submitted: L('待复核', 'Submitted'), changes_requested: L('返工', 'Changes requested'), accepted: L('已验收', 'Accepted'),
+    completed: L('已完成', 'Completed'), failed: L('失败', 'Failed'), canceled: L('已取消', 'Canceled')
+  }[state] ?? state);
+  const submit = async (url: string, values: unknown, success: string, method = 'POST') => {
+    if (busy) return;
+    setBusy(true);
+    setStatus('');
+    try {
+      await workMateRequest(url, method, values);
+      setStatus(success);
+      setNote('');
+      setAssignee('');
+      setRevision(value => value + 1);
+      if (method === 'DELETE') close();
+    } catch (error) {
+      setStatus((error as Error).message);
+    } finally { setBusy(false); }
+  };
+  return <section className="workmate-task-detail" aria-label={task.title}>
+    <header className="workmate-head"><strong>{task.title}</strong>
+      {run && ['running', 'waiting_user', 'waiting_node_online', 'paused'].includes(run.status) &&
+        <button type="button" className="dw-btn dw-btn-outline dw-btn-sm" disabled={busy}
+          onClick={() => void submit('/api/v2/runs/' + run.id + '/cancel', undefined, L('已取消', 'Canceled'))}>{L('停止执行', 'Stop run')}</button>}
+      <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" disabled={busy} onClick={() => {
+        if (confirmDelete) void submit(path, undefined, L('已删除任务', 'Task deleted'), 'DELETE');
+        else setConfirmDelete(true);
+      }}>{confirmDelete ? L('确认删除？', 'Confirm deletion?') : L('删除任务', 'Delete task')}</button>
+      <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" onClick={close}>{L('返回 Mate 对话', 'Back to Mate conversation')}</button>
+    </header>
+    <div className="workmate-messages">
+      <p>{run?.spec?.goal ?? task.spec.goal}</p>
+      {run && <p className="delivery-badge">{stateLabel(run.status)}</p>}
+      {detail && detail.runs.length > 1 && <div className="workmate-tabs">
+        {detail.runs.map(item => <button key={item.id} type="button" className="dw-btn dw-btn-sm" aria-pressed={run?.id === item.id}
+          onClick={() => { setRunId(item.id); setStepId(''); setNote(''); setAssignee(''); }}>#{item.runNumber} {stateLabel(item.status)}</button>)}
+      </div>}
+      {detail?.steps.length ? <progress aria-label={L('任务完成进度', 'Task progress')} max={detail.steps.length} value={done} /> : null}
+      {detail?.steps.length ? <ol className="workmate-steps">
+        {detail.steps.map(item => <li key={item.id}>
+          <strong>{item.title}</strong><small>{members.find(member => member.id === item.assigneeMemberId)?.name} · {stateLabel(item.status)}</small>
+          {item.submissions.at(-1)?.summary && <p>{item.submissions.at(-1)?.summary}</p>}
+          {item.reviews.at(-1)?.comments && <p>{item.reviews.at(-1)?.comments}</p>}
+        </li>)}
+      </ol> : null}
+      {run?.waitingQuestion && <p>{run.waitingQuestion}</p>}
+      {manual && run && <div className="workmate-tabs">
+        {manual.canReadBack && <button type="button" className="dw-btn dw-btn-sm" disabled={busy}
+          onClick={() => void submit('/api/v2/runs/' + run.id + '/verify', { stepId: manual.stepId, confirmedByUser: false }, L('已重新核对', 'Rechecked'))}>{L('重新核对', 'Recheck')}</button>}
+        <button type="button" className="dw-btn dw-btn-sm" disabled={busy}
+          onClick={() => void submit('/api/v2/runs/' + run.id + '/verify', { stepId: manual.stepId, confirmedByUser: true }, L('已确认', 'Confirmed'))}>{L('我已核实结果', 'Confirm result')}</button>
+      </div>}
+      {detail?.artifact?.content && <section><h3>{L('交付产物', 'Deliverable')}</h3><MarkdownView text={detail.artifact.content} /></section>}
+      {status && <p role="status">{status}</p>}
+    </div>
+    {!manual && run && step && ['running', 'paused', 'waiting_user', 'waiting_node_online'].includes(run.status) && <form className="workmate-form" onSubmit={event => {
+      event.preventDefault();
+      void submit('/api/v2/runs/' + encodeURIComponent(run.id) + '/mate-step', { stepId: step.id, note, memberId: assignee || undefined },
+        step.status === 'running' ? L('已安排在当前步骤交付后接力', 'Handoff saved for after the active step finishes') : L('已更新本步骤', 'Step updated'));
+    }}>
+      {actionable.length > 1 && <fieldset className="workmate-options"><legend>{L('选择步骤', 'Choose step')}</legend>
+        {actionable.map(item => <label key={item.id}><input type="radio" name="mate-task-step" checked={item.id === step.id}
+          onChange={() => { setStepId(item.id); setAssignee(''); }} /> {item.title}</label>)}
+      </fieldset>}
+      <textarea className="dw-input" rows={2} placeholder={L('给当前任务步骤补充要求', 'Add instructions to this step')} value={note} onChange={event => setNote(event.target.value)} />
+      <fieldset className="workmate-options"><legend>{L('接力成员', 'Handoff agent')}</legend>
+        <label><input type="radio" name="mate-task-agent" checked={!assignee} onChange={() => setAssignee('')} /> {L('当前成员', 'Current agent')}</label>
+        {members.filter(item => item.id !== step.assigneeMemberId && item.status === 'ready').map(item =>
+          <label key={item.id}><input type="radio" name="mate-task-agent" checked={assignee === item.id} onChange={() => setAssignee(item.id)} /> {item.name}</label>)}
+      </fieldset>
+      <button className="dw-btn dw-btn-primary dw-btn-sm" disabled={busy || (!note.trim() && !assignee)}>{L('更新此步骤', 'Update this step')}</button>
+    </form>}
+  </section>;
 }

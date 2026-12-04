@@ -228,3 +228,93 @@ test('A staged workspace reopens after a restart without duplicating an existing
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test('Existing conversations get a default Mate and any original message can be forwarded to a sibling', async () => {
+  const { app, temp } = setup();
+  try {
+    const work = app.threads.createThread({ title: '旧工作', activeOwnerMemberId: 'writer' });
+    const another = app.threads.createThread({ title: '旧资料', activeOwnerMemberId: 'writer' });
+    const { url } = await app.listen(0, '127.0.0.1');
+    const boot = await (await fetch(url + '/api/v2/bootstrap')).json();
+    assert.deepEqual(new Set(boot.mates.filter((item: { isDefault: boolean }) => item.isDefault).map((item: { mainThreadId: string }) => item.mainThreadId)),
+      new Set([work.id, another.id]));
+    const one = app.workmates.create(work.id, { title: '调研', memberId: 'reviewer' }).thread;
+    const two = app.workmates.create(work.id, { title: '编稿', memberId: 'second' }).thread;
+    const original = await app.threads.sendUserMessage({ threadId: one.id, body: '第一条确证信息' });
+    await app.threads.sendUserMessage({ threadId: one.id, body: '后来发送的信息' });
+    const endpoint = url + '/api/v2/threads/' + one.id + '/workmates/flow';
+    const sent = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetThreadId: two.id, messageId: original.userMessage.id, eventId: 'old-message' }) });
+    assert.equal(sent.status, 202);
+    await until(() => assert.equal(app.workmates.flows(work.id)[0]?.status, 'applied'));
+    const delivered = app.registry.mockDriver.recordedPrompts.findLast(prompt => prompt.memberId === 'second');
+    assert.match(delivered!.prompt, /第一条确证信息/);
+    assert.doesNotMatch(delivered!.prompt, /后来发送的信息/);
+    const archive = app.workmates.familyHistory(two.id, one.id, original.userMessage.seq, original.userMessage.seq);
+    assert.equal(archive.messages[0].body, '第一条确证信息');
+  } finally { await app.close(); fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+test('A handoff saved during a running task continues that step with a new member and its previous submission', async () => {
+  const { app, temp } = setup();
+  const gate = latch();
+  let active: Promise<unknown> | undefined;
+  try {
+    const main = app.threads.createThread({ title: '主会话', activeOwnerMemberId: 'writer' });
+    const mate = app.workmates.create(main.id, { title: '任务', memberId: 'writer' }).thread;
+    app.registry.mockDriver.handlers.set('writer', async input => {
+      if (input.scopeKey.startsWith('task_lead:')) return { text: '{"verdict":"accept","comments":"核对通过"}' };
+      await gate.promise;
+      return { text: '第一位成员留下的已完成草稿' };
+    });
+    let secondCalls = 0;
+    app.registry.mockDriver.handlers.set('second', async input => {
+      secondCalls++;
+      assert.match(input.prompt, /第一位成员留下的已完成草稿/);
+      assert.match(input.prompt, /按新口径继续/);
+      return { text: '接力后的新版交付' };
+    });
+    const { initialRun } = app.tasks.createOrUpdateTask({ sourceThreadId: mate.id, leadMemberId: 'writer', title: '整理输入',
+      spec: { goal: '整理任务', acceptanceCriteria: '交付正文' }, startImmediately: true });
+    assert.ok(initialRun);
+    active = app.tasks.driveRun(initialRun.id);
+    const step = app.tasks.listSteps(initialRun.id)[0];
+    assert.equal(step.status, 'running');
+    assert.equal(app.tasks.queueMateStepUpdate(initialRun.id, step.id, '按新口径继续', 'second').queued, true);
+    gate.resolve();
+    await active;
+    await until(() => assert.equal(app.tasks.getRun(initialRun.id)?.status, 'completed'));
+    assert.equal(secondCalls, 1);
+    assert.equal(app.tasks.getStep(step.id)?.assigneeMemberId, 'second');
+    assert.equal(app.tasks.listSubmissions(step.id).length, 2);
+  } finally { gate.resolve(); await active?.catch(() => {}); await app.close(); fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+test('Authorized revisions stay in the local drafting scope and stop after three reviewer rejections', async () => {
+  const { app, temp, workspace } = setup();
+  try {
+    const thread = app.threads.createThread({ title: '主会话', activeOwnerMemberId: 'writer', workspacePath: workspace });
+    const mate = app.workmates.create(thread.id, { title: '验收', memberId: 'reviewer' }).thread;
+    let rounds = 0;
+    app.registry.mockDriver.handlers.set('writer', async input => {
+      if (input.workspaceOnly) {
+        rounds++;
+        assert.notEqual(input.cwd, workspace);
+        assert.equal(input.mcpServers?.length ?? 0, 0);
+        fs.writeFileSync(path.join(input.cwd, 'report.md'), '# 第 ' + rounds + ' 版报告');
+      }
+      return { text: '报告已提交' };
+    });
+    app.registry.mockDriver.handlers.set('reviewer', async () => ({
+      text: '验收未达标。<duolawork_verdict>{"verdict":"changes_requested","findings":"核对并补充一项口径"}</duolawork_verdict>'
+    }));
+    const first = await app.threads.sendUserMessage({ threadId: thread.id, body: '撰写报告' });
+    app.workmates.watch({ mateThreadId: mate.id, targetMessageId: first.agentMessage.id, review: true, autoRework: true });
+    await until(() => assert.ok(app.threads.listMessages(mate.id).some(message => message.body.includes('已到达 3 轮'))));
+    const flows = app.workmates.flows(thread.id);
+    assert.equal(flows.filter(flow => flow.kind === 'rework').length, 3);
+    assert.equal(flows.filter(flow => flow.kind === 'review').length, 4);
+    assert.equal(rounds, 3);
+    assert.equal(fs.readFileSync(path.join(workspace, 'report.md'), 'utf8'), '# 第 3 版报告');
+  } finally { await app.close(); fs.rmSync(temp, { recursive: true, force: true }); }
+});

@@ -176,7 +176,7 @@ export interface WorkMateFlowRecord {
   sourceThreadId: string;
   targetThreadId: string;
   mode: WorkMateFlowMode;
-  kind: 'message' | 'check' | 'review';
+  kind: 'message' | 'check' | 'review' | 'rework';
   status: 'queued' | 'stopping' | 'delivered' | 'slot_queued' | 'applied' | 'failed';
   error: string | null;
 }
@@ -188,6 +188,7 @@ export interface WorkMateWatchRecord {
   targetRunId: string | null;
   intervalSeconds: number | null;
   review: boolean;
+  autoRework?: boolean;
   instructions: string;
   status: 'active' | 'finished' | 'canceled';
 }

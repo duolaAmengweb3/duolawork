@@ -2,7 +2,9 @@ import { ViewCache, ViewCacheContext, useViewCache } from './view-cache.js';
 import { Toaster } from 'sonner';
 import { ModelPicker } from './ModelPicker.js';
 import { WorkMatePanel, workMateRequest } from './WorkMatePanel.js';
-import type { WorkMateRecord } from '../shared/types.js';
+import { WorkMateForward } from './WorkMateForward.js';
+import type { WorkMateConflict } from './WorkMateConflicts.js';
+import type { WorkMateFlowRecord, WorkMateRecord } from '../shared/types.js';
 import { localizeOutcomeLabel, outcomeStatus } from '../shared/task-progress.js';
 import { readableTurnFailure } from '../shared/turn-timeout.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -109,6 +111,7 @@ interface ThreadSpaceData {
   items: SpaceItemView[];
   trash: SpaceItemView[];
   tasks: SpaceTaskSummary[];
+  workMateConflicts?: WorkMateConflict[];
 }
 const emptySpace: ThreadSpaceData = { folders: [], items: [], trash: [], tasks: [] };
 
@@ -380,6 +383,13 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
   const [ownerMenuOpen, setOwnerMenuOpen] = useState<boolean>(false);
   const [taskModalOpen, setTaskModalOpen] = useState<boolean>(false);
   const [matePanelThreadId, setMatePanelThreadId] = useState('');
+  const [sidebarMates, setSidebarMates] = useState<WorkMateRecord[]>([]);
+  const [selectedMateId, setSelectedMateId] = useState('');
+  const [collapsedMateGroups, setCollapsedMateGroups] = useState<Set<string>>(() => new Set());
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mateSpaceOpen, setMateSpaceOpen] = useState(false);
+  const [mateInbox, setMateInbox] = useState<{ threadId: string; flows: WorkMateFlowRecord[] } | null>(null);
+  const [newTaskMateId, setNewTaskMateId] = useState('');
   const [mateFull, setMateFull] = useState(false);
   const [leadMenuOpen, setLeadMenuOpen] = useState<boolean>(false);
 
@@ -622,6 +632,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     setMembers(data.members || []);
     setNodes(data.nodes || []);
     setThreads(data.threads || []);
+    setSidebarMates(data.mates || []);
     setTasks(data.tasks || []);
     if (data.duolabase) {
       const status = {...DEFAULT_DB_STATUS, ...data.duolabase};
@@ -668,7 +679,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       }
       setSpaceData({
         threadId,
-        data: { folders: data.folders || [], items: data.items || [], trash: data.trash || [], tasks: data.tasks || [] }
+        data: { folders: data.folders || [], items: data.items || [], trash: data.trash || [], tasks: data.tasks || [],
+          workMateConflicts: data.workMateConflicts }
       });
     } catch {
       if (current()) {
@@ -1070,7 +1082,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
           syncAllActiveViews();
           return;
         }
-        if (parsed.type === 'workmate.updated' || parsed.type?.startsWith('thread.') || parsed.type?.startsWith('task.')) {
+        if (parsed.type === 'workmate.list_updated') void cur.loadBootstrap(true);
+        if (parsed.type?.startsWith('workmate.') || parsed.type?.startsWith('thread.') || parsed.type?.startsWith('task.')) {
           window.dispatchEvent(new CustomEvent('duolawork:mate', { detail: { type: parsed.type, threadId: parsed.threadId } }));
           if (parsed.type === 'workmate.updated' && parsed.threadId === cur.activeThreadId) void cur.loadSpace(cur.activeThreadId);
         }
@@ -1431,6 +1444,28 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     setActiveThreadId(threadId);
     setMobileSidebarOpen(false);
   };
+
+  const openSidebarMate = (threadId: string, mateId: string) => {
+    if (activeThreadId !== threadId || viewMode !== 'thread') handleSelectExistingThread(threadId);
+    setSelectedMateId(mateId);
+    setMateFull(false);
+    setMateSpaceOpen(false);
+    setMatePanelThreadId(threadId);
+  };
+
+  useEffect(() => {
+    if (!activeThreadId || isPendingThreadId(activeThreadId)) return;
+    let active = true;
+    const refresh = (event?: Event) => {
+      const source = (event as CustomEvent<{ threadId?: string; type: string }> | undefined)?.detail;
+      if (source && (source.threadId !== activeThreadId || source.type !== 'workmate.updated')) return;
+      void workMateRequest<{ flows: WorkMateFlowRecord[] }>(threadUrl(activeThreadId) + '/workmates/flow')
+        .then(result => { if (active) setMateInbox({ threadId: activeThreadId, flows: result.flows }); }).catch(() => {});
+    };
+    refresh();
+    window.addEventListener('duolawork:mate', refresh);
+    return () => { active = false; window.removeEventListener('duolawork:mate', refresh); };
+  }, [activeThreadId]);
 
   const handleCreateThread = async (preferredMemberId?: string) => {
     const curPending = pendingNewThreadRef.current;
@@ -2273,27 +2308,15 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       });
       return;
     }
-    if (newTaskKind === 'scheduled' && !sendingByThread[targetThreadId] && !visibleMessages.some(message => message.turnStatus === 'running')) {
-      await submitMessageToThread(targetThreadId, messageBody, {
-        restoreOnFail: () => { setNewTaskTitle(requirement); setTaskModalOpen(true); }
-      });
-      return;
-    }
     const root = '/api/v2/threads/' + encodeURIComponent(targetThreadId);
     try {
       const { mates } = await workMateRequest<{ mates: WorkMateRecord[] }>(root + '/workmates');
-      const mate = mates.find(item => item.isDefault)!;
-      if (newTaskKind === 'scheduled') {
-        await workMateRequest(root + '/workmates/flow', 'POST', {
-          targetThreadId: mate.thread.id, eventId: makeClientRequestId(targetThreadId), body: messageBody
-        });
-        setMatePanelThreadId(targetThreadId);
-      } else {
-        await workMateRequest('/api/v2/tasks', 'POST', {
-          sourceThreadId: mate.thread.id, kind: 'once', leadMemberId: leadId,
-          title: requirement.split('\n')[0].slice(0, 100), spec: { goal: requirement, workspaceRepoPath: activeThread?.workspacePath ?? null }
-        });
-      }
+      const mate = mates.find(item => item.thread.id === newTaskMateId) ?? mates.find(item => item.isDefault);
+      if (!mate) throw new Error(L('未找到可接单的 Mate', 'No Mate available'));
+      await workMateRequest(root + '/workmates/flow', 'POST', {
+        targetThreadId: mate.thread.id, eventId: makeClientRequestId(targetThreadId), body: messageBody, memberId: leadId
+      });
+      openSidebarMate(targetThreadId, mate.thread.id);
       void loadSpace(targetThreadId);
     } catch (error) {
       setNewTaskTitle(requirement);
@@ -2483,7 +2506,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
           : L('离线', 'Offline');
   const spaceThread = threads.find((t) => t.id === spaceThreadId) ?? null;
   const showWorkMate = Boolean(viewMode === 'thread' && activeThreadId && matePanelThreadId === activeThreadId && !isPendingThreadId(activeThreadId));
-  const showRightSpace = spaceOpen && !showWorkMate && (viewMode === 'thread' || viewMode === 'task');
+  const showRightSpace = (showWorkMate ? mateSpaceOpen : spaceOpen) && (viewMode === 'thread' || viewMode === 'task');
   const activeRefs = activeThread ? draftRefsByThread[activeThread.id] || [] : [];
   const activeDraft = activeThread ? inputDrafts[activeThread.id] || '' : '';
 
@@ -2491,6 +2514,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     showRightSpace ? (
       <CollaborationSpacePanel
         thread={spaceThread}
+        workMateConflicts={hasLoadedSpace ? spaceData?.data.workMateConflicts : undefined}
         materialsState={materialsState}
         members={members}
         duolabaseStatus={duolabaseStatus}
@@ -2888,11 +2912,12 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
 
   return (
     <WorkbenchColumns
+      sidebarVisible={!sidebarCollapsed}
       spaceVisible={showRightSpace && (viewMode === 'thread' ? Boolean(activeThread) : Boolean(taskDetail))}
       wideSpace={wideSpace}
       leaveWideSpace={() => setWideSpace(false)}
       data-build-id={buildId}
-      className={`communication${mobileSidebarOpen ? ' mobile-sidebar-open' : ''}`}
+      className={`communication${mobileSidebarOpen ? ' mobile-sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}
       onClick={() => {
         setOwnerMenuOpen(false);
         setLeadMenuOpen(false);
@@ -3045,8 +3070,19 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
             const owner = memberById.get(t.activeOwnerMemberId);
             const ownerName = owner?.name || t.activeOwnerMemberId;
             const selected = viewMode === 'thread' && activeThreadId === t.id;
+            const mates = sidebarMates.filter(mate => mate.mainThreadId === t.id);
+            const expanded = !collapsedMateGroups.has(t.id);
             return (
-              <div key={t.id} className={`channel-row ${selected ? 'selected' : ''}`}>
+              <React.Fragment key={t.id}>
+              <div className={`channel-row ${selected ? 'selected' : ''}`}>
+                <button type="button" className="thread-mate-disclosure" aria-expanded={expanded}
+                  aria-label={expanded ? L('折叠搭档', 'Collapse mates') : L('展开搭档', 'Expand mates')}
+                  onClick={() => setCollapsedMateGroups(previous => {
+                    const next = new Set(previous);
+                    if (next.has(t.id)) next.delete(t.id);
+                    else next.add(t.id);
+                    return next;
+                  })}>{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button>
                 <button
                   type="button"
                   onClick={() => handleSelectExistingThread(t.id)}
@@ -3084,6 +3120,15 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                   <Archive size={12} />
                 </button>
               </div>
+              {expanded && <div className="thread-mate-list" role="group" aria-label={L('对话搭档', 'Conversation mates')}>
+                {!mates.length && <button type="button" onClick={() => openSidebarMate(t.id, '')}><MessageSquare size={13} />{L('主 Mate', 'Main Mate')}</button>}
+                {mates.map(mate => <button key={mate.thread.id} type="button"
+                  aria-current={showWorkMate && selected && (selectedMateId ? mate.thread.id === selectedMateId : mate.isDefault) ? 'true' : undefined}
+                  onClick={() => openSidebarMate(t.id, mate.thread.id)}>
+                  <MessageSquare size={13} /><span>{mate.isDefault ? L('主 Mate', 'Main Mate') : mate.thread.title}</span>
+                </button>)}
+              </div>}
+              </React.Fragment>
             );
           })}
           {visibleThreads.length === 0 && !pendingNewThread && (
@@ -3145,6 +3190,9 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         </div>
       </aside>
       <ColumnDivider side="sidebar" />
+      <button type="button" className="sidebar-collapse-toggle dw-btn dw-btn-ghost dw-btn-icon"
+        aria-label={sidebarCollapsed ? L('展开对话栏', 'Expand sidebar') : L('收起对话栏', 'Collapse sidebar')}
+        onClick={() => setSidebarCollapsed(value => !value)}>{sidebarCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}</button>
       {mobileSidebarOpen && (
         <div
           className="mobile-sidebar-backdrop"
@@ -3319,6 +3367,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                   onClick={(e) => {
                     e.stopPropagation();
                     setNewTaskLeadId(activeThread.activeOwnerMemberId);
+                    setNewTaskMateId('');
                     setTaskModalOpen((v) => !v);
                   }}
                   className="dw-btn dw-btn-ghost dw-btn-sm"
@@ -3329,7 +3378,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 <button
                   type="button"
                   onClick={() => {
-                    if (showWorkMate) { setMatePanelThreadId(''); setSpaceOpen(true); }
+                    if (showWorkMate) setMateSpaceOpen(value => !value);
                     else setSpaceOpen((v) => !v);
                   }}
                   className="dw-btn dw-btn-ghost dw-btn-icon"
@@ -3337,10 +3386,13 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                   title={showRightSpace ? t('hideSpace') : t('expandSpace')}
                 >
                   {showRightSpace ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
+                  {showWorkMate && <small>{L('协作空间', 'Collaboration Space')} · {spaceItems.length}</small>}
                 </button>
                 <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-pressed={showWorkMate}
                   disabled={isPendingThreadId(activeThread.id)} onClick={() => {
                     setMateFull(false);
+                    setMateSpaceOpen(false);
+                    setSelectedMateId('');
                     setMatePanelThreadId(showWorkMate ? '' : activeThread.id);
                   }}><MessageSquare size={15} />WorkMate</button>
               </div>
@@ -3460,6 +3512,13 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                           />
 
                           <div className="flex flex-wrap items-center justify-between gap-2">
+                            <fieldset className="workmate-options"><legend>{L('在哪个 Mate 继续', 'Mate to use')}</legend>
+                              {sidebarMates.filter(item => item.mainThreadId === activeThread.id).map(item =>
+                                <label key={item.thread.id}><input type="radio" name="task-mate"
+                                  checked={newTaskMateId ? newTaskMateId === item.thread.id : item.isDefault}
+                                  onChange={() => { setNewTaskMateId(item.thread.id); setNewTaskLeadId(item.thread.activeOwnerMemberId); }} />
+                                  {item.isDefault ? L('主 Mate', 'Main Mate') : item.thread.title}</label>)}
+                            </fieldset>
                             <div className="relative flex items-center gap-2">
                               <span className="text-[11px] text-muted-foreground">{L('交给', 'Assign to')}</span>
                               <button
@@ -3538,6 +3597,9 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 )}
 
                 <div ref={messagesScrollRef} className="messages-scroll">
+                  {mateInbox?.threadId === activeThread.id && mateInbox.flows.some(flow => ['queued', 'stopping', 'delivered', 'slot_queued'].includes(flow.status)) && (
+                    <p className="workmate-inbox" role="status">{L('有来自 Mate 的交接正在排队或等待执行', 'A Mate handoff is waiting to run')}</p>
+                  )}
                   {messagesThreadId !== activeThread.id ? (
                     <div className="channel-intro" role="status">
                       {threadLoadError === activeThread.id ? (
@@ -3724,6 +3786,8 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                                   hour: '2-digit', minute: '2-digit'
                                 })}</time>
                               )}
+                              <WorkMateForward message={m} targets={sidebarMates.filter(item => item.mainThreadId === activeThread.id)
+                                .map(item => ({ id: item.thread.id, title: item.isDefault ? L('主 Mate', 'Main Mate') : item.thread.title }))} />
                             </header>
                             {!isUser &&
                               (() => {
@@ -4240,15 +4304,11 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 </footer>
               </section>
 
+              {showWorkMate && <WorkMatePanel key={activeThread.id} mainThreadId={activeThread.id} members={members}
+                selectedId={selectedMateId} onSelectMate={setSelectedMateId}
+                full={mateFull} toggleFull={() => setMateFull(value => !value)} close={() => setMatePanelThreadId('')} />}
               {showRightSpace && <ColumnDivider side="space" />}
               {renderRightSpace()}
-              {showWorkMate && <WorkMatePanel key={activeThread.id} mainThreadId={activeThread.id} members={members}
-                full={mateFull} toggleFull={() => setMateFull(value => !value)} close={() => setMatePanelThreadId('')}
-                openTask={(id, runId) => {
-                  requestedRunRef.current = runId;
-                  setActiveTaskId(id);
-                  setViewMode('task');
-                }} />}
             </div>
           </>
         ) : viewMode === 'archive' ? (

@@ -74,14 +74,15 @@ const previousRecipientSql = `(
 
 const workMateTools: DynamicToolDefinition[] = [
   { name: 'workmate_context', description: '读取主会话或同组 Mate 最近的对话与执行状态。', inputSchema: {
-    type: 'object', properties: { threadId: { type: 'string' } }, required: ['threadId']
+    type: 'object', properties: { threadId: { type: 'string' }, fromSeq: { type: 'integer' }, toSeq: { type: 'integer' } }, required: ['threadId']
   } },
   { name: 'workmate_send', description: '按用户要求把交接内容排队投递给同组的另一个会话。', inputSchema: {
     type: 'object', properties: { threadId: { type: 'string' }, body: { type: 'string' } }, required: ['threadId', 'body']
   } },
   { name: 'workmate_watch', description: '按用户要求对主会话本次执行设置定时检查和/或完工验收。', inputSchema: {
     type: 'object', properties: { targetMessageId: { type: 'string' }, targetRunId: { type: 'string' }, mateThreadId: { type: 'string' },
-      intervalSeconds: { type: 'integer', minimum: 15 }, review: { type: 'boolean' }, instructions: { type: 'string' } },
+      intervalSeconds: { type: 'integer', minimum: 15 }, review: { type: 'boolean' }, instructions: { type: 'string' },
+      autoRework: { type: 'boolean', description: '仅在用户明确授权自动返工时启用' } },
     description: 'targetMessageId 与 targetRunId 任选其一。'
   } },
   { name: 'workmate_file_read', description: '列出共享目录的文本文件，或读取指定文件及其 baseSha256。', inputSchema: {
@@ -600,7 +601,7 @@ export class ThreadEngine {
     const attempt = message.attemptId ? this.registry.getAttempt(message.attemptId) : null;
     if (attempt && attempt.status !== 'prepared') {
       const member = this.db.getMember(attempt.memberId);
-      if (!member || !['codex-app-server', 'claude-cli'].includes(member.driverKind)) return false;
+      if (!member || !['codex-app-server', 'claude-cli', 'acp-stdio'].includes(member.driverKind)) return false;
       if (!await this.registry.getDriver(member.driverKind).abortTurn(member, attempt).catch(() => false)) return false;
     }
     const timestamp = new Date().toISOString();
@@ -702,11 +703,12 @@ export class ThreadEngine {
   public async sendUserMessage(input: {
     threadId: string;
     body: string;
+    receiptMemberId?: string;
     idempotencyKey?: string;
     timeoutMs?: number;
     continuationContext?: string;
     clarifyReply?: { messageId: string; summary: string };
-    workMate?: 'message' | 'observe';
+    workMate?: 'message' | 'observe' | 'rework';
   }): Promise<{
     userMessage: ThreadMessageRecord;
     agentMessage: ThreadMessageRecord;
@@ -759,7 +761,7 @@ export class ThreadEngine {
       timeoutMs?: number;
       continuationContext?: string;
       clarifyReply?: { messageId: string; summary: string };
-      workMate?: 'message' | 'observe';
+      workMate?: 'message' | 'observe' | 'rework';
     },
     cleanClientKey: string | null
   ): Promise<{
@@ -775,6 +777,7 @@ export class ThreadEngine {
     const cleanBody = input.body.trim();
     if (!cleanBody) throw new Error('消息内容不能为空');
     const observing = input.workMate === 'observe';
+    const revising = input.workMate === 'rework';
 
     let reusedUserMsg: ThreadMessageRecord | null = null;
     let reusedAgentMsg: ThreadMessageRecord | null = null;
@@ -1063,9 +1066,10 @@ export class ThreadEngine {
         : '';
 
     const stagedRoot = !observing && ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind)
-      ? this.stageWorkMatePath?.(thread.id, input.workMate === 'message') : null;
+      ? this.stageWorkMatePath?.(thread.id, input.workMate === 'message' || revising) : null;
     const formatPromptForDriver = (packet: BuiltHandoffPacket): string => {
       if (observing) return cleanBody;
+      if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径修订，完成后工作台会发布变更。';
       const parts: string[] = [];
       if (protocolBrief) parts.push(protocolBrief);
       if (spaceMaterialsSummary) parts.push(`[协作空间资料]\n${spaceMaterialsSummary}`);
@@ -1095,14 +1099,14 @@ export class ThreadEngine {
       threadId: thread.id,
       allowedArtifactIds: pinnedArtifactId ? [pinnedArtifactId] : [],
       ttlMs: Math.max(30 * 60_000, input.timeoutMs ?? CHAT_MAX_MS) + 60_000,
-      toolPolicy: observing ? 'none' : 'duolabase_full'
+      toolPolicy: observing || revising ? 'none' : 'duolabase_full'
     });
 
     const cwd =
-      (!observing && (thread.workspacePath || this.workMateWorkspace?.(thread.id))) ||
+      (!observing && !revising && (thread.workspacePath || this.workMateWorkspace?.(thread.id))) ||
       path.join(os.tmpdir(), 'duolawork-v2-workspaces', thread.id);
 
-    const dynamicTools = observing
+    const dynamicTools = observing || revising
       ? workMateTools.filter(tool => tool.name === 'workmate_file_read' || tool.name === 'workmate_material_read')
       : this.buildThreadOwnerTools();
     const promptForDriver = formatPromptForDriver(initialPacket);
@@ -1191,9 +1195,10 @@ export class ThreadEngine {
         member: targetMember,
         scopeKey: `thread:${thread.id}:${targetMember.id}`,
         cwd: staging?.cwd ?? cwd,
-        existingNativeSessionId: observing || staging ? null : cursor?.nativeSessionId ?? null,
-        existingBridgeMeta: observing || staging ? null : existingBridgeMeta,
+        existingNativeSessionId: observing || revising || staging ? null : cursor?.nativeSessionId ?? null,
+        existingBridgeMeta: observing || revising || staging ? null : existingBridgeMeta,
         readOnly: observing,
+        workspaceOnly: revising,
         baseArtifactId: pinnedArtifactId,
         baseArtifactVersion: pinnedArtifactVersion,
         prompt: promptForDriver,
@@ -1215,7 +1220,7 @@ export class ThreadEngine {
         ...(turnImages.length > 0 ? { images: turnImages } : {}),
         onToolCall: async (toolName, args) => {
           if (!this.actionHandler) throw new Error('Action handler not bound');
-          if (observing && !dynamicTools.some(tool => tool.name === toolName)) throw new Error('巡检与验收回合只允许读取产物');
+          if ((observing || revising) && !dynamicTools.some(tool => tool.name === toolName)) throw new Error('巡检、验收和返工回合只允许读取协作产物');
           if (toolName === 'task_ask_clarification') {
             await this.actionHandler.executeTool(claims, toolName, args);
             const parsedCard = normalizeClarificationCard(args);
@@ -1300,8 +1305,8 @@ export class ThreadEngine {
         };
       }
 
-      const responseText = observing ? result.text : await this.applyWorkMateWatchTags(result.text, claims);
-      let cleanedBody = observing ? responseText : await this.applyInlineArtifactAndActions(
+      const responseText = observing || revising ? result.text : await this.applyWorkMateWatchTags(result.text, claims);
+      let cleanedBody = observing || revising ? responseText : await this.applyInlineArtifactAndActions(
         responseText,
         claims,
         pinnedArtifactId,
@@ -1337,12 +1342,12 @@ export class ThreadEngine {
           JSON.stringify(attempt.usage),
           settledToolTrace.length > 0 ? JSON.stringify(settledToolTrace) : null,
           now,
-          Number(observing),
+          Number(observing || revising),
           placeholderAgentMsg.id
         );
 
       let finalMsg = this.getMessage(placeholderAgentMsg.id)!;
-      if (finalMsg.turnStatus !== 'canceled' && !observing && !staging) {
+      if (finalMsg.turnStatus !== 'canceled' && !observing && !revising && !staging) {
         const deliveredRevisionsPatch: Record<string, string> = {
           ...effectivePacket.coveredMessageRevisions,
           [userMsg.id]: computeMessageRevision(userMsg),
@@ -1397,7 +1402,7 @@ export class ThreadEngine {
 
         this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: finalMsg });
       }
-      if ((observing || staging) && finalMsg.turnStatus !== 'canceled') this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: finalMsg });
+      if ((observing || revising || staging) && finalMsg.turnStatus !== 'canceled') this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: finalMsg });
 
       return {
         userMessage: userMsg,
@@ -1575,7 +1580,7 @@ export class ThreadEngine {
 
       let cleanText: string;
       try {
-        cleanText = this.applyInlineArtifactAndActionsSync(
+        cleanText = r.workmate_kind === 'rework' ? rawText : this.applyInlineArtifactAndActionsSync(
           rawText,
           recClaims,
           pinnedArtId,
@@ -1599,14 +1604,15 @@ export class ThreadEngine {
       this.db.sqlite
         .prepare(
           `UPDATE v2_thread_messages
-           SET body = ?, turn_status = 'completed', usage_json = ?, updated_at = ?
+           SET body = ?, turn_status = 'completed', usage_json = ?, updated_at = ?,
+               inline_actions_applied = CASE WHEN ? THEN 1 ELSE inline_actions_applied END
            WHERE id = ?`
         )
-        .run(cleanText + stagedNote, String(r.usage_json), now, msgId);
+        .run(cleanText + stagedNote, String(r.usage_json), now, Number(r.workmate_kind === 'rework'), msgId);
 
       const reconciledMsg = this.getMessage(msgId)!;
-      if (staging) {
-        staging.clear();
+      if (staging || r.workmate_kind === 'rework') {
+        staging?.clear();
         this.emit({ type: 'thread.message_updated', threadId, payload: reconciledMsg });
         updated.push(reconciledMsg);
         continue;

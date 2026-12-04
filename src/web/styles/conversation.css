@@ -1474,3 +1474,28 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
   .has-workmate > .conversation-column { display: none; }
   .has-workmate > .workmate-panel { flex: 1; min-width: 0; }
 }
+
+.thread-mate-disclosure { flex: 0 0 24px; display: grid; place-items: center; padding: 3px; border: 0; background: transparent; color: var(--color-muted-foreground, #607087); }
+.thread-mate-list { display: flex; flex-direction: column; gap: 2px; padding: 1px 5px 5px 39px; }
+.thread-mate-list button { display: flex; align-items: center; gap: 7px; padding: 5px 7px; border: 0; border-radius: 6px; background: transparent; color: var(--color-muted-foreground, #536580); font-size: 12px; text-align: start; }
+.thread-mate-list button:hover, .thread-mate-list button[aria-current="true"] { background: var(--color-muted, #e8effb); color: var(--color-foreground, #2d4879); }
+.thread-mate-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sidebar-collapse-toggle { position: absolute; z-index: 8; top: 6px; left: calc(var(--dw-sidebar-width) - 30px); }
+.sidebar-collapsed .sidebar-collapse-toggle { left: 3px; }
+@media (min-width: 769px) {
+  .sidebar-collapsed > .comm-sidebar, .sidebar-collapsed > .workbench-divider-sidebar { display: none; }
+  .sidebar-collapsed > .comm-main > .comm-header { padding-left: 42px; }
+}
+@media (max-width: 768px) { .sidebar-collapse-toggle { display: none; } }
+.workmate-task-detail { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.workmate-task-detail progress { width: 100%; }
+.workmate-steps li { padding: 7px 0; }
+.workmate-steps small { display: block; color: var(--color-muted-foreground, #536580); }
+.workmate-inbox, .workmate-conflicts { margin: 6px 12px; padding: 8px; border: 1px solid var(--color-border, #e5e9f1); border-radius: 8px; color: var(--color-foreground, #253347); background: var(--color-muted, #f3f6fb); }
+.workmate-conflicts { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-height: 45%; overflow: auto; }
+.workmate-compare { width: 100%; }
+.workmate-compare pre { max-height: 170px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.workmate-compare textarea { width: 100%; }
+.workmate-forward .workmate-form { padding: 8px 0; align-items: stretch; }
+.message-content > header .workmate-forward { position: relative; }
+.message-content > header .workmate-forward .workmate-form { position: absolute; z-index: 7; inset-inline-end: 0; inset-block-start: 100%; width: min(290px, 70vw); padding: 10px; background: var(--color-background, white); border: 1px solid var(--color-border, #e5e9f1); border-radius: 8px; }
