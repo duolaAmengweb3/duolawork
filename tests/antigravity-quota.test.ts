@@ -38,13 +38,14 @@ test('Parses genuine quota buckets, independent credits, auth problems and accou
   const quota = parseAgyUsageQuotaOutput(command('usage', { groups: [gemini, {
     name: 'Claude and GPT models',
     buckets: [
-      { id: 'amount', name: 'Bonus', remaining_amount: 0 },
+      { id: 'amount', name: 'Bonus', remaining_amount: 0, reset_time: '1970-01-01T00:00:00Z' },
       { id: 'large', remaining_amount: 123 },
       { id: 'bad', remaining_fraction: 2 }
     ]
   }] }), command('credits', { remaining_credits: 25, upgrade_uri: 'https://example.test/credits' }));
   assert.equal(quota.groups.length, 2);
   assert.deepEqual(quota.groups[1].buckets.map(b => [b.remainingAmount, b.remainingFraction]), [[0, null], [123, null]]);
+  assert.equal(quota.groups[1].buckets[0].resetTime, null);
   assert.equal(quota.remainingCredits, 25);
   assert.equal(quota.upgradeUri, 'https://example.test/credits');
   assert.equal(parseAgyUsageQuotaOutput('', '', { usageError: 'Keychain unavailable' }).status, 'auth_required');
@@ -74,12 +75,13 @@ test('Registry collapses simultaneous reads, expires at three minutes and invali
   t.mock.method(Date, 'now', () => now);
   try {
     let calls = 0;
+    let nextStatus: MemberQuotaSnapshot['status'] = 'ok';
     let release!: () => void;
     const initial = new Promise<void>(resolve => { release = resolve; });
     const driver = new AcpStdioDriver();
     driver.getQuota = async (target: MemberRecord): Promise<MemberQuotaSnapshot> => {
       if (++calls === 1) await initial;
-      return quotaSnapshot(target.id, 'ok');
+      return quotaSnapshot(target.id, nextStatus);
     };
     app.registry.register(driver);
     const target = member();
@@ -98,10 +100,13 @@ test('Registry collapses simultaneous reads, expires at three minutes and invali
     await app.registry.memberQuota(target, { force: true });
     assert.equal(calls, 3);
     app.registry.invalidateMemberQuota(target.id);
-    await app.registry.memberQuota(target);
-    assert.equal(calls, 4);
-    await app.registry.memberQuota({ ...target, config: { ...target.config, args: ['--app-data-dir=/other'] } });
+    nextStatus = 'unavailable';
+    assert.equal((await app.registry.memberQuota(target))?.status, 'unavailable');
+    nextStatus = 'ok';
+    assert.equal((await app.registry.memberQuota(target))?.status, 'ok');
     assert.equal(calls, 5);
+    await app.registry.memberQuota({ ...target, config: { ...target.config, args: ['--app-data-dir=/other'] } });
+    assert.equal(calls, 6);
   } finally {
     await app.close();
     await fs.rm(root, { force: true, recursive: true });

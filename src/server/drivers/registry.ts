@@ -122,7 +122,7 @@ export class DriverRegistry {
       }).catch(() => quotaSnapshot(member.id, 'unavailable')).then((quota) => {
         if (this.quotaRequests.get(member.id) === request) {
           this.quotaRequests.delete(member.id);
-          if (request.cacheable) this.quotas.set(member.id, { key, expires: Date.now() + 180_000, quota });
+          if (request.cacheable && quota.status !== 'unavailable') this.quotas.set(member.id, { key, expires: Date.now() + 180_000, quota });
         }
         return quota;
       })

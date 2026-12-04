@@ -57,9 +57,10 @@ export function parseAgyUsageQuotaOutput(
       const remainingAmount = nonnegative(bucket.remaining_amount);
       if (remainingFraction === null && remainingAmount === null) continue;
       const resetTime = text(bucket.reset_time);
+      const parsedReset = Date.parse(resetTime);
       buckets.push({
         id, name: text(bucket.name) || id, window: text(bucket.window) || null, remainingFraction, remainingAmount,
-        resetTime: Number.isFinite(Date.parse(resetTime)) ? new Date(resetTime).toISOString() : null
+        resetTime: Number.isFinite(parsedReset) && parsedReset > 0 ? new Date(parsedReset).toISOString() : null
       });
     }
     if (buckets.length) groups.push({ name, description: text(group.description) || undefined, buckets });

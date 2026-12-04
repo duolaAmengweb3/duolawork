@@ -315,6 +315,11 @@ const { result: verifyReport } = await transactionalAppInstall({
     ]) {
       delete cleanLaunchEnv[k];
     }
+    for (const k of Object.keys(cleanLaunchEnv)) {
+      if (/^(?:AGY_|ANTIGRAVITY_|GEMINI_HOME$|T3_|T3CODE_)/.test(k)) {
+        delete cleanLaunchEnv[k];
+      }
+    }
     const launched = spawn(appExec, [], {
       detached: true,
       stdio: 'ignore',
