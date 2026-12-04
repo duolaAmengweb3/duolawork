@@ -151,7 +151,6 @@ export class WorkMateEngine {
     const main = this.threads.getThread(mainThreadId);
     if (!main || main.status !== 'active') throw new Error('主会话不存在或已归档');
     const title = input.isDefault ? DEFAULT_MATE_TITLE : input.title?.trim().slice(0, 100);
-    if (!title) throw new Error('请填写 Mate 名称');
     return this.db.inTransaction(() => {
       if (input.isDefault) {
         const row = this.db.sqlite.prepare('SELECT thread_id FROM v2_workmates WHERE main_thread_id = ? AND is_default = 1')
@@ -163,7 +162,7 @@ export class WorkMateEngine {
         }
       }
       const thread = this.threads.createThread({
-        title,
+        title: title || this.nextMateTitle(mainThreadId),
         activeOwnerMemberId: input.memberId || main.activeOwnerMemberId,
         projectId: main.projectId
       });
@@ -172,6 +171,17 @@ export class WorkMateEngine {
       this.threads.emit({ type: 'workmate.list_updated', threadId: mainThreadId });
       return { thread, mainThreadId, isDefault: Boolean(input.isDefault) };
     });
+  }
+
+  private nextMateTitle(mainThreadId: string) {
+    const siblings = this.db.sqlite.prepare(`
+      SELECT t.title FROM v2_workmates w JOIN v2_threads t ON t.id = w.thread_id
+      WHERE w.main_thread_id = ?
+    `).all(mainThreadId) as { title: string }[];
+    const usedTitles = new Set(siblings.map(({ title }) => title.toLowerCase()));
+    let number = 1;
+    while (usedTitles.has(`mate ${number}`)) number += 1;
+    return `Mate ${number}`;
   }
 
   public execution(threadId: string) {

@@ -393,9 +393,6 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
       : mate)
     : mateRecords, [locale, mateRecords]);
   const [creatingMateFor, setCreatingMateFor] = useState('');
-  const [mateName, setMateName] = useState('');
-  const [mateOwnerId, setMateOwnerId] = useState('');
-  const [creatingMate, setCreatingMate] = useState(false);
   const [openChatTask, setOpenChatTask] = useState<{ id: string; runId?: string } | null>(null);
   const chatTaskDetailRef = useRef<HTMLDivElement>(null);
   const taskNavigation = useRef(0);
@@ -1478,21 +1475,18 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
     setMobileSidebarOpen(false);
   };
 
-  const handleCreateMate = async (event: React.FormEvent, rootId: string) => {
-    event.preventDefault();
-    if (creatingMate || !mateName.trim()) return;
-    setCreatingMate(true);
+  const handleCreateMate = async (rootId: string) => {
+    if (creatingMateFor) return;
+    const navigation = taskNavigation.current;
+    setCreatingMateFor(rootId);
     try {
-      const mate = await workMateRequest<WorkMateRecord>(threadUrl(rootId) + '/workmates', 'POST', {
-        title: mateName.trim(), memberId: mateOwnerId || undefined
-      });
+      const mate = await workMateRequest<WorkMateRecord>(threadUrl(rootId) + '/workmates', 'POST');
       setSidebarMates(current => current.some(item => item.thread.id === mate.thread.id) ? current : [...current, mate]);
-      setCreatingMateFor('');
-      handleSelectExistingThread(mate.thread.id, rootId);
+      if (navigation === taskNavigation.current) handleSelectExistingThread(mate.thread.id, rootId);
     } catch (error) {
       showChatNotice((error as Error).message);
     } finally {
-      setCreatingMate(false);
+      setCreatingMateFor('');
     }
   };
 
@@ -3236,28 +3230,9 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                       : mate.activity === 'queued' ? L('排队中', 'Queued') : L('已设唤醒', 'Watching')}</small>}
                   </button>)}
                 </div>}
-                {creatingMateFor === t.id ? (
-                  <form className="thread-mate-create" onSubmit={event => void handleCreateMate(event, t.id)}>
-                    <input className="dw-input" required maxLength={100} value={mateName} onChange={event => setMateName(event.target.value)}
-                      aria-label={L('Mate 名称', 'Mate name')} placeholder={L('Mate 名称', 'Mate name')} />
-                    <fieldset className="workmate-options">
-                      <legend>{L('承接成员', 'Agent')}</legend>
-                      {[{ id: '', name: L('使用主会话成员', 'Use the main agent') }, ...members].map(member =>
-                        <label key={member.id}>
-                          <input type="radio" name="new-mate-agent" checked={member.id === mateOwnerId}
-                            onChange={() => setMateOwnerId(member.id)} /> {member.name}
-                        </label>)}
-                    </fieldset>
-                    <div className="flex gap-2">
-                      <button type="submit" disabled={creatingMate}>{L('创建 Mate', 'Create Mate')}</button>
-                      <button type="button" disabled={creatingMate} onClick={() => setCreatingMateFor('')}>{L('取消', 'Cancel')}</button>
-                    </div>
-                  </form>
-                ) : (
-                  <button type="button" onClick={() => { setMateName(''); setMateOwnerId(''); setCreatingMateFor(t.id); }}>
-                    <Plus size={13} />{L('新建 Mate', 'New Mate')}
-                  </button>
-                )}
+                <button type="button" disabled={Boolean(creatingMateFor)} onClick={() => void handleCreateMate(t.id)}>
+                  <Plus size={13} />{creatingMateFor === t.id ? L('创建中…', 'Creating…') : L('新建 Mate', 'New Mate')}
+                </button>
               </div>}
               </React.Fragment>
             );

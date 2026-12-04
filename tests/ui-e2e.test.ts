@@ -65,7 +65,7 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     assert.equal(await expandTree.getAttribute('data-connected'), null);
     await expandTree.click();
     await sidebarMate.click();
-    await page.getByRole('heading', { name: '我的复核 Mate' }).waitFor();
+    await page.getByRole('heading', { name: '我的复核 Mate', level: 1 }).waitFor();
     assert.equal(await page.getByRole('heading', { name: '双唤醒测试' }).count(), 0);
     assert.equal(await page.locator('.chat-composer').count(), 1);
     assert.equal(await sidebarMate.getAttribute('aria-current'), 'true');
@@ -141,11 +141,20 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await sharedSpace.getByText('从 Mate 修改的共享文档', { exact: true }).waitFor();
 
     await page.getByRole('button', { name: '新建 Mate', exact: true }).click();
-    await page.getByRole('textbox', { name: 'Mate 名称' }).fill('资料搭档');
-    await page.getByRole('radio', { name: '复核成员', exact: true }).check();
-    await page.getByRole('button', { name: '创建 Mate', exact: true }).click();
-    await page.getByRole('heading', { name: '资料搭档', exact: true, level: 1 }).waitFor();
+    await page.getByRole('heading', { name: 'Mate 1', exact: true, level: 1 }).waitFor();
     assert.equal(await page.locator('.chat-composer').count(), 1);
+    const members = page.getByRole('group', { name: '切换当前对接成员' });
+    assert.equal(await members.getByRole('button', { name: '主流程成员', exact: true }).getAttribute('aria-pressed'), 'true');
+    const reviewer = members.getByRole('button', { name: '复核成员', exact: true });
+    await reviewer.click();
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('.composer-quick-mentions button'))
+      .some(button => button.textContent?.trim() === '复核成员' && button.getAttribute('aria-pressed') === 'true'));
+    assert.equal(app.threads.getThread(root.id)?.activeOwnerMemberId, '主流程成员');
+    await page.getByRole('button', { name: '重命名对话' }).click();
+    const titleInput = page.locator('.comm-header input.dw-input');
+    await titleInput.fill('资料搭档');
+    await titleInput.press('Enter');
+    await page.getByRole('heading', { name: '资料搭档', exact: true, level: 1 }).waitFor();
     await sharedSpace.getByText('从 Mate 修改的共享文档', { exact: true }).waitFor();
     await sharedSpace.getByRole('button', { name: '返回列表' }).click();
     await sharedSpace.locator('.space-tabs').getByRole('button', { name: /任务/ }).click();
@@ -880,12 +889,12 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await page.locator('.dw-inline-panel textarea').fill('HOLD_STEP 测试派单校验');
     await page.getByRole('radio', { name: 'Mate（默认）', exact: true }).check();
     await page.getByRole('button', { name: '交给 Agent 立项' }).click();
-    await page.getByRole('heading', { name: 'Mate（默认）', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Mate（默认）', exact: true, level: 1 }).waitFor();
     await taskConversation.getByRole('button', { name: '测试派单校验', exact: true }).waitFor();
     await page.locator('.channel-open-btn').filter({ hasText: '已重命名对话' }).click();
     await taskConversation.getByRole('button', { name: '已派出任务 · 测试派单校验', exact: true }).click();
     const card = taskConversation.getByRole('region', { name: '测试派单校验' });
-    await page.getByRole('heading', { name: 'Mate（默认）', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Mate（默认）', exact: true, level: 1 }).waitFor();
     await card.getByRole('button', { name: '停止执行' }).click();
     await card.locator('.delivery-badge:has-text("已取消")').waitFor();
     await card.getByRole('button', { name: '删除任务' }).click();

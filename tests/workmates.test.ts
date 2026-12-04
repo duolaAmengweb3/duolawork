@@ -238,6 +238,14 @@ test('Existing conversations get a default Mate and any original message can be 
     const boot = await (await fetch(url + '/api/v2/bootstrap')).json();
     assert.deepEqual(new Set(boot.mates.filter((item: { isDefault: boolean }) => item.isDefault).map((item: { mainThreadId: string }) => item.mainThreadId)),
       new Set([work.id, another.id]));
+    const createUrl = url + '/api/v2/threads/' + work.id + '/workmates';
+    const created = await Promise.all([1, 2].map(async () => {
+      const response = await fetch(createUrl, { method: 'POST' });
+      assert.equal(response.status, 201);
+      return (await response.json()).thread;
+    }));
+    assert.deepEqual(created.map(thread => thread.title).sort(), ['Mate 1', 'Mate 2']);
+    assert.ok(created.every(thread => thread.activeOwnerMemberId === work.activeOwnerMemberId));
     const one = app.workmates.create(work.id, { title: '调研', memberId: 'reviewer' }).thread;
     const two = app.workmates.create(work.id, { title: '编稿', memberId: 'second' }).thread;
     const original = await app.threads.sendUserMessage({ threadId: one.id, body: '第一条确证信息' });

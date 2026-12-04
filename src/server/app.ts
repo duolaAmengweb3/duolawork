@@ -2027,7 +2027,7 @@ export class DuolaWorkApp {
           if (method === 'POST' || (method === 'DELETE' && action === 'watch')) {
             const body = await readJsonBody(req);
             if (!action) return sendJson(res, 201, this.workmates.create(threadId, {
-              title: String(body.title || ''), memberId: typeof body.memberId === 'string' ? body.memberId : undefined
+              title: typeof body.title === 'string' ? body.title : undefined, memberId: typeof body.memberId === 'string' ? body.memberId : undefined
             }));
             if (action === 'flow') {
               const transfer = { sourceThreadId: threadId, targetThreadId: String(body.targetThreadId || ''), eventId: String(body.eventId || ''),
