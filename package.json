@@ -12,7 +12,7 @@
     "desktop": "node scripts/run-desktop.mjs",
     "build": "node scripts/build-app.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test tests/*.test.ts scripts/legacy-receiver/*.test.mjs",
     "verify:live": "node --import tsx tests/live-codex-gemini2vps.ts --live",
     "package:mac": "node scripts/package-mac.mjs",
     "package:dmg": "node scripts/package-dmg.mjs",

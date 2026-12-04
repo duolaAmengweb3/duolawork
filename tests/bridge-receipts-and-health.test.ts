@@ -75,6 +75,15 @@ test('reconciliation in a shared channel attributes interleaved and paged replie
     assert.equal((await reconcile('A')).text, 'response A');
     page = { activity: [{...turns[0], status:'failed'}], messages: [request, foreignReply] };
     assert.equal((await reconcile('A')).state, 'failed');
+    const fullBody = '开头\n' + '日报正文。'.repeat(2200) + '\n全文结束';
+    page = {
+      activity: [{...turns[0], status:'stalled'}],
+      deliveryIssues: [{ messageId: 'A', memberId: 'receiver', action: 'review_incomplete' }],
+      messages: [request, { id: 'a', authorId: 'receiver', replyTo: 'A', usageTurnId: 'turnA', body: fullBody }]
+    };
+    const recovered = await reconcile('A');
+    assert.equal(recovered.state, 'completed');
+    assert.equal(recovered.text, fullBody);
   } finally {
     await new Promise<void>((resolve) => hub.close(() => resolve()));
     fs.rmSync(dir, {recursive: true, force: true});
