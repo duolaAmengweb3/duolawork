@@ -90,6 +90,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     });
     const proof = process.env.DUOLAWORK_NATIVE_CAPTURES;
     const capture = async (label: string) => {
+      await page.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished.catch(() => {}))));
       assert.equal(await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - innerWidth)), 0);
       if (proof) await page.screenshot({ path: path.join(proof, label + '.png') });
     };
@@ -148,9 +149,11 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.equal(first.auth.listSessions()[0].id, activeSession.id);
     assert.equal(await page.locator('.comm-header h1').evaluate(el => getComputedStyle(el.parentElement!).display), 'flex');
     assert.equal(await page.locator('.native-workbench-nav').count(), 0);
-    assert.equal(await page.locator('.comm-header').evaluate(el => el.getBoundingClientRect().height), 72);
+    const headerHeight = await page.locator('.comm-header').evaluate(el => el.getBoundingClientRect().height);
+    assert.ok(headerHeight >= 52 && headerHeight <= 64, `Expected header height in 52..64, got ${headerHeight}`);
     const composerBounds = await page.locator('.chat-composer').boundingBox();
     assert.ok(composerBounds && composerBounds.height <= 64);
+    await capture('mobile-empty-chat');
     await page.getByRole('button', { name: '对话工具', exact: true }).click();
     const sheet = page.getByRole('dialog', { name: '对话工具' });
     await sheet.getByRole('button', { name: '拍照' }).waitFor();
@@ -175,6 +178,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await folders.getByRole('button', { name: '上一级' }).click();
     await folders.getByRole('button', { name: '项目目录', exact: true }).click();
     await folders.getByText(projectPath, { exact: true }).waitFor();
+    await capture('mobile-workspace-picker');
     await folders.getByRole('button', { name: '使用此目录' }).click();
     await folders.waitFor({ state: 'hidden' });
     assert.equal(await pickWorkspace.innerText(), '项目目录');
@@ -190,6 +194,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.equal(await back(), false);
     const openSidebar = page.locator('.communication.mobile-sidebar-open #workbench-sidebar');
     await openSidebar.waitFor();
+    await capture('mobile-sidebar');
     assert.equal(await back(), true);
     assert.equal(await page.locator('.connect-screen').count(), 0);
     assert.deepEqual(await stored(), activeStorage);
@@ -224,6 +229,9 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.match((await image.getAttribute('src'))!, /^blob:/);
     assert.ok(mediaAuthorization);
     await capture('mobile-chat-media');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await capture('mobile-chat-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
     const download = page.waitForEvent('download');
     await imageCard.getByRole('button', { name: '保存到本地' }).click();
     const copy = await download;
@@ -461,6 +469,8 @@ test('390×844 mobile shell checks for updates, dismisses to nav pill across rel
     );
     await page.getByRole('button', { name: '继续', exact: true }).click();
     await page.getByText('发现新版本 v9.9.9').waitFor();
+    await page.getByRole('heading', { name: '自动更新测试', level: 1 }).waitFor();
+    await page.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished.catch(() => {}))));
     assert.equal(await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - innerWidth)), 0);
     const proof = process.env.DUOLAWORK_NATIVE_CAPTURES;
     if (proof) await page.screenshot({ path: path.join(proof, 'mobile-update-banner.png') });

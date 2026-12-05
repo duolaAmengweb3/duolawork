@@ -1,6 +1,6 @@
 {
   "name": "duolawork-mobile",
-  "version": "3.1.6",
+  "version": "3.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -18,7 +18,8 @@
     "@capacitor/filesystem": "^7.0.0",
     "@capacitor/ios": "7.6.11",
     "@capacitor/preferences": "^7.0.0",
-    "@capacitor/share": "^7.0.0"
+    "@capacitor/share": "^7.0.0",
+    "vaul": "^1.1.2"
   },
   "devDependencies": {
     "@capacitor/cli": "7.6.11"

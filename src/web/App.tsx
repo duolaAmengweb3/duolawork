@@ -1,4 +1,5 @@
 import { mobileRuntime, useWorkbenchMedia } from './lib/mobile-runtime.js';
+import { MobileSheet } from './lib/mobile-sheet.js';
 import type { MobileTarget } from '../shared/notification-types.js';
 import { ViewCache, ViewCacheContext, useViewCache, useViewData } from './view-cache.js';
 import { Toaster } from 'sonner';
@@ -329,18 +330,16 @@ type DocumentView = {artifact: ArtifactRecord; versions: ArtifactVersionRecord[]
 
 declare const __DW_NATIVE_SHELL__: boolean;
 
-function closeComposerTools(button: HTMLElement) {
-  button.closest('dialog')?.close();
-}
-
 function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: React.ReactNode }): React.JSX.Element {
   const { resetSession } = props;
-  const ComposerTools = __DW_NATIVE_SHELL__ ? 'dialog' : 'div';
   const views = useViewCache();
   const { locale, toggleLocale, t, L } = useI18n();
   const [dark, setDark] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('dw2-theme') === 'dark';
+      const saved = localStorage.getItem('dw2-theme');
+      if (saved === 'dark') return true;
+      if (saved === 'light') return false;
+      return Boolean(__DW_NATIVE_SHELL__ && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
     } catch {
       return false;
     }
@@ -433,6 +432,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   // Custom popover states
   const [switchingThreads, setSwitchingThreads] = useState<Set<string>>(() => new Set());
   const [ownerMenuOpen, setOwnerMenuOpen] = useState<boolean>(false);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState<boolean>(false);
   const [taskModalOpen, setTaskModalOpen] = useState<boolean>(false);
   const [wakeControlsOpen, setWakeControlsOpen] = useState(false);
   const [mateRecords, setSidebarMates] = useState<WorkMateRecord[]>([]);
@@ -555,6 +555,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const composerFileRef = useRef<HTMLInputElement | null>(null);
   const composerImageRef = useRef<HTMLInputElement | null>(null);
+  const composerCameraRef = useRef<HTMLInputElement | null>(null);
   const activeThreadIdRef = useRef<string>('');
   const deletingTaskIdRef = useRef<string | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
@@ -619,6 +620,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     setEditingThreadTitle(false);
     setEditingWorkspace(false);
     setOwnerMenuOpen(false);
+    setMobileToolsOpen(false);
     setLeadMenuOpen(false);
     setConfirmDeleteTaskId(null);
   }, []);
@@ -626,10 +628,12 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
     document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-    try {
-      localStorage.setItem('dw2-theme', dark ? 'dark' : 'light');
-    } catch {
-      // ignore storage errors
+    if (!__DW_NATIVE_SHELL__) {
+      try {
+        localStorage.setItem('dw2-theme', dark ? 'dark' : 'light');
+      } catch {
+        // ignore storage errors
+      }
     }
     const bridge = getDesktopBridge();
     if (bridge?.setTheme) {
@@ -642,6 +646,20 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       }).catch(() => {});
     }
   }, [dark, cloudMode, authState.checked, authState.authenticated]);
+
+  useEffect(() => {
+    if (!__DW_NATIVE_SHELL__ || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onScheme = (ev: MediaQueryListEvent) => {
+      try {
+        if (localStorage.getItem('dw2-theme') === null) setDark(ev.matches);
+      } catch {
+        setDark(ev.matches);
+      }
+    };
+    mq.addEventListener?.('change', onScheme);
+    return () => mq.removeEventListener?.('change', onScheme);
+  }, []);
 
   const memberById = useMemo(() => {
     const map = new Map<string, MemberRecord>();
@@ -1571,7 +1589,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       if (mobileSidebarOpen) {
         if (__DW_NATIVE_SHELL__ && sidebarOpenedByBack.current) return;
         setMobileSidebarOpen(false);
-      } else if (spaceOpen) setSpaceOpen(false);
+      } else if (__DW_NATIVE_SHELL__ && mobileToolsOpen) setMobileToolsOpen(false);
+      else if (spaceOpen) setSpaceOpen(false);
       else if (__DW_NATIVE_SHELL__ && openChatTask) setOpenChatTask(null);
       else if (viewMode !== 'thread') setViewMode('thread');
       else if (__DW_NATIVE_SHELL__) {
@@ -1582,7 +1601,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     };
     window.addEventListener('dw-native-back', back);
     return () => window.removeEventListener('dw-native-back', back);
-  }, [mobileSidebarOpen, spaceOpen, viewMode, __DW_NATIVE_SHELL__ ? openChatTask : null]);
+  }, [mobileSidebarOpen, spaceOpen, viewMode, __DW_NATIVE_SHELL__ ? mobileToolsOpen : null, __DW_NATIVE_SHELL__ ? openChatTask : null]);
 
   const handleCreateMate = async (rootId: string) => {
     if (creatingMateFor) return;
@@ -3170,7 +3189,15 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           </div>
           <button
             type="button"
-            onClick={() => setDark((d) => !d)}
+            onClick={() => setDark((d) => {
+              const next = !d;
+              try {
+                localStorage.setItem('dw2-theme', next ? 'dark' : 'light');
+              } catch {
+                // ignore storage errors
+              }
+              return next;
+            })}
             className="comm-theme-toggle"
             aria-label={t('toggleTheme')}
             title={dark ? L('切换到浅色模式', 'Switch to light mode') : L('切换到深色模式', 'Switch to dark mode')}
@@ -3490,7 +3517,22 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           if (cardId) revealCard(cardId);
         }} /></React.Suspense>}
         {(!__DW_NATIVE_SHELL__ || viewMode !== 'schedules') && (viewMode !== 'thread' || !activeThread) && (
-          <div className="mobile-nav-bar">{mobileNavigation}</div>
+          <div className="mobile-nav-bar">
+            {mobileNavigation}
+            {__DW_NATIVE_SHELL__ && (
+              <h1 className="phone-page-title">
+                {viewMode === 'members'
+                  ? t('navMembers')
+                  : viewMode === 'connectors'
+                    ? t('navConnectors')
+                    : viewMode === 'vault'
+                      ? t('navVault')
+                      : viewMode === 'archive'
+                        ? archiveDetail?.archive.name || L('历史归档', 'Archive')
+                        : t('sidebarThreads')}
+              </h1>
+            )}
+          </div>
         )}
         {chatNotice && (
           <div className="comm-toast" role="status">
@@ -3604,13 +3646,18 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     </div>
                   )}
                   {__DW_NATIVE_SHELL__ ? (
-                    <NativeConversationControls key={activeThread.id + ':' + activeThread.activeOwnerMemberId}
+                    <NativeConversationControls key={activeThread.id}
                       thread={activeThread} members={members}
                       ownerName={currentOwner?.name || activeThread.activeOwnerMemberId}
+                      ownerDriver={ownerDriver ? String(ownerDriver) : undefined}
                       statusText={ownerStatusLabel} statusClass={ownerStatusClass}
                       switching={switchingThreads.has(activeThread.id)}
                       workspaceAvailable={isLocalCodingMember(currentOwner) && !isPendingThreadId(activeThread.id)}
+                      permissionMode={activeThread.permissionMode ?? 'full_access'}
+                      controlsEnabled={controlsEnabled}
+                      inferenceSupported={!isPendingThreadId(activeThread.id) && Boolean(currentOwner) && ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(String(ownerDriver))}
                       onSwitch={memberId => void handleSwitchOwner(memberId)}
+                      onPermissionChange={mode => void setThreadPermission(activeThread.id, mode)}
                       onWorkspace={workspace => {
                         setThreads(previous => previous.map(thread => thread.id === mainThreadId ? { ...thread, ...workspace } : thread));
                       }}
@@ -3660,6 +3707,17 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 >
                   {showRightSpace ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
                 </button>
+                {__DW_NATIVE_SHELL__ && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateThread()}
+                    className="dw-btn dw-btn-ghost dw-btn-icon"
+                    aria-label={t('newThreadAria')}
+                    title={t('newThreadTitle')}
+                  >
+                    <Plus size={19} />
+                  </button>
+                )}
                 {!isPendingThreadId(activeThreadId) && <button type="button" className={__DW_NATIVE_SHELL__ ? "dw-btn dw-btn-ghost dw-btn-sm thread-wake" : "dw-btn dw-btn-ghost dw-btn-sm"} aria-expanded={wakeControlsOpen}
                   aria-label={L('唤醒', 'Wake-ups')} title={L('唤醒', 'Wake-ups')}
                   onClick={() => setWakeControlsOpen(value => !value)}><Clock size={15} /><span>{L('唤醒', 'Wake-ups')}</span></button>}
@@ -4055,31 +4113,41 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                             id={m.id} tabIndex={-1}
                             className={`chat-message ${isUser ? 'owner-message' : ''}`}
                           >
-                          {(!__DW_NATIVE_SHELL__ || !isUser) && <AgentAvatar
+                          {!__DW_NATIVE_SHELL__ && <AgentAvatar
                             id={isUser ? 'owner' : m.authorId}
                             name={senderName}
                             platformId={authorMember?.platformId}
                           />}
                           <div className="message-content">
-                            <header>
-                              <strong>{senderName}</strong>
-                              {running ? (
-                                <span className="turn-activity" role="status">
-                                  {statusText}<span className="turn-activity-dots" aria-hidden="true"><i /><i /><i /></span>
-                                </span>
-                              ) : (
-                                <time>{m.turnStatus === 'canceled' ? L('已停止', 'Stopped') : new Date(m.createdAt).toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', {
-                                  hour: '2-digit', minute: '2-digit'
-                                })}</time>
-                              )}
-                              <WorkMateForward message={m} targets={[
-                                { id: mainThreadId, title: L('主会话', 'Main conversation') },
-                                ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))
-                              ]} />
-                              {m.turnStatus === 'completed' && (!m.clarificationCard || m.clarificationCard.answeredAt) &&
-                                <button type="button" className="conversation-fork" title={L('从这里分叉', 'Fork from here')}
-                                  aria-label={L('从这里分叉', 'Fork from here')} onClick={() => void forkAtMessage(m)}><GitFork size={13} /></button>}
-                            </header>
+                            {(!__DW_NATIVE_SHELL__ || !isUser) && (
+                              <header>
+                                {__DW_NATIVE_SHELL__ && !isUser && (
+                                  <AgentAvatar
+                                    small
+                                    id={m.authorId}
+                                    name={senderName}
+                                    platformId={authorMember?.platformId}
+                                  />
+                                )}
+                                <strong>{senderName}</strong>
+                                {running ? (
+                                  <span className="turn-activity" role="status">
+                                    {statusText}<span className="turn-activity-dots" aria-hidden="true"><i /><i /><i /></span>
+                                  </span>
+                                ) : (
+                                  <time>{m.turnStatus === 'canceled' ? L('已停止', 'Stopped') : new Date(m.createdAt).toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', {
+                                    hour: '2-digit', minute: '2-digit'
+                                  })}</time>
+                                )}
+                                <WorkMateForward message={m} targets={[
+                                  { id: mainThreadId, title: L('主会话', 'Main conversation') },
+                                  ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))
+                                ]} />
+                                {m.turnStatus === 'completed' && (!m.clarificationCard || m.clarificationCard.answeredAt) &&
+                                  <button type="button" className="conversation-fork" title={L('从这里分叉', 'Fork from here')}
+                                    aria-label={L('从这里分叉', 'Fork from here')} onClick={() => void forkAtMessage(m)}><GitFork size={13} /></button>}
+                              </header>
+                            )}
                             {!isUser &&
                               (() => {
                                 if (trace.length === 0) return null;
@@ -4460,8 +4528,54 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     </div>
                   )}
 
-                  {__DW_NATIVE_SHELL__ && <button type="button" className="mobile-compose-more" aria-label={L('对话工具', 'Conversation tools')}
-                    onClick={event => event.currentTarget.form?.querySelector('dialog')?.showModal()}><Plus size={20} /></button>}
+                  <input
+                    ref={composerImageRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      const list = Array.from(e.target.files || []);
+                      e.target.value = '';
+                      void uploadChatImages(list);
+                    }}
+                  />
+                  <input
+                    ref={composerFileRef}
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      const list = Array.from(e.target.files || []);
+                      e.target.value = '';
+                      void uploadFilesToThreadSpace(list);
+                    }}
+                  />
+                  {__DW_NATIVE_SHELL__ && (
+                    <input
+                      ref={composerCameraRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      hidden
+                      onChange={event => {
+                        const files = Array.from(event.target.files || []);
+                        event.target.value = '';
+                        void uploadChatImages(files);
+                      }}
+                    />
+                  )}
+
+                  {__DW_NATIVE_SHELL__ && (
+                    <button
+                      type="button"
+                      className="mobile-compose-more"
+                      aria-label={L('对话工具', 'Conversation tools')}
+                      onClick={() => setMobileToolsOpen(true)}
+                    >
+                      <Plus size={19} />
+                    </button>
+                  )}
                   <textarea
                     ref={inputRef}
                     {...(__DW_NATIVE_SHELL__ ? { rows: 1 } : {})}
@@ -4489,115 +4603,171 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   />
 
                   <div className="composer-toolbar">
-                    <ComposerTools {...(__DW_NATIVE_SHELL__ ? {
-                      className: 'mobile-compose-sheet',
-                      'aria-label': L('对话工具', 'Conversation tools')
-                    } : {})} onClick={(e) => e.stopPropagation()}>
-                      {__DW_NATIVE_SHELL__ && <div className="mobile-sheet-heading">
-                        <strong>{L('对话工具', 'Conversation tools')}</strong>
-                        <button type="button" aria-label={L('关闭对话工具', 'Close conversation tools')} onClick={event => closeComposerTools(event.currentTarget)}><X size={20} /></button>
-                      </div>}
-                      <input
-                        ref={composerImageRef}
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        hidden
-                        onChange={(e) => {
-                          const list = Array.from(e.target.files || []);
-                          e.target.value = '';
-                          void uploadChatImages(list);
-                        }}
-                      />
-                      <input
-                        ref={composerFileRef}
-                        type="file"
-                        multiple
-                        hidden
-                        onChange={(e) => {
-                          const list = Array.from(e.target.files || []);
-                          e.target.value = '';
-                          void uploadFilesToThreadSpace(list);
-                        }}
-                      />
-                      {__DW_NATIVE_SHELL__ && <>
-                        <input type="file" accept="image/*" capture="environment" hidden onChange={event => {
-                          const files = Array.from(event.target.files || []);
-                          event.target.value = '';
-                          void uploadChatImages(files);
-                        }} />
-                        <button type="button" disabled={uploadingChatImages} onClick={event => {
-                          const tools = event.currentTarget.closest('dialog');
-                          tools?.close();
-                          tools?.querySelector<HTMLInputElement>('input[capture]')?.click();
-                        }}><ImagePlus size={16} />{L('拍照', 'Take photo')}</button>
-                      </>}
-                      <button
-                        type="button"
-                        disabled={uploadingChatImages}
-                        onClick={__DW_NATIVE_SHELL__ ? event => { closeComposerTools(event.currentTarget); composerImageRef.current?.click(); } : () => composerImageRef.current?.click()}
-                        className="dw-btn dw-btn-ghost dw-btn-icon"
-                        aria-label={L('发送图片', 'Attach image')}
-                        title={uploadingChatImages ? L('图片上传中…', 'Uploading images…') : L('添加图片到对话', 'Attach image to thread')}
+                    {__DW_NATIVE_SHELL__ ? (
+                      <MobileSheet
+                        open={mobileToolsOpen}
+                        onOpenChange={setMobileToolsOpen}
+                        title={L('对话工具', 'Conversation tools')}
+                        closeLabel={L('关闭对话工具', 'Close conversation tools')}
                       >
-                        <ImagePlus size={16} />
-                        {__DW_NATIVE_SHELL__ && L('照片', 'Photos')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={__DW_NATIVE_SHELL__ ? event => { closeComposerTools(event.currentTarget); composerFileRef.current?.click(); } : () => composerFileRef.current?.click()}
-                        className="dw-btn dw-btn-ghost dw-btn-icon"
-                        aria-label={L('上传文件到协作空间', 'Upload file to Collaboration Space')}
-                        title={L('上传任意格式文件到资料区', 'Upload file to Materials')}
-                      >
-                        <Paperclip size={16} />
-                        {__DW_NATIVE_SHELL__ && L('上传文件', 'Upload files')}
-                      </button>
-                      {!__DW_NATIVE_SHELL__ && <button
-                        type="button"
-                        onClick={() => setOwnerMenuOpen((o) => !o)}
-                        className="dw-btn dw-btn-ghost dw-btn-icon"
-                        aria-label={L('切换对接成员', 'Switch member')}
-                        title={L('切换成员', 'Switch member')}
-                      >
-                        <AtSign size={16} />
-                      </button>}
-                      <button
-                        type="button"
-                        onClick={event => {
-                          if (__DW_NATIVE_SHELL__) closeComposerTools(event.currentTarget);
-                          setSpaceOpen(true);
-                          setSpaceTab('documents');
-                        }}
-                        className="dw-btn dw-btn-ghost dw-btn-icon"
-                        aria-label={L('打开协作资料', 'Open Collaboration Materials')}
-                        title={L('打开协作资料', 'Open Collaboration Materials')}
-                      >
-                        <FileText size={16} />
-                        {__DW_NATIVE_SHELL__ && L('协作资料', 'Materials')}
-                      </button>
-                      {__DW_NATIVE_SHELL__ && <>
-                        <button type="button" onClick={event => { closeComposerTools(event.currentTarget); setNewTaskLeadId(activeThread.activeOwnerMemberId); setNewTaskThreadId(''); setTaskModalOpen(true); }}><ListTodo size={16} />{t('assignTask')}</button>
-                        {!isPendingThreadId(activeThreadId) && <button type="button" onClick={event => { closeComposerTools(event.currentTarget); setWakeControlsOpen(value => !value); }}><Clock size={16} />{L('唤醒', 'Wake-ups')}</button>}
-                        {controlsEnabled && <PermissionPicker value={activeThread.permissionMode ?? 'full_access'} member={currentOwner} onChange={mode => void setThreadPermission(activeThread.id, mode)} />}
-                      </>}
-                      {!__DW_NATIVE_SHELL__ && ownerMenuOpen && (
-                        <div className="mention-picker" aria-label={L('选择对接成员', 'Select member')}>
-                          {members.map((m) => (
-                            <button key={m.id} type="button" onClick={() => void handleSwitchOwner(m.id)}>
-                              <AgentAvatar small name={m.name} platformId={m.platformId} />
-                              <span>
-                                {m.name}
-                                {m.id === activeThread.activeOwnerMemberId && <small>{L('当前负责人', 'Current lead')}</small>}
+                        <div className="space-y-4">
+                          <div className="grid grid-cols-3 gap-2.5">
+                            <button
+                              type="button"
+                              disabled={uploadingChatImages}
+                              onClick={() => {
+                                setMobileToolsOpen(false);
+                                composerCameraRef.current?.click();
+                              }}
+                              className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-border bg-card px-2 py-3.5 text-[13px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
+                            >
+                              <span className="flex size-10 items-center justify-center rounded-xl bg-muted text-foreground">
+                                <ImagePlus size={19} />
                               </span>
+                              <span>{L('拍照', 'Camera')}</span>
                             </button>
-                          ))}
+                            <button
+                              type="button"
+                              disabled={uploadingChatImages}
+                              onClick={() => {
+                                setMobileToolsOpen(false);
+                                composerImageRef.current?.click();
+                              }}
+                              aria-label={L('照片', 'Photos')}
+                              className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-border bg-card px-2 py-3.5 text-[13px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
+                            >
+                              <span className="flex size-10 items-center justify-center rounded-xl bg-muted text-foreground">
+                                <ImagePlus size={19} />
+                              </span>
+                              <span>{L('照片', 'Photos')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMobileToolsOpen(false);
+                                composerFileRef.current?.click();
+                              }}
+                              aria-label={L('上传文件', 'Upload files')}
+                              className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-border bg-card px-2 py-3.5 text-[13px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent"
+                            >
+                              <span className="flex size-10 items-center justify-center rounded-xl bg-muted text-foreground">
+                                <Paperclip size={19} />
+                              </span>
+                              <span>{L('上传文件', 'Files')}</span>
+                            </button>
+                          </div>
+
+                          <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMobileToolsOpen(false);
+                                setSpaceOpen(true);
+                                setSpaceTab('documents');
+                              }}
+                              className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[14.5px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent"
+                            >
+                              <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
+                                <FileText size={16} />
+                              </span>
+                              <span className="min-w-0 flex-1">{L('协作资料', 'Materials')}</span>
+                              <ChevronRight size={16} className="text-muted-foreground" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMobileToolsOpen(false);
+                                setNewTaskLeadId(activeThread.activeOwnerMemberId);
+                                setNewTaskThreadId('');
+                                setTaskModalOpen(true);
+                              }}
+                              className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[14.5px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent"
+                            >
+                              <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
+                                <ListTodo size={16} />
+                              </span>
+                              <span className="min-w-0 flex-1">{t('assignTask')}</span>
+                              <ChevronRight size={16} className="text-muted-foreground" />
+                            </button>
+                            {!isPendingThreadId(activeThreadId) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMobileToolsOpen(false);
+                                  setWakeControlsOpen(value => !value);
+                                }}
+                                className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[14.5px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent"
+                              >
+                                <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
+                                  <Clock size={16} />
+                                </span>
+                                <span className="min-w-0 flex-1">{L('唤醒', 'Wake-ups')}</span>
+                                <ChevronRight size={16} className="text-muted-foreground" />
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      )}
-                      {switchingThreads.has(activeThread.id) ? <small role="status">{L('正在切换成员…', 'Switching member…')}</small> : !isPendingThreadId(activeThread.id) && currentOwner && ['codex-app-server','acp-stdio','claude-cli'].includes(String(ownerDriver)) &&
-                        <ModelPicker key={activeThread.id+'/'+currentOwner.id} threadId={activeThread.id} memberId={currentOwner.id} perModel={ownerDriver==='acp-stdio'}/>}
-                      <small>{L('Enter 发送 · Shift + Enter 换行', 'Enter to send · Shift + Enter for new line')}</small>
-                    </ComposerTools>
+                      </MobileSheet>
+                    ) : (
+                      <div onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          disabled={uploadingChatImages}
+                          onClick={() => composerImageRef.current?.click()}
+                          className="dw-btn dw-btn-ghost dw-btn-icon"
+                          aria-label={L('发送图片', 'Attach image')}
+                          title={uploadingChatImages ? L('图片上传中…', 'Uploading images…') : L('添加图片到对话', 'Attach image to thread')}
+                        >
+                          <ImagePlus size={16} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => composerFileRef.current?.click()}
+                          className="dw-btn dw-btn-ghost dw-btn-icon"
+                          aria-label={L('上传文件到协作空间', 'Upload file to Collaboration Space')}
+                          title={L('上传任意格式文件到资料区', 'Upload file to Materials')}
+                        >
+                          <Paperclip size={16} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOwnerMenuOpen((o) => !o)}
+                          className="dw-btn dw-btn-ghost dw-btn-icon"
+                          aria-label={L('切换对接成员', 'Switch member')}
+                          title={L('切换成员', 'Switch member')}
+                        >
+                          <AtSign size={16} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSpaceOpen(true);
+                            setSpaceTab('documents');
+                          }}
+                          className="dw-btn dw-btn-ghost dw-btn-icon"
+                          aria-label={L('打开协作资料', 'Open Collaboration Materials')}
+                          title={L('打开协作资料', 'Open Collaboration Materials')}
+                        >
+                          <FileText size={16} />
+                        </button>
+                        {ownerMenuOpen && (
+                          <div className="mention-picker" aria-label={L('选择对接成员', 'Select member')}>
+                            {members.map((m) => (
+                              <button key={m.id} type="button" onClick={() => void handleSwitchOwner(m.id)}>
+                                <AgentAvatar small name={m.name} platformId={m.platformId} />
+                                <span>
+                                  {m.name}
+                                  {m.id === activeThread.activeOwnerMemberId && <small>{L('当前负责人', 'Current lead')}</small>}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {switchingThreads.has(activeThread.id) ? <small role="status">{L('正在切换成员…', 'Switching member…')}</small> : !isPendingThreadId(activeThread.id) && currentOwner && ['codex-app-server','acp-stdio','claude-cli'].includes(String(ownerDriver)) &&
+                          <ModelPicker key={activeThread.id+'/'+currentOwner.id} threadId={activeThread.id} memberId={currentOwner.id} perModel={ownerDriver==='acp-stdio'}/>}
+                        <small>{L('Enter 发送 · Shift + Enter 换行', 'Enter to send · Shift + Enter for new line')}</small>
+                      </div>
+                    )}
 
                     <div className="flex items-center gap-2">
                       {hasRunningTurn && (

@@ -9,9 +9,15 @@ function contains(root: string, target: string) {
 
 export async function listLocalWorkspaceDirectories(requested: string | null, bound: string | null) {
   const home = await fs.realpath(os.homedir());
+  const tempRoot = await fs.realpath(os.tmpdir()).catch(() => null);
   const resolved = bound && path.isAbsolute(bound) ? await fs.realpath(bound).catch(() => null) : null;
   const current = resolved && (await fs.stat(resolved).catch(() => null))?.isDirectory() ? resolved : null;
-  const externalRoot = current && !contains(home, current) && !current.startsWith(home + path.sep) ? current : null;
+  const externalRoot =
+    current &&
+    !contains(home, current) &&
+    (!current.startsWith(home + path.sep) || (tempRoot !== null && contains(tempRoot, current)))
+      ? current
+      : null;
   const initial = current && (contains(home, current) || externalRoot) ? current : home;
   const target = requested === null ? initial : requested;
   if (!path.isAbsolute(target)) throw new Error('请选择电脑上的绝对目录');

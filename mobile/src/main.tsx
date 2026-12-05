@@ -4,7 +4,33 @@ import { App as NativeApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
 import { Preferences } from '@capacitor/preferences';
-import { ScanLine } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowDownToLine,
+  ArrowLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Globe,
+  Image as ImageIcon,
+  Laptop,
+  Link2,
+  Pencil,
+  QrCode,
+  RefreshCw,
+  RotateCcw,
+  ScanLine,
+  Server,
+  ShieldCheck,
+  Trash2,
+  Wifi
+} from 'lucide-react';
+import { Badge } from '../../src/web/components/ui/badge.js';
+import { Button } from '../../src/web/components/ui/button.js';
+import { Card } from '../../src/web/components/ui/card.js';
+import { Input } from '../../src/web/components/ui/input.js';
+import { Spinner } from '../../src/web/components/ui/spinner.js';
+import { MobileSheetProvider } from '../../src/web/lib/mobile-sheet.js';
 import type { PopoutTarget } from '../../src/web/lib/popout.js';
 import {
   clientRequest,
@@ -23,6 +49,7 @@ import { QrScanner } from './qr-scanner.js';
 import { SecureSession } from './secure-session.js';
 import type { SseDisconnectReason } from './sse.js';
 import { installTransport } from './transport.js';
+import { VaulMobileSheet } from './ui/drawer.js';
 import {
   canInstallPackages,
   checkWorkbenchUpdate,
@@ -33,11 +60,7 @@ import {
   type AvailableUpdate,
   type InstalledAppInfo
 } from './app-updater.js';
-import '../../src/web/styles.css';
-import '../../src/web/styles/reader.css';
-import '../../src/web/styles/conversation-controls.css';
-import '../../src/web/styles/workbench-tools.css';
-import './shell.css';
+import './entry.css';
 
 const Workbench = React.lazy(() => import('../../src/web/App.js').then(module => ({ default: module.App })));
 const Reader = React.lazy(() => import('../../src/web/DocumentPopoutView.js').then(module => ({ default: module.DocumentPopoutView })));
@@ -135,6 +158,26 @@ function MobileShell() {
   const storageQueue = useRef(Promise.resolve());
   const requestId = useRef(0);
   const running = useRef(false);
+
+  // Keep Coss UI Tailwind `.dark` class synchronized with system appearance on ConnectScreen.
+  useEffect(() => {
+    if (active) return;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      let storedTheme: string | null = null;
+      try {
+        storedTheme = localStorage.getItem('dw2-theme');
+      } catch {
+        /* ignore storage errors */
+      }
+      const useDark = storedTheme === 'dark' ? true : storedTheme === 'light' ? false : media.matches;
+      document.documentElement.classList.toggle('dark', useDark);
+      document.documentElement.style.colorScheme = useDark ? 'dark' : 'light';
+    };
+    apply();
+    media.addEventListener('change', apply);
+    return () => media.removeEventListener('change', apply);
+  }, [active]);
 
   const storage = <T,>(job: () => Promise<T>) => {
     const operation = storageQueue.current.then(job);
@@ -457,50 +500,31 @@ function MobileShell() {
     setError('');
   };
 
-  const renderConnectionControls = (adding: boolean) => {
-    if (connectionOption === 'paste' || connectionOption === 'manual') {
-      const manual = connectionOption === 'manual';
-      return (
-        <form className="connect-form" onSubmit={event => {
-          event.preventDefault();
-          void run(current => connectFromInput(connectionInput, current));
-        }}>
-          <label>
-            {manual ? '工作台网址' : '配对链接'}
-            <input value={connectionInput} onChange={event => setConnectionInput(event.target.value)}
-              inputMode={manual ? 'url' : 'text'} autoCapitalize="none" autoCorrect="off"
-              placeholder={manual ? 'work.example.com' : '粘贴从电脑复制的配对链接'} required />
-          </label>
-          <div className="connect-actions">
-            <button type="button" disabled={busy} onClick={() => showConnectionOption(nativeScanner ? 'options' : null)}>取消</button>
-            <button className="connect-primary" disabled={busy || !connectionInput.trim()}>继续</button>
-          </div>
-        </form>
-      );
-    }
-
-    return (
-      <div className="connect-entry">
-        <button type="button" className="connect-primary connect-full connect-scan" disabled={busy}
-          onClick={nativeScanner ? triggerQrScan : () => showConnectionOption('paste')}>
-          {nativeScanner && <ScanLine size={19} aria-hidden="true" />}
-          {nativeScanner ? (adding ? '扫码添加工作台' : '扫码连接') : '粘贴配对链接'}
-        </button>
-        <button type="button" className="connect-text-link" disabled={busy}
-          aria-expanded={connectionOption === 'options'} aria-controls="connect-options"
-          onClick={() => showConnectionOption(connectionOption === 'options' ? null : 'options')}>
-          其他连接方式
-        </button>
-        <div id="connect-options" className="connect-option-list" hidden={connectionOption !== 'options'}>
-          {nativeScanner && <>
-            <button type="button" disabled={busy} onClick={triggerPhotoScan}>从相册选二维码</button>
-            <button type="button" disabled={busy} onClick={() => showConnectionOption('paste')}>粘贴配对链接</button>
-          </>}
-          <button type="button" disabled={busy} onClick={() => showConnectionOption('manual')}>手动输入网址连接</button>
-        </div>
-      </div>
-    );
-  };
+  const renderConnectionControls = (adding: boolean) => (
+    <div className="connect-entry flex flex-col gap-2">
+      <Button
+        type="button"
+        size="xl"
+        className="connect-primary h-12 w-full rounded-xl text-[15px] font-semibold"
+        disabled={busy}
+        onClick={nativeScanner ? triggerQrScan : () => showConnectionOption('paste')}
+      >
+        {nativeScanner ? <ScanLine className="size-4.5" aria-hidden="true" /> : <Link2 className="size-4.5" aria-hidden="true" />}
+        <span>{nativeScanner ? (adding ? '扫码添加工作台' : '扫码连接') : '粘贴配对链接'}</span>
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="h-9 self-center text-[13px] font-medium text-muted-foreground"
+        disabled={busy}
+        aria-expanded={connectionOption !== null}
+        onClick={() => showConnectionOption('options')}
+      >
+        其他连接方式
+      </Button>
+    </div>
+  );
 
   useEffect(() => {
     void run(async current => {
@@ -700,43 +724,56 @@ function MobileShell() {
           : '立即更新';
     return (
       <section
-        className={variant === 'banner' ? 'native-update-banner' : 'connect-card connect-update-card'}
+        className={
+          variant === 'banner'
+            ? 'native-update-banner flex-none border-b border-border bg-card/95 px-3.5 py-2.5 text-foreground backdrop-blur-sm'
+            : 'mb-4 rounded-2xl border border-border bg-card p-3.5 text-card-foreground shadow-xs/5'
+        }
         aria-label="应用更新提示"
       >
-        <div className="update-banner-head">
-          <div className="update-banner-title">
-            <strong>发现新版本 v{availableUpdate.versionName}</strong>
-            {sizeLabel && <span className="update-banner-size">{sizeLabel}</span>}
-          </div>
-          <div className="update-banner-actions">
-            {!availableUpdate.mandatory && !downloading && !installing && (
-              <button type="button" className="update-btn-secondary" onClick={handleDismissUpdate}>
-                稍后
-              </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <ArrowDownToLine className="size-4 shrink-0 text-info-foreground" aria-hidden="true" />
+            <strong className="text-[13px] font-semibold">发现新版本 v{availableUpdate.versionName}</strong>
+            {sizeLabel && (
+              <Badge variant="secondary" size="sm">
+                {sizeLabel}
+              </Badge>
             )}
-            <button
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!availableUpdate.mandatory && !downloading && !installing && (
+              <Button type="button" variant="outline" size="xs" onClick={handleDismissUpdate}>
+                稍后
+              </Button>
+            )}
+            <Button
               type="button"
-              className="update-btn-primary"
+              size="xs"
               disabled={downloading || installing}
               onClick={handleUpdateAction}
             >
               {actionLabel}
-            </button>
+            </Button>
           </div>
         </div>
-        {availableUpdate.notes && <p className="update-banner-notes">{availableUpdate.notes}</p>}
+        {availableUpdate.notes && (
+          <p className="mt-1.5 mb-0 line-clamp-2 text-[12px] leading-relaxed text-muted-foreground">
+            {availableUpdate.notes}
+          </p>
+        )}
         {downloading && (
           <div
-            className="update-progress"
+            className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"
             role="progressbar"
             aria-valuenow={updateProgress}
             aria-valuemin={0}
             aria-valuemax={100}
           >
-            <div style={{ width: `${updateProgress}%` }} />
+            <div className="h-full bg-primary transition-[width] duration-150" style={{ width: `${updateProgress}%` }} />
           </div>
         )}
-        {updateNotice && <p className="update-banner-notice">{updateNotice}</p>}
+        {updateNotice && <p className="mt-1.5 mb-0 text-[12px] text-destructive-foreground">{updateNotice}</p>}
       </section>
     );
   };
@@ -774,7 +811,7 @@ function MobileShell() {
     const event = new Event('dw-native-back', { cancelable: true });
     if (!window.dispatchEvent(event)) return;
     if (connectionOption && !active && !login && !editor && !retry) {
-      showConnectionOption(connectionOption === 'options' ? null : nativeScanner ? 'options' : null);
+      showConnectionOption(null);
       return;
     }
     if (login || editor || retry) {
@@ -822,356 +859,653 @@ function MobileShell() {
 
   if (active) {
     const drawerFooter = (
-      <div className="native-drawer-settings">
-        <button type="button" className="native-workbench-link" aria-label="切换工作台" onClick={returnToProfiles}>
-          <strong>{active.name}</strong><span>切换工作台</span>
+      <div className="native-drawer-settings flex flex-col gap-2.5 border-t border-border/70 pt-3">
+        <button
+          type="button"
+          className="native-workbench-link flex w-full items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3 py-2.5 text-left shadow-2xs transition-colors hover:bg-accent active:bg-accent"
+          aria-label="切换工作台"
+          onClick={returnToProfiles}
+        >
+          <span className="flex min-w-0 items-center gap-2.5">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
+              <Laptop className="size-3.5" aria-hidden="true" />
+            </span>
+            <span className="min-w-0">
+              <strong className="block truncate text-[13px] font-semibold text-foreground">{active.name}</strong>
+              <small className="block truncate text-[11px] font-normal text-muted-foreground">
+                {reconnecting ? '连接已暂停' : '已安全连接'}
+              </small>
+            </span>
+          </span>
+          <span className="shrink-0 text-[11.5px] font-medium text-muted-foreground">切换工作台</span>
         </button>
-        {availableUpdate && updateDismissed && !availableUpdate.mandatory ? (
-          <button type="button" onClick={() => { setUpdateDismissed(false); setUpdateNotice(''); }}>
-            新版本 v{availableUpdate.versionName}
-          </button>
-        ) : (
-          <button type="button" disabled={updatePhase !== 'idle'} onClick={() => void handleManualUpdateCheck()}>检查更新</button>
+
+        <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-muted-foreground">
+          <span>DuolaWork v{installedApp?.versionName ?? '3.2.0'}</span>
+          {availableUpdate && updateDismissed && !availableUpdate.mandatory ? (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded-full bg-info/10 px-2.5 py-1 text-[11.5px] font-medium text-info-foreground"
+              onClick={() => { setUpdateDismissed(false); setUpdateNotice(''); }}
+            >
+              <ArrowDownToLine className="size-3" aria-hidden="true" />
+              <span>新版本 v{availableUpdate.versionName}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] font-medium text-muted-foreground hover:text-foreground disabled:opacity-50"
+              disabled={updatePhase !== 'idle'}
+              onClick={() => void handleManualUpdateCheck()}
+            >
+              <RefreshCw className={updatePhase === 'checking' ? 'size-3 animate-spin' : 'size-3'} aria-hidden="true" />
+              <span>{updatePhase === 'checking' ? '检查中…' : '检查更新'}</span>
+            </button>
+          )}
+        </div>
+        {updateNotice && !availableUpdate && (
+          <small role="status" className="px-1 text-[11.5px] text-muted-foreground">{updateNotice}</small>
         )}
-        {updateNotice && !availableUpdate && <small role="status">{updateNotice}</small>}
-        {installedApp && <small>DuolaWork v{installedApp.versionName}</small>}
       </div>
     );
+
     return (
-      <div className="native-workbench">
-        {reader && <nav className="native-workbench-nav"><button type="button" onClick={handleBack}>返回工作台</button></nav>}
-        {availableUpdate && (!updateDismissed || availableUpdate.mandatory) && renderUpdateBanner('banner')}
-        {reconnecting && (
-          <div role="status" className="native-reconnect">
-            <span>
-              {offlineReason === 'host_offline'
-                ? '电脑当前离线或已休眠，唤醒后自动重连'
-                : '网络暂时中断，恢复后将自动重连'}
-            </span>
-            <button type="button" onClick={() => void transport.current?.resume()}>
-              立即重试
-            </button>
-          </div>
-        )}
-        {error && (
-          <div role="alert" className="native-notice">
-            {error}
-            <button onClick={() => setError('')}>关闭</button>
-          </div>
-        )}
-        <React.Suspense fallback={<div className="native-loading" role="status">正在加载工作台…</div>}>
-          <div className="native-content" hidden={Boolean(reader)}>
-            <Workbench key={active.address} mobileSidebarFooter={drawerFooter} />
-          </div>
+      <MobileSheetProvider component={VaulMobileSheet}>
+        <div className="native-workbench">
           {reader && (
-            <div className="native-reader">
-              <Reader key={reader.id} target={reader} />
+            <nav className="native-workbench-nav flex h-12 flex-none items-center gap-2 border-b border-border bg-background/95 px-3 text-foreground backdrop-blur-md">
+              <Button type="button" variant="ghost" size="sm" onClick={handleBack} className="gap-1.5 px-2 text-[13.5px]">
+                <ArrowLeft className="size-4" aria-hidden="true" />
+                <span>返回工作台</span>
+              </Button>
+            </nav>
+          )}
+          {availableUpdate && (!updateDismissed || availableUpdate.mandatory) && renderUpdateBanner('banner')}
+          {reconnecting && (
+            <div
+              role="status"
+              className="native-reconnect flex flex-none items-center justify-between gap-2 border-b border-warning/25 bg-warning/10 px-3.5 py-1.5 text-[12px] text-warning-foreground"
+            >
+              <span className="min-w-0 truncate font-medium">
+                {offlineReason === 'host_offline'
+                  ? '电脑当前离线或已休眠，唤醒后自动重连'
+                  : '网络暂时中断，恢复后将自动重连'}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="shrink-0 font-semibold text-warning-foreground hover:bg-warning/15"
+                onClick={() => void transport.current?.resume()}
+              >
+                立即重试
+              </Button>
             </div>
           )}
-        </React.Suspense>
-      </div>
+          {error && (
+            <div
+              role="alert"
+              className="native-notice flex flex-none items-center justify-between gap-2 border-b border-destructive/20 bg-destructive/10 px-3.5 py-2 text-[12.5px] text-destructive-foreground"
+            >
+              <span className="min-w-0 flex-1">{error}</span>
+              <Button type="button" variant="ghost" size="xs" onClick={() => setError('')}>
+                关闭
+              </Button>
+            </div>
+          )}
+          <React.Suspense
+            fallback={
+              <div className="native-loading flex flex-1 items-center justify-center gap-2 text-[13px] text-muted-foreground" role="status">
+                <Spinner className="size-4" />
+                <span>正在加载工作台…</span>
+              </div>
+            }
+          >
+            <div className="native-content" hidden={Boolean(reader)}>
+              <Workbench key={active.address} mobileSidebarFooter={drawerFooter} />
+            </div>
+            {reader && (
+              <div className="native-reader">
+                <Reader key={reader.id} target={reader} />
+              </div>
+            )}
+          </React.Suspense>
+        </div>
+      </MobileSheetProvider>
     );
   }
 
   const hasSavedProfiles = Boolean(profiles?.length);
+  const connectionSheetTitle =
+    connectionOption === 'manual'
+      ? '手动输入网址'
+      : connectionOption === 'paste'
+        ? '粘贴配对链接'
+        : '其他连接方式';
 
   return (
-    <main className="connect-screen">
-      <header className="connect-brand">
-        <img src="/brand/apple-touch-icon.png" alt="" />
-        <span>DuolaWork</span>
-      </header>
+    <main className="connect-screen min-h-dvh bg-sidebar text-foreground">
+      <div className="mx-auto flex min-h-dvh w-full max-w-[440px] flex-col px-5 pt-[calc(var(--native-top)+20px)] pb-[calc(var(--native-bottom)+20px)]">
+        <header className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/brand/apple-touch-icon.png"
+              alt=""
+              className="size-8 rounded-xl shadow-xs ring-1 ring-black/8 dark:ring-white/10"
+            />
+            <span className="text-[15px] font-semibold tracking-tight text-foreground">DuolaWork</span>
+          </div>
+          {installedApp && (
+            <Badge variant="outline" size="sm" className="font-mono text-[11px] text-muted-foreground">
+              v{installedApp.versionName}
+            </Badge>
+          )}
+        </header>
 
-      {restoring ? (
-        <p role="status" className="connect-feedback">正在恢复工作台…</p>
-      ) : retry ? (
-        <>
-          <h1>连接工作台</h1>
-          <div className="connect-card">
-            <div className="connect-server">
-              <strong>{retry.name}</strong>
-              <span>{retry.address}</span>
-            </div>
-            <div className="connect-actions">
-              <button
-                type="button"
-                className="connect-primary"
-                disabled={busy}
-                onClick={() => void run(current => connect(retry, current))}
-              >
-                重试连接
-              </button>
-              <button type="button" onClick={returnToProfiles}>
-                切换工作台
-              </button>
-            </div>
+        {restoring ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 py-12 text-center" role="status">
+            <Spinner className="size-5 text-muted-foreground" />
+            <p className="m-0 text-[13.5px] text-muted-foreground">正在恢复工作台…</p>
           </div>
-        </>
-      ) : login ? (
-        <>
-          <h1>登录工作台</h1>
-          <div className="connect-server">
-            <strong>{login.name}</strong>
-            <span>{login.address}</span>
-          </div>
-          <div className="connect-segment" role="group" aria-label="登录方式">
-            <button
-              type="button"
-              disabled={busy}
-              aria-pressed={method === 'password'}
-              onClick={() => {
-                setMethod('password');
-                setCredential('');
-                setShowPassword(false);
-                setError('');
-              }}
-            >
-              密码登录
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              aria-pressed={method === 'code'}
-              onClick={() => {
-                setMethod('code');
-                setCredential('');
-                setError('');
-              }}
-            >
-              登录码
-            </button>
-          </div>
-          <form
-            className="connect-form"
-            onSubmit={event => {
-              event.preventDefault();
-              void run(async current => {
-                const { deviceName } = await SecureSession.getDeviceInfo().catch(() => {
-                  throw new Error('暂时无法读取此设备的信息，请重试。');
-                });
-                if (!current()) return;
-                const endpoint = login.lanAddress ? (await resolveBestEndpoint(login)).endpoint : login.address;
-                const token = await signIn(endpoint, method, credential, deviceName);
-                if (current()) await attach(login, token, current, true, endpoint);
-              });
-            }}
-          >
-            {method === 'code' ? (
-              <>
-                <label>
-                  登录码
-                  <input
-                    value={credential}
-                    onChange={event => setCredential(normalizeLoginCode(event.target.value))}
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    placeholder="6 位数字登录码"
-                    aria-describedby="mobile-code-help"
-                    required
-                  />
-                </label>
-                <p id="mobile-code-help" className="connect-hint">
-                  在电脑端点击左侧「连接手机」查看二维码或 6 位登录码。
-                </p>
-              </>
-            ) : (
-              <div className="connect-password">
-                <label>
-                  密码
-                  <input
-                    value={credential}
-                    onChange={event => setCredential(event.target.value)}
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    required
-                  />
-                </label>
-                <button type="button" onClick={() => setShowPassword(!showPassword)}>
-                  {showPassword ? '隐藏密码' : '显示密码'}
-                </button>
+        ) : retry ? (
+          <section className="flex flex-1 flex-col justify-center py-8">
+            <h1 className="m-0 mb-2 text-[26px] font-bold tracking-tight text-foreground">连接工作台</h1>
+            <p className="m-0 mb-5 text-[13.5px] text-muted-foreground">暂时无法连接到该工作台，请检查网络或桌面端状态。</p>
+            <Card className="p-4">
+              <div className="flex items-center gap-3">
+                <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+                  <Server className="size-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <strong className="block truncate text-[15px] font-semibold text-foreground">{retry.name}</strong>
+                  <span className="block truncate text-[12px] text-muted-foreground">{retry.address}</span>
+                </div>
               </div>
-            )}
-            <button className="connect-primary connect-full" disabled={busy || !credential.trim()}>
-              登录
-            </button>
-            <div className="connect-actions">
+              <div className="mt-4 flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="lg"
+                  className="flex-1 rounded-xl"
+                  disabled={busy}
+                  onClick={() => void run(current => connect(retry, current))}
+                >
+                  <RotateCcw className="size-4" aria-hidden="true" />
+                  <span>重试连接</span>
+                </Button>
+                <Button type="button" variant="outline" size="lg" className="rounded-xl" onClick={returnToProfiles}>
+                  切换工作台
+                </Button>
+              </div>
+            </Card>
+          </section>
+        ) : login ? (
+          <section className="flex flex-1 flex-col justify-center py-6">
+            <h1 className="m-0 mb-3 text-[26px] font-bold tracking-tight text-foreground">登录工作台</h1>
+            <div className="mb-4 flex items-center gap-3 rounded-2xl border border-border bg-card px-3.5 py-2.5 shadow-2xs">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted text-foreground">
+                <Laptop className="size-4.5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <strong className="block truncate text-[14px] font-semibold text-foreground">{login.name}</strong>
+                <span className="block truncate text-[12px] text-muted-foreground">{login.address}</span>
+              </div>
+            </div>
+
+            <div className="mb-3 grid grid-cols-2 gap-1 rounded-xl bg-muted p-1" role="group" aria-label="登录方式">
               <button
                 type="button"
                 disabled={busy}
+                aria-pressed={method === 'password'}
                 onClick={() => {
-                  if (nativeScanner) {
-                    triggerQrScan();
-                  } else {
-                    setLogin(undefined);
-                    showConnectionOption('paste');
-                  }
+                  setMethod('password');
+                  setCredential('');
+                  setShowPassword(false);
+                  setError('');
+                }}
+                className={
+                  method === 'password'
+                    ? 'h-9 rounded-lg bg-card text-[13.5px] font-semibold text-foreground shadow-xs transition'
+                    : 'h-9 rounded-lg text-[13.5px] font-medium text-muted-foreground transition hover:text-foreground'
+                }
+              >
+                密码登录
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                aria-pressed={method === 'code'}
+                onClick={() => {
+                  setMethod('code');
+                  setCredential('');
+                  setError('');
+                }}
+                className={
+                  method === 'code'
+                    ? 'h-9 rounded-lg bg-card text-[13.5px] font-semibold text-foreground shadow-xs transition'
+                    : 'h-9 rounded-lg text-[13.5px] font-medium text-muted-foreground transition hover:text-foreground'
+                }
+              >
+                登录码
+              </button>
+            </div>
+
+            <Card className="p-4">
+              <form
+                className="grid gap-4"
+                onSubmit={event => {
+                  event.preventDefault();
+                  void run(async current => {
+                    const { deviceName } = await SecureSession.getDeviceInfo().catch(() => {
+                      throw new Error('暂时无法读取此设备的信息，请重试。');
+                    });
+                    if (!current()) return;
+                    const endpoint = login.lanAddress ? (await resolveBestEndpoint(login)).endpoint : login.address;
+                    const token = await signIn(endpoint, method, credential, deviceName);
+                    if (current()) await attach(login, token, current, true, endpoint);
+                  });
                 }}
               >
-                {nativeScanner ? '重新扫码' : '粘贴配对链接'}
-              </button>
-              <button type="button" onClick={() => returnToProfiles()}>
-                切换工作台
-              </button>
-            </div>
-          </form>
-        </>
-      ) : editor ? (
-        <>
-          <h1>编辑工作台</h1>
-          <form
-            className="connect-form"
-            onSubmit={event => {
-              event.preventDefault();
-              void run(async current => {
-                const address = normalizeWorkbenchAddress(editor.address);
-                const existing = profileList.current.find(item => item.address === address);
-                if (existing && existing.id !== editor.id) {
-                  throw new Error('这个网址的工作台已存在，请直接连接。');
-                }
-                const prior = profileList.current.find(item => item.id === editor.id);
-                if (prior && prior.address !== address) await clearSession(prior);
-                const next: WorkbenchProfile = {
-                  id: editor.id,
-                  address,
-                  ...(prior?.address === address && prior.lanAddress ? { lanAddress: prior.lanAddress } : {}),
-                  name: editor.name.trim() || new URL(address).host,
-                  lastConnectedAt: prior?.address === address ? prior.lastConnectedAt : undefined
-                };
-                await storage(() =>
-                  saveProfiles(profileList.current.map(item => (item.id === editor.id ? next : item)))
-                );
-                if (!current()) return;
-                setEditor(null);
-                await connect(next, current);
-              });
-            }}
-          >
-            <label>
-              工作台名称
-              <input
-                value={editor.name}
-                onChange={event => setEditor({ ...editor, name: event.target.value })}
-                maxLength={70}
-                placeholder="我的工作台"
-              />
-            </label>
-            <label>
-              工作台网址
-              <input
-                value={editor.address}
-                onChange={event => setEditor({ ...editor, address: event.target.value })}
-                inputMode="url"
-                autoCapitalize="none"
-                autoCorrect="off"
-                autoComplete="url"
-                placeholder="work.example.com"
-                required
-              />
-            </label>
-            <div className="connect-actions">
-              <button type="button" onClick={() => returnToProfiles()}>
-                取消
-              </button>
-              <button className="connect-primary" disabled={busy}>
-                保存并连接
-              </button>
-            </div>
-            <button
-              type="button"
-              className="connect-remove"
-              disabled={busy}
-              onClick={() =>
-                void run(async current => {
-                  const prior = profileList.current.find(item => item.id === editor.id);
-                  if (prior) await clearSession(prior);
-                  await storage(() => saveProfiles(profileList.current.filter(item => item.id !== editor.id)));
-                  if (current()) returnToProfiles();
-                })
-              }
-            >
-              移除工作台
-            </button>
-          </form>
-        </>
-      ) : hasSavedProfiles ? (
-        <>
-          <h1>我的工作台</h1>
-          {availableUpdate && renderUpdateBanner('card')}
-          <ul className="connect-list">
-            {profiles!.map(profile => (
-              <li key={profile.id}>
-                <div className="connect-server">
-                  <strong>{profile.name}</strong>
-                  <small>{isPrivateWorkbenchHost(new URL(profile.address).hostname)
-                    ? '局域网工作台' : profile.lanAddress ? '支持局域网直连' : '外网工作台'}</small>
-                </div>
-                <div className="connect-list-actions">
-                  <button
+                {method === 'code' ? (
+                  <div className="grid gap-1.5">
+                    <label htmlFor="connect-code-input" className="text-[13px] font-medium text-foreground">
+                      登录码
+                    </label>
+                    <Input
+                      id="connect-code-input"
+                      size="lg"
+                      value={credential}
+                      onChange={event => setCredential(normalizeLoginCode(event.target.value))}
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      placeholder="6 位数字登录码"
+                      aria-describedby="mobile-code-help"
+                      className="font-mono tracking-[0.18em]"
+                      required
+                    />
+                    <p id="mobile-code-help" className="m-0 text-[12px] leading-relaxed text-muted-foreground">
+                      在电脑端点击左侧「连接手机」查看二维码或 6 位登录码。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid gap-1.5">
+                    <label htmlFor="connect-password-input" className="text-[13px] font-medium text-foreground">
+                      密码
+                    </label>
+                    <div className="relative flex items-center">
+                      <Input
+                        id="connect-password-input"
+                        size="lg"
+                        value={credential}
+                        onChange={event => setCredential(event.target.value)}
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        className="pr-10"
+                        required
+                      />
+                      <button
+                        type="button"
+                        aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="absolute right-1.5 inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      >
+                        {showPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <Button type="submit" size="xl" className="h-11 w-full rounded-xl text-[15px] font-semibold" disabled={busy || !credential.trim()}>
+                  登录
+                </Button>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <Button
                     type="button"
-                    aria-label={`编辑 ${profile.name}`}
+                    variant="ghost"
+                    size="sm"
+                    className="h-9 px-2 text-[13px] text-muted-foreground"
                     disabled={busy}
                     onClick={() => {
-                      resetOverlayStates();
-                      setError('');
-                      setEditor({ id: profile.id, name: profile.name, address: profile.address });
+                      if (nativeScanner) {
+                        triggerQrScan();
+                      } else {
+                        setLogin(undefined);
+                        showConnectionOption('paste');
+                      }
                     }}
                   >
-                    编辑
-                  </button>
-                  <button
+                    {nativeScanner ? '重新扫码' : '粘贴配对链接'}
+                  </Button>
+                  <Button
                     type="button"
-                    aria-label={`连接 ${profile.name}`}
-                    className="connect-primary"
-                    disabled={busy}
-                    onClick={() => void run(current => connect(profile, current))}
+                    variant="ghost"
+                    size="sm"
+                    className="h-9 px-2 text-[13px] text-muted-foreground"
+                    onClick={() => returnToProfiles()}
                   >
-                    连接
-                  </button>
+                    切换工作台
+                  </Button>
                 </div>
-              </li>
-            ))}
-          </ul>
+              </form>
+            </Card>
+          </section>
+        ) : editor ? (
+          <section className="flex flex-1 flex-col justify-center py-6">
+            <h1 className="m-0 mb-4 text-[26px] font-bold tracking-tight text-foreground">编辑工作台</h1>
+            <Card className="p-4">
+              <form
+                className="grid gap-4"
+                onSubmit={event => {
+                  event.preventDefault();
+                  void run(async current => {
+                    const address = normalizeWorkbenchAddress(editor.address);
+                    const existing = profileList.current.find(item => item.address === address);
+                    if (existing && existing.id !== editor.id) {
+                      throw new Error('这个网址的工作台已存在，请直接连接。');
+                    }
+                    const prior = profileList.current.find(item => item.id === editor.id);
+                    if (prior && prior.address !== address) await clearSession(prior);
+                    const next: WorkbenchProfile = {
+                      id: editor.id,
+                      address,
+                      ...(prior?.address === address && prior.lanAddress ? { lanAddress: prior.lanAddress } : {}),
+                      name: editor.name.trim() || new URL(address).host,
+                      lastConnectedAt: prior?.address === address ? prior.lastConnectedAt : undefined
+                    };
+                    await storage(() =>
+                      saveProfiles(profileList.current.map(item => (item.id === editor.id ? next : item)))
+                    );
+                    if (!current()) return;
+                    setEditor(null);
+                    await connect(next, current);
+                  });
+                }}
+              >
+                <div className="grid gap-1.5">
+                  <label htmlFor="edit-workbench-name" className="text-[13px] font-medium text-foreground">
+                    工作台名称
+                  </label>
+                  <Input
+                    id="edit-workbench-name"
+                    size="lg"
+                    value={editor.name}
+                    onChange={event => setEditor({ ...editor, name: event.target.value })}
+                    maxLength={70}
+                    placeholder="我的工作台"
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <label htmlFor="edit-workbench-address" className="text-[13px] font-medium text-foreground">
+                    工作台网址
+                  </label>
+                  <Input
+                    id="edit-workbench-address"
+                    size="lg"
+                    value={editor.address}
+                    onChange={event => setEditor({ ...editor, address: event.target.value })}
+                    inputMode="url"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    autoComplete="url"
+                    placeholder="work.example.com"
+                    required
+                  />
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <Button type="button" variant="outline" size="lg" className="flex-1 rounded-xl" onClick={() => returnToProfiles()}>
+                    取消
+                  </Button>
+                  <Button type="submit" size="lg" className="flex-1 rounded-xl" disabled={busy}>
+                    保存并连接
+                  </Button>
+                </div>
+                <div className="border-t border-border/70 pt-3">
+                  <Button
+                    type="button"
+                    variant="destructive-outline"
+                    size="lg"
+                    className="w-full rounded-xl"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async current => {
+                        const prior = profileList.current.find(item => item.id === editor.id);
+                        if (prior) await clearSession(prior);
+                        await storage(() => saveProfiles(profileList.current.filter(item => item.id !== editor.id)));
+                        if (current()) returnToProfiles();
+                      })
+                    }
+                  >
+                    <Trash2 className="size-4" aria-hidden="true" />
+                    <span>移除工作台</span>
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          </section>
+        ) : hasSavedProfiles ? (
+          <section className="flex flex-1 flex-col pt-7">
+            <h1 className="m-0 mb-1.5 text-[26px] font-bold tracking-tight text-foreground">我的工作台</h1>
+            <p className="m-0 mb-5 text-[13.5px] text-muted-foreground">选择一台已配对的电脑或中继工作台进入。</p>
+            {availableUpdate && renderUpdateBanner('card')}
 
-          {renderConnectionControls(true)}
-          <footer className="connect-version-footer">
-            <span>DuolaWork v{installedApp?.versionName ?? '3.1.6'}</span>
+            <ul className="m-0 mb-6 list-none divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card p-0 shadow-xs/5">
+              {profiles!.map(profile => {
+                const isLan = isPrivateWorkbenchHost(new URL(profile.address).hostname);
+                const networkLabel = isLan ? '局域网工作台' : profile.lanAddress ? '支持局域网直连' : '外网工作台';
+                return (
+                  <li key={profile.id} className="flex items-center justify-between gap-3 px-3.5 py-3">
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted text-foreground">
+                        {isLan ? <Wifi className="size-4.5" aria-hidden="true" /> : <Laptop className="size-4.5" aria-hidden="true" />}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <strong className="block truncate text-[15px] font-semibold text-foreground">{profile.name}</strong>
+                        <small className="mt-0.5 block truncate text-[12px] text-muted-foreground">{networkLabel}</small>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`编辑 ${profile.name}`}
+                        disabled={busy}
+                        onClick={() => {
+                          resetOverlayStates();
+                          setError('');
+                          setEditor({ id: profile.id, name: profile.name, address: profile.address });
+                        }}
+                      >
+                        <Pencil className="size-4" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        aria-label={`连接 ${profile.name}`}
+                        className="rounded-lg px-3.5 font-semibold"
+                        disabled={busy}
+                        onClick={() => void run(current => connect(profile, current))}
+                      >
+                        连接
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {renderConnectionControls(true)}
+
+            <footer className="mt-auto flex items-center justify-between gap-3 pt-8 text-[12px] text-muted-foreground">
+              <span>DuolaWork v{installedApp?.versionName ?? '3.2.0'}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="text-muted-foreground"
+                disabled={busy || updatePhase === 'checking' || updatePhase === 'downloading'}
+                onClick={() => void handleManualUpdateCheck()}
+              >
+                <RefreshCw className={updatePhase === 'checking' ? 'size-3 animate-spin' : 'size-3'} aria-hidden="true" />
+                <span>{updatePhase === 'checking' ? '检查中…' : '检查更新'}</span>
+              </Button>
+            </footer>
+            {updateNotice && !availableUpdate && (
+              <p role="status" className="mt-2 mb-0 text-[12.5px] text-muted-foreground">
+                {updateNotice}
+              </p>
+            )}
+          </section>
+        ) : (
+          <section className="flex flex-1 flex-col justify-center py-6">
+            <Card className="mb-6 p-4">
+              <div className="grid gap-3.5">
+                <div className="flex items-start gap-3">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-info/10 text-info-foreground">
+                    <QrCode className="size-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <strong className="block text-[13.5px] font-semibold text-foreground">扫码即连本地电脑</strong>
+                    <p className="mt-0.5 mb-0 text-[12px] leading-relaxed text-muted-foreground">
+                      在电脑端侧栏点击「连接手机」，即可配对加密凭证。
+                    </p>
+                  </div>
+                </div>
+                <div className="h-px bg-border/60" />
+                <div className="flex items-start gap-3">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-success/10 text-success-foreground">
+                    <ShieldCheck className="size-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <strong className="block text-[13.5px] font-semibold text-foreground">局域网与外网自动切换</strong>
+                    <p className="mt-0.5 mb-0 text-[12px] leading-relaxed text-muted-foreground">
+                      同一 Wi-Fi 自动直连低延迟访问，外出自动切回安全中继。
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </Card>
+
+            <h1 className="m-0 mb-2 text-[28px] font-bold tracking-tight text-foreground">连接工作台</h1>
+            <p className="m-0 mb-6 text-[14px] leading-relaxed text-muted-foreground">
+              {nativeScanner
+                ? '在电脑端点击「连接手机」，扫描显示的二维码。'
+                : '在电脑端点击「连接手机」，复制配对链接。'}
+            </p>
+            {renderConnectionControls(false)}
+          </section>
+        )}
+
+        {busy && !restoring && (
+          <div role="status" className="mt-4 flex items-center gap-2 text-[13px] text-muted-foreground">
+            <Spinner className="size-3.5" />
+            <span>连接中…</span>
+          </div>
+        )}
+        {error && (
+          <div
+            role="alert"
+            className="mt-4 flex items-start gap-2 rounded-xl border border-destructive/20 bg-destructive/8 px-3.5 py-2.5 text-[13px] text-destructive-foreground"
+          >
+            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">{error}</span>
+          </div>
+        )}
+      </div>
+
+      <VaulMobileSheet
+        open={connectionOption !== null}
+        onOpenChange={open => {
+          if (!open) showConnectionOption(null);
+        }}
+        title={connectionSheetTitle}
+        closeLabel="关闭"
+      >
+        {connectionOption === 'paste' || connectionOption === 'manual' ? (
+          <form
+            className="grid gap-4 py-1"
+            onSubmit={event => {
+              event.preventDefault();
+              void run(current => connectFromInput(connectionInput, current));
+            }}
+          >
+            <div className="grid gap-1.5">
+              <label htmlFor="connect-sheet-input" className="text-[13px] font-medium text-foreground">
+                {connectionOption === 'manual' ? '工作台网址' : '配对链接'}
+              </label>
+              <Input
+                id="connect-sheet-input"
+                size="lg"
+                value={connectionInput}
+                onChange={event => setConnectionInput(event.target.value)}
+                inputMode={connectionOption === 'manual' ? 'url' : 'text'}
+                autoCapitalize="none"
+                autoCorrect="off"
+                placeholder={connectionOption === 'manual' ? 'work.example.com' : '粘贴从电脑复制的配对链接'}
+                required
+              />
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                className="flex-1 rounded-xl"
+                disabled={busy}
+                onClick={() => showConnectionOption(nativeScanner ? 'options' : null)}
+              >
+                取消
+              </Button>
+              <Button type="submit" size="lg" className="connect-primary flex-1 rounded-xl" disabled={busy || !connectionInput.trim()}>
+                继续
+              </Button>
+            </div>
+          </form>
+        ) : connectionOption === 'options' ? (
+          <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
+            {nativeScanner && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={triggerPhotoScan}
+                  className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
+                >
+                  <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
+                    <ImageIcon className="size-4" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0 flex-1">从相册选二维码</span>
+                  <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => showConnectionOption('paste')}
+                  className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
+                >
+                  <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
+                    <Link2 className="size-4" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0 flex-1">粘贴配对链接</span>
+                  <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
+                </button>
+              </>
+            )}
             <button
               type="button"
-              className="connect-text-link"
-              disabled={busy || updatePhase === 'checking' || updatePhase === 'downloading'}
-              onClick={() => void handleManualUpdateCheck()}
+              disabled={busy}
+              onClick={() => showConnectionOption('manual')}
+              className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
             >
-              {updatePhase === 'checking' ? '检查中…' : '检查更新'}
+              <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
+                <Globe className="size-4" aria-hidden="true" />
+              </span>
+              <span className="min-w-0 flex-1">手动输入网址连接</span>
+              <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
             </button>
-          </footer>
-          {updateNotice && !availableUpdate && (
-            <p role="status" className="connect-feedback">
-              {updateNotice}
-            </p>
-          )}
-        </>
-      ) : (
-        <section className="connect-hero">
-          <h1>连接工作台</h1>
-          <p className="connect-subtitle">
-            {nativeScanner
-              ? '在电脑端点击「连接手机」，扫描显示的二维码。'
-              : '在电脑端点击「连接手机」，复制配对链接。'}
-          </p>
-          {renderConnectionControls(false)}
-        </section>
-      )}
-
-      {busy && !restoring && (
-        <p role="status" className="connect-feedback">
-          连接中…
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="connect-feedback connect-error">
-          {error}
-        </p>
-      )}
+          </div>
+        ) : null}
+      </VaulMobileSheet>
     </main>
   );
 }

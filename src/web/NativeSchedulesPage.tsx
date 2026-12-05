@@ -1,8 +1,9 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { ArrowUpRight, Clock, ListTodo, MoreHorizontal, Pause, Play, RefreshCw, Search, Square, Trash2, X } from 'lucide-react';
 import { canRunTaskNow, outcomeStatus } from '../shared/task-progress.js';
 import { formatCronHuman } from './lib/format.js';
 import { useI18n, type Locale } from './lib/i18n.js';
+import { MobileSheet } from './lib/mobile-sheet.js';
 import type { SchedulesPageProps, TaskWithLatestRun } from './SchedulesPage.js';
 
 type Filter = 'all' | 'scheduled' | 'once' | 'archive';
@@ -69,7 +70,6 @@ export function NativeSchedulesPage({
   const [updating, setUpdating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [actionError, setActionError] = useState('');
-  const dialog = useRef<HTMLDialogElement>(null);
   const tabLabels: Array<[Filter, string]> = [
     ['all', L('全部', 'All')],
     ['scheduled', L('定时', 'Scheduled')],
@@ -91,7 +91,8 @@ export function NativeSchedulesPage({
     setActionError('');
     try {
       await action();
-      dialog.current?.close();
+      setSelectedId(null);
+      setConfirmDelete(false);
     } catch {
       setActionError(L('操作未完成，请重试。', 'Could not complete the action. Try again.'));
     } finally {
@@ -104,12 +105,17 @@ export function NativeSchedulesPage({
       <header className="phone-tasks-header">
         {mobileNavigation}
         <h1 id="phone-tasks-title">{L('任务', 'Tasks')}</h1>
-        <button type="button" className="phone-task-icon" aria-label={L('刷新任务', 'Refresh tasks')} disabled={refreshing}
+        <button
+          type="button"
+          className="phone-task-icon"
+          aria-label={L('刷新任务', 'Refresh tasks')}
+          disabled={refreshing}
           onClick={async () => {
             setRefreshing(true);
             try { await onRefresh(); } finally { setRefreshing(false); }
-          }}>
-          <RefreshCw size={18} />
+          }}
+        >
+          <RefreshCw size={17} className={refreshing ? 'animate-spin' : undefined} />
         </button>
       </header>
 
@@ -122,9 +128,13 @@ export function NativeSchedulesPage({
           </div>
           <label className="phone-task-search">
             <Search size={16} aria-hidden="true" />
-            <input type="search" value={query} onChange={event => setQuery(event.target.value)}
+            <input
+              type="search"
+              value={query}
+              onChange={event => setQuery(event.target.value)}
               placeholder={L('搜索任务或负责人', 'Search tasks or assignees')}
-              aria-label={L('搜索任务或负责人', 'Search tasks or assignees')} />
+              aria-label={L('搜索任务或负责人', 'Search tasks or assignees')}
+            />
             {query && (
               <button className="phone-task-icon" type="button" aria-label={L('清空搜索', 'Clear search')} onClick={() => setQuery('')}>
                 <X size={15} />
@@ -143,7 +153,7 @@ export function NativeSchedulesPage({
                       <strong>{task.title}</strong>
                       <span className="phone-task-meta">
                         {task.kind === 'scheduled'
-                          ? <span><Clock size={13} aria-hidden="true" />{scheduleTime(task, locale, L)}</span>
+                          ? <span><Clock size={12.5} aria-hidden="true" />{scheduleTime(task, locale, L)}</span>
                           : <span>{L('单次任务', 'One-off')}</span>}
                         {lead && <span>{lead.name}</span>}
                       </span>
@@ -155,15 +165,18 @@ export function NativeSchedulesPage({
                         )}
                       </span>
                     </button>
-                    <button type="button" className="phone-task-icon phone-task-more" aria-haspopup="dialog"
+                    <button
+                      type="button"
+                      className="phone-task-icon phone-task-more"
+                      aria-haspopup="dialog"
                       aria-label={L(`${task.title}的更多操作`, `More actions for ${task.title}`)}
                       onClick={() => {
                         setSelectedId(task.id);
                         setConfirmDelete(false);
                         setActionError('');
-                        dialog.current?.showModal();
-                      }}>
-                      <MoreHorizontal size={21} />
+                      }}
+                    >
+                      <MoreHorizontal size={20} />
                     </button>
                   </li>
                 );
@@ -180,61 +193,114 @@ export function NativeSchedulesPage({
         </div>
       </div>
 
-      <dialog ref={dialog} className="phone-task-actions" aria-labelledby="phone-task-actions-title"
-        onCancel={event => { if (updating) event.preventDefault(); }}
-        onClose={() => setSelectedId(null)}
-        onClick={event => { if (event.target === event.currentTarget && !updating) dialog.current?.close(); }}>
-        <div className="phone-task-actions-panel">
-          <header>
-            <h2 id="phone-task-actions-title">{selected?.title}</h2>
-            <button type="button" className="phone-task-icon" aria-label={L('关闭操作菜单', 'Close actions')} autoFocus
-              disabled={updating} onClick={() => dialog.current?.close()}><X size={20} /></button>
-          </header>
-          {selected && (confirmDelete && onDeleteTask ? (
-            <>
-              <p>{L('删除后无法恢复。', 'This task cannot be restored after deletion.')}</p>
-              <button type="button" disabled={updating} onClick={() => setConfirmDelete(false)}>{L('取消', 'Cancel')}</button>
-              <button type="button" className="phone-task-danger" disabled={updating}
-                onClick={() => void perform(() => onDeleteTask(selected.id))}>
-                <Trash2 size={17} />{L('确认删除任务', 'Delete task')}
-              </button>
-            </>
-          ) : (
-            <>
-              {latest?.status === 'running' && onCancelRun && (
-                <button type="button" disabled={updating} onClick={() => void perform(() => onCancelRun(latest.id))}>
-                  <Square size={17} />{L('停止本轮执行', 'Stop this run')}
-                </button>
-              )}
-              {canRunTaskNow(selected, latest ?? null) && (
-                <button type="button" disabled={updating} onClick={() => void perform(() =>
-                  onRunTaskNow(selected.id, selected.kind === 'once' ? latest?.id : undefined))}>
-                  <Play size={17} />{selected.kind === 'once' && latest ? L('重新执行', 'Run again') : L('立即执行', 'Run now')}
-                </button>
-              )}
-              {selected.kind === 'scheduled' && (
-                <button type="button" disabled={updating} onClick={() => void perform(() =>
-                  onToggleSchedule(selected.id, !selected.scheduleEnabled))}>
-                  {selected.scheduleEnabled ? <Pause size={17} /> : <Clock size={17} />}
-                  {selected.scheduleEnabled ? L('暂停定时', 'Pause schedule') : L('恢复定时', 'Resume schedule')}
-                </button>
-              )}
-              {source && (
-                <button type="button" disabled={updating} onClick={() => {
-                  dialog.current?.close();
-                  onOpenThread(source.id);
-                }}><ArrowUpRight size={17} />{L('打开执行会话', 'Open conversation')}</button>
-              )}
-              {onDeleteTask && (
-                <button type="button" className="phone-task-danger" disabled={updating} onClick={() => setConfirmDelete(true)}>
-                  <Trash2 size={17} />{L('删除任务', 'Delete task')}
-                </button>
-              )}
-            </>
-          ))}
-          {actionError && <p role="alert">{actionError}</p>}
-        </div>
-      </dialog>
+      <MobileSheet
+        open={Boolean(selected)}
+        onOpenChange={nextOpen => {
+          if (!nextOpen && !updating) {
+            setSelectedId(null);
+            setConfirmDelete(false);
+            setActionError('');
+          }
+        }}
+        title={selected?.title || L('任务操作', 'Task actions')}
+        closeLabel={L('关闭操作菜单', 'Close actions')}
+        dismissible={!updating}
+      >
+        {selected && (
+          <div className="space-y-2">
+            {confirmDelete && onDeleteTask ? (
+              <div className="space-y-3">
+                <p className="m-0 px-1 text-[13.5px] leading-relaxed text-muted-foreground">
+                  {L('删除后无法恢复。', 'This task cannot be restored after deletion.')}
+                </p>
+                <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => setConfirmDelete(false)}
+                    className="flex min-h-12 w-full items-center justify-center px-4 text-[15px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
+                  >
+                    {L('取消', 'Cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => void perform(() => onDeleteTask(selected.id))}
+                    className="flex min-h-12 w-full items-center justify-center gap-2 px-4 text-[15px] font-semibold text-destructive-foreground transition-colors hover:bg-destructive/8 active:bg-destructive/10 disabled:opacity-50"
+                  >
+                    <Trash2 size={17} />
+                    <span>{L('确认删除任务', 'Delete task')}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
+                {latest?.status === 'running' && onCancelRun && (
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => void perform(() => onCancelRun(latest.id))}
+                    className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
+                  >
+                    <Square size={17} className="text-muted-foreground" />
+                    <span>{L('停止本轮执行', 'Stop this run')}</span>
+                  </button>
+                )}
+                {canRunTaskNow(selected, latest ?? null) && (
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => void perform(() => onRunTaskNow(selected.id, selected.kind === 'once' ? latest?.id : undefined))}
+                    className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
+                  >
+                    <Play size={17} className="text-muted-foreground" />
+                    <span>{selected.kind === 'once' && latest ? L('重新执行', 'Run again') : L('立即执行', 'Run now')}</span>
+                  </button>
+                )}
+                {selected.kind === 'scheduled' && (
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => void perform(() => onToggleSchedule(selected.id, !selected.scheduleEnabled))}
+                    className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
+                  >
+                    {selected.scheduleEnabled
+                      ? <Pause size={17} className="text-muted-foreground" />
+                      : <Clock size={17} className="text-muted-foreground" />}
+                    <span>{selected.scheduleEnabled ? L('暂停定时', 'Pause schedule') : L('恢复定时', 'Resume schedule')}</span>
+                  </button>
+                )}
+                {source && (
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => {
+                      setSelectedId(null);
+                      onOpenThread(source.id);
+                    }}
+                    className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
+                  >
+                    <ArrowUpRight size={17} className="text-muted-foreground" />
+                    <span>{L('打开执行会话', 'Open conversation')}</span>
+                  </button>
+                )}
+                {onDeleteTask && (
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => setConfirmDelete(true)}
+                    className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] font-medium text-destructive-foreground transition-colors hover:bg-destructive/8 active:bg-destructive/10 disabled:opacity-50"
+                  >
+                    <Trash2 size={17} />
+                    <span>{L('删除任务', 'Delete task')}</span>
+                  </button>
+                )}
+              </div>
+            )}
+            {actionError && <p className="m-0 px-1 text-[13px] text-destructive-foreground" role="alert">{actionError}</p>}
+          </div>
+        )}
+      </MobileSheet>
     </section>
   );
 }

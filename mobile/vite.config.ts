@@ -11,8 +11,8 @@ const gradle = fs.readFileSync(
   'utf8'
 );
 const versionCodeMatch = gradle.match(/^\s*versionCode\s+(\d+)/m);
-const versionCode = versionCodeMatch ? Number(versionCodeMatch[1]) : 13;
-const versionName = String(pkg.version || '3.1.6');
+const versionCode = versionCodeMatch ? Number(versionCodeMatch[1]) : 14;
+const versionName = String(pkg.version || '3.2.0');
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
