@@ -482,14 +482,14 @@ function MobileShell() {
   }, []);
 
   useEffect(() => {
-    if (!active || !installedApp) return;
+    if (!active || !installedApp || reconnecting) return;
     const targetKey = `${active.id}:${active.address}`;
     if (updateCheckTargetRef.current === targetKey) return;
     updateCheckTargetRef.current = targetKey;
     void (async () => {
       try {
         const [result, dismissedRaw] = await Promise.all([
-          checkWorkbenchUpdate(active.address, path => window.fetch(path), installedApp),
+          checkWorkbenchUpdate(active.address, path => window.fetch(path, { signal: AbortSignal.timeout(8_000) }), installedApp),
           readPreference(dismissedUpdateKey)
         ]);
         if (updateCheckTargetRef.current !== targetKey) return;
@@ -504,13 +504,34 @@ function MobileShell() {
           setUpdateDismissed(false);
         }
       } catch {
-        // Silent fallback so older servers or offline periods never disrupt the workbench.
+        if (updateCheckTargetRef.current === targetKey) updateCheckTargetRef.current = '';
       }
     })();
-  }, [active?.id, active?.address, installedApp]);
+  }, [active?.id, active?.address, installedApp, reconnecting]);
+
+  const checkSavedUpdate = async (target: WorkbenchProfile, installed: InstalledAppInfo) => {
+    const { endpoint, health } = await resolveBestEndpoint(target);
+    const token = health.authRequired
+      ? await storage(() => SecureSession.getToken(target)).catch(() => null)
+      : null;
+    if (health.authRequired && !token) throw new Error('请先登录一个工作台后再检查更新');
+    return checkWorkbenchUpdate(endpoint, path => clientRequest(endpoint, path, {
+      headers: {
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        'X-DuolaWork-Client': 'mobile-app'
+      },
+      signal: AbortSignal.timeout(8_000)
+    }), installed);
+  };
+
+  const lastConnectedProfile = () => [...profileList.current]
+    .sort((a, b) => (b.lastConnectedAt || '').localeCompare(a.lastConnectedAt || ''))[0];
 
   const handleUpdateAction = () => {
     if (!availableUpdate || !installedApp || updateActionLockRef.current) return;
+    const transportAtStart = transport.current;
+    const target = active ?? lastConnectedProfile();
+    if (!target) return;
     updateActionLockRef.current = true;
     setUpdateNotice('');
     void (async () => {
@@ -528,7 +549,16 @@ function MobileShell() {
         }
         setUpdateProgress(0);
         setUpdatePhase('downloading');
-        const outcome = await installAvailableUpdate(availableUpdate, installedApp, pct => {
+        const fresh = await checkSavedUpdate(target, installedApp);
+        if (transport.current !== transportAtStart) return;
+        if (fresh.status !== 'available') throw new Error('工作台当前没有可下载的更新，请重新检查');
+        setAvailableUpdate(fresh.update);
+        if (fresh.update.versionCode !== availableUpdate.versionCode) {
+          setUpdatePhase('idle');
+          setUpdateNotice('工作台已发布其他版本，请确认后再更新');
+          return;
+        }
+        const outcome = await installAvailableUpdate(fresh.update, installedApp, pct => {
           setUpdateProgress(pct);
         });
         if (outcome === 'permission_required') {
@@ -559,37 +589,15 @@ function MobileShell() {
 
   const handleManualUpdateCheck = async () => {
     if (!installedApp || updatePhase === 'checking' || updatePhase === 'downloading') return;
-    const saved = profileList.current;
-    if (!saved.length) {
+    const target = lastConnectedProfile();
+    if (!target) {
       setUpdateNotice('请先连接一个工作台后再检查更新');
       return;
     }
-    const target = [...saved].sort((a, b) => (b.lastConnectedAt || '').localeCompare(a.lastConnectedAt || ''))[0];
     setUpdatePhase('checking');
     setUpdateNotice('');
     try {
-      const { endpoint, health } = await resolveBestEndpoint(target);
-      const token = health.authRequired
-        ? await storage(() => SecureSession.getToken(target)).catch(() => null)
-        : null;
-      if (health.authRequired && !token) {
-        setAvailableUpdate(null);
-        setUpdatePhase('idle');
-        setUpdateNotice('请先登录一个工作台后再检查更新');
-        return;
-      }
-      const res = await checkWorkbenchUpdate(
-        endpoint,
-        reqPath =>
-          clientRequest(endpoint, reqPath, {
-            headers: {
-              ...(token ? { Authorization: 'Bearer ' + token } : {}),
-              'X-DuolaWork-Client': 'mobile-app'
-            },
-            signal: AbortSignal.timeout(8_000)
-          }),
-        installedApp
-      );
+      const res = await checkSavedUpdate(target, installedApp);
       if (res.status === 'available') {
         setAvailableUpdate(res.update);
         setUpdateDismissed(false);
@@ -1171,7 +1179,7 @@ function MobileShell() {
             </form>
           )}
           <footer className="connect-version-footer">
-            <span>DuolaWork v{installedApp?.versionName ?? '3.0.4'}</span>
+            <span>DuolaWork v{installedApp?.versionName ?? '3.0.5'}</span>
             <button
               type="button"
               className="connect-text-link"

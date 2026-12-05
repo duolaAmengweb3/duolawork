@@ -373,6 +373,17 @@ test('390×844 mobile shell checks for updates, dismisses to nav pill across rel
     });
     page.on('pageerror', err => problems.push(err.message));
 
+    let expireShownTicket = true;
+    await page.route(url => url.pathname === '/api/v2/mobile/release', async route => {
+      if (!expireShownTicket) return route.continue();
+      const response = await route.fetch();
+      const payload = await response.json();
+      const url = new URL(payload.release.downloadPath, serverOrigin);
+      url.searchParams.set('exp', '1');
+      payload.release.downloadPath = url.pathname + url.search;
+      await route.fulfill({ response, json: payload });
+    });
+
     await page.goto(shellOrigin);
     await page.getByRole('button', { name: '粘贴配对链接', exact: true }).click();
     await page.getByLabel('配对链接', { exact: true }).fill(
@@ -395,6 +406,7 @@ test('390×844 mobile shell checks for updates, dismisses to nav pill across rel
     await page.getByRole('button', { name: '新版本 v9.9.9' }).click();
     await page.getByText('发现新版本 v9.9.9').waitFor();
 
+    expireShownTicket = false;
     const dlPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: '立即更新', exact: true }).click();
     const dl = await dlPromise;
