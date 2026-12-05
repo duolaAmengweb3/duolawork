@@ -1,6 +1,13 @@
-import type { StepProgress, TaskRunRecord } from './types.js';
+import type { StepProgress, TaskRecord, TaskRunRecord } from './types.js';
 
 export type ProgressLocale = 'zh' | 'en';
+
+export function canRunTaskNow(task: TaskRecord, latest: TaskRunRecord | null): boolean {
+  return task.status === 'active' && (!latest ||
+    (task.kind === 'once'
+      ? !latest.progress?.some((step) => step.result === 'external') && ['failed', 'timed_out'].includes(latest.status)
+      : !['running', 'waiting_user', 'waiting_node_online', 'paused'].includes(latest.status)));
+}
 
 const ZH_TO_EN_OUTCOME: Array<[RegExp, string | ((...args: string[]) => string)]> = [
   [/^已交付$/, 'Delivered'],

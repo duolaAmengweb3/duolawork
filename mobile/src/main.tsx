@@ -1194,7 +1194,7 @@ function MobileShell() {
             </form>
           )}
           <footer className="connect-version-footer">
-            <span>DuolaWork v{installedApp?.versionName ?? '3.1.3'}</span>
+            <span>DuolaWork v{installedApp?.versionName ?? '3.1.4'}</span>
             <button
               type="button"
               className="connect-text-link"

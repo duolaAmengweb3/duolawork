@@ -1,4 +1,4 @@
-import { outcomeStatus } from '../shared/task-progress.js';
+import { canRunTaskNow, outcomeStatus } from '../shared/task-progress.js';
 import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
@@ -23,10 +23,14 @@ import { Tabs, TabsList, TabsTab } from './components/ui/tabs.js';
 import { Tracker, type TrackerBlockProps } from './components/ui/tremor.js';
 import { formatCronHuman } from './lib/format.js';
 import { useI18n, type Locale } from './lib/i18n.js';
+import { NativeSchedulesPage } from './NativeSchedulesPage.js';
+
+declare const __DW_NATIVE_SHELL__: boolean;
 
 export interface TaskWithLatestRun extends TaskRecord {
   executionThreadId?: string;
   latestRun: TaskRunRecord | null;
+  slotQueued?: boolean;
 }
 
 function buildMiniTracker(task: TaskWithLatestRun, locale: Locale): TrackerBlockProps[] {
@@ -63,18 +67,7 @@ function buildMiniTracker(task: TaskWithLatestRun, locale: Locale): TrackerBlock
   return slots;
 }
 
-export function SchedulesPage({
-  tasks,
-  members,
-  threads,
-  onOpenTask,
-  onOpenThread,
-  onToggleSchedule,
-  onRunTaskNow,
-  onCancelRun,
-  onDeleteTask,
-  onRefresh
-}: {
+export interface SchedulesPageProps {
   tasks: TaskWithLatestRun[];
   members: MemberRecord[];
   threads: ThreadRecord[];
@@ -85,28 +78,36 @@ export function SchedulesPage({
   onCancelRun?: (runId: string) => Promise<void>;
   onDeleteTask?: (taskId: string) => Promise<void>;
   onRefresh: () => Promise<void>;
-}): React.JSX.Element {
+  mobileNavigation?: React.ReactNode;
+}
+
+export function SchedulesPage(props: SchedulesPageProps): React.JSX.Element {
+  const { tasks, threads } = props;
+  const archived = useMemo(() => {
+    const activeThreads = new Set(threads.filter((thread) => thread.status === 'active').map((thread) => thread.id));
+    return new Set(tasks.filter((task) => {
+      if (task.kind === 'scheduled') {
+        return task.status === 'paused' && !task.scheduleEnabled && !activeThreads.has(task.sourceThreadId);
+      }
+      return task.latestRun &&
+        ['completed', 'failed', 'timed_out', 'canceled'].includes(task.latestRun.status) &&
+        !activeThreads.has(task.executionThreadId ?? task.sourceThreadId);
+    }).map((task) => task.id));
+  }, [tasks, threads]);
+
+  if (__DW_NATIVE_SHELL__) return <NativeSchedulesPage {...props} archived={archived} />;
+  return <DesktopSchedulesPage {...props} archived={archived} />;
+}
+
+function DesktopSchedulesPage({
+  tasks, members, threads, onOpenTask, onOpenThread, onToggleSchedule,
+  onRunTaskNow, onCancelRun, onDeleteTask, onRefresh, archived
+}: SchedulesPageProps & { archived: Set<string> }): React.JSX.Element {
   const { locale, L } = useI18n();
   const [filter, setFilter] = useState<'all' | 'scheduled' | 'once' | 'archive'>('all');
   const [query, setQuery] = useState<string>('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-
-  const archived = useMemo(() => {
-    const activeThreads = new Set(threads.map((t) => t.id));
-    return new Set(
-      tasks
-        .filter(
-          (t) =>
-            t.kind === 'once' &&
-            t.latestRun &&
-            ['completed', 'failed', 'timed_out', 'canceled'].includes(t.latestRun.status) &&
-            !activeThreads.has(t.executionThreadId ?? t.sourceThreadId)
-        )
-        .map((t) => t.id)
-    );
-  }, [tasks, threads]);
-
   const current = tasks.filter((t) => !archived.has(t.id));
   const activeSchedulesCount = current.filter(
     (t) => t.kind === 'scheduled' && t.scheduleEnabled && t.status === 'active'
@@ -167,15 +168,6 @@ export function SchedulesPage({
             : task.status === 'paused' || (!latest && task.kind === 'scheduled' && !task.scheduleEnabled)
               ? 'secondary'
               : 'info';
-
-    const canRunNow =
-      task.status === 'active' &&
-      (!latest ||
-        (task.kind === 'once' &&
-          !latest.progress?.some((s) => s.result === 'external') &&
-          ['failed', 'timed_out'].includes(latest.status)) ||
-        (task.kind === 'scheduled' &&
-          !['running', 'waiting_user', 'waiting_node_online', 'paused'].includes(latest.status)));
 
     const confirmingDel = confirmDeleteId === task.id;
 
@@ -283,7 +275,7 @@ export function SchedulesPage({
             </Button>
           )}
 
-          {canRunNow && (
+          {canRunTaskNow(task, latest) && (
             <Button
               variant="outline"
               size="xs"
@@ -310,7 +302,7 @@ export function SchedulesPage({
               onClick={() => void onToggleSchedule(task.id, !task.scheduleEnabled)}
             >
               {task.scheduleEnabled ? <Pause size={11} /> : <Play size={11} />}
-              <span>{task.scheduleEnabled ? L('运行中', 'Active') : L('已暂停', 'Paused')}</span>
+              <span>{task.scheduleEnabled ? L('暂停定时', 'Pause schedule') : L('启用定时', 'Enable schedule')}</span>
             </Button>
           )}
 
@@ -364,7 +356,7 @@ export function SchedulesPage({
                 {L('任务与定时总览', 'Tasks & Schedules')}
               </h1>
               <Badge variant={activeSchedulesCount > 0 ? 'success' : 'secondary'} size="sm">
-                {L(`${activeSchedulesCount} 个周期计划运行中`, `${activeSchedulesCount} scheduled active`)}
+                {L(`${activeSchedulesCount} 项定时已开启`, `${activeSchedulesCount} schedules enabled`)}
               </Badge>
             </div>
             <p className="m-0 text-[13px] text-muted-foreground">

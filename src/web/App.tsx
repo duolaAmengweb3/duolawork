@@ -3230,8 +3230,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           }}
         >
           <Clock size={17} />
-          {t('navSchedules')}
-          {tasks.length > 0 && <span>{tasks.length}</span>}
+          {__DW_NATIVE_SHELL__ ? L('任务', 'Tasks') : t('navSchedules')}
+          {!__DW_NATIVE_SHELL__ && tasks.length > 0 && <span>{tasks.length}</span>}
         </button>
         {!__DW_NATIVE_SHELL__ && <button
           type="button"
@@ -3473,12 +3473,12 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           }
         }}
       >
-        <React.Suspense fallback={null}><MobileControl open={({ threadId, cardId }: MobileTarget) => {
+        {(!__DW_NATIVE_SHELL__ || viewMode !== 'schedules') && <React.Suspense fallback={null}><MobileControl open={({ threadId, cardId }: MobileTarget) => {
           handleSelectExistingThread(threadId);
           setSpaceOpen(false);
           if (cardId) revealCard(cardId);
-        }} /></React.Suspense>
-        {(viewMode !== 'thread' || !activeThread) && (
+        }} /></React.Suspense>}
+        {(!__DW_NATIVE_SHELL__ || viewMode !== 'schedules') && (viewMode !== 'thread' || !activeThread) && (
           <div className="mobile-nav-bar">{mobileNavigation}</div>
         )}
         {chatNotice && (
@@ -3535,6 +3535,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
             ) : (
               <SchedulesPage
                 tasks={tasks}
+                mobileNavigation={__DW_NATIVE_SHELL__ ? mobileNavigation : undefined}
                 members={members}
                 threads={[...threads, ...sidebarMates.map(mate => mate.thread)]}
                 onOpenTask={(tid) => void openTaskInConversation(tid)}

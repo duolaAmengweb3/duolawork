@@ -455,6 +455,117 @@ test('390×844 mobile shell checks for updates, dismisses to nav pill across rel
   }
 });
 
+test('mobile tasks show readable schedules and run outcomes, with usable actions and archived trials', { timeout: 45_000 }, async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-shell-tasks-'));
+  const app = new DuolaWorkApp({
+    dbPath: path.join(temp, 'tasks.sqlite'),
+    filesDir: path.join(temp, 'files'),
+    staticWebDir: path.resolve('dist'),
+    autoImportAgentHub: false,
+    auth: { required: true }
+  });
+  t.after(async () => {
+    await app.close();
+    await fs.rm(temp, { recursive: true, force: true });
+  });
+  app.db.setSetting('duolabase', { enabled: false });
+  const lead = 'task-fixture';
+  app.db.upsertMember({ id: lead, name: '报告助手', platformId: 'gemini', location: 'local', driverKind: 'mock',
+    config: {}, capabilities: caps, status: 'ready', statusMessage: '在线' });
+  const reports = app.threads.createThread({ title: '报告', activeOwnerMemberId: lead });
+  const trials = app.threads.createThread({ title: '验收记录', activeOwnerMemberId: lead });
+  const makeSchedule = (title: string, sourceThreadId: string, cronExpr: string) => app.tasks.createOrUpdateTask({
+    title, sourceThreadId, kind: 'scheduled', cronExpr, timezone: 'Asia/Shanghai', leadMemberId: lead, spec: {}
+  }).task;
+  const title = '每日行业情报晚报 · 重点新闻与市场观察';
+  const report = makeSchedule(title, reports.id, '0 20 * * *');
+  const storeResult = (taskId: string, status: 'failed' | 'completed') => {
+    const { run } = app.tasks.instantiateRun({ taskId, plannedSlotAt: '2026-12-05T12:00:00Z', triggerType: 'cron' });
+    app.db.sqlite.prepare("UPDATE v2_task_runs SET status = ?, delivery_stage = 'delivered' WHERE id = ?").run(status, run.id);
+  };
+  storeResult(report.id, 'failed');
+  const trial = makeSchedule('生产节点定时交付测试', trials.id, '14 16 5 12 *');
+  storeResult(trial.id, 'completed');
+  app.tasks.setPaused(trial.id, true);
+  app.threads.updateThread(trials.id, { status: 'archived' });
+  for (const [i, title] of ['每周行业简报', '周中资料汇总', '客户反馈汇总', '项目进度摘要', '月初数据检查', '周末新闻回顾'].entries()) {
+    makeSchedule(title, reports.id, `0 ${i + 1} * * *`);
+  }
+  const { url } = await app.listen(0);
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, timezoneId: 'Asia/Shanghai' });
+    page.setDefaultTimeout(9000);
+    await page.goto(url);
+    await page.getByRole('button', { name: '粘贴配对链接', exact: true }).click();
+    await page.getByLabel('配对链接', { exact: true }).fill(buildMobilePairUrl({
+      server: url, code: app.auth.createMagicCode('login').code, name: '任务验收'
+    }));
+    await page.getByRole('button', { name: '继续', exact: true }).click();
+    await page.getByRole('button', { name: '打开侧边导航' }).click();
+    await page.locator('#workbench-sidebar').getByRole('button', { name: '任务', exact: true }).click();
+    await page.getByRole('heading', { name: '任务', exact: true }).waitFor();
+
+    const list = page.locator('.phone-task-list');
+    const row = list.getByRole('listitem').filter({ hasText: title });
+    await row.getByText('上次执行失败', { exact: true }).waitFor();
+    assert.match(await row.innerText(), /每天 20:00 · 北京时间/);
+    assert.match(await row.innerText(), /12月5日.*20:00/);
+    assert.doesNotMatch(await list.innerText(), /0 20 \*|运行中|生产节点定时交付测试/);
+    assert.equal(await page.locator('.mobile-control, .mobile-nav-bar').count(), 0);
+    assert.equal(await list.getByRole('listitem').count(), 7);
+    const proof = process.env.DUOLAWORK_NATIVE_CAPTURES;
+    if (proof) await page.screenshot({ path: path.join(proof, 'mobile-tasks.png') });
+
+    await page.setViewportSize({ width: 320, height: 568 });
+    const metrics = await page.locator('.phone-tasks-scroll').evaluate(scroller => ({
+      viewport: window.innerWidth,
+      pageWidth: document.documentElement.scrollWidth,
+      sectionWidth: scroller.clientWidth,
+      scrollWidth: scroller.scrollWidth,
+      scrollHeight: scroller.scrollHeight,
+      sectionHeight: scroller.clientHeight
+    }));
+    assert.equal(metrics.pageWidth, metrics.viewport);
+    assert.equal(metrics.scrollWidth, metrics.sectionWidth);
+    assert.ok(metrics.scrollHeight > metrics.sectionHeight);
+    assert.ok(await row.locator('strong').evaluate(el =>
+      el.getBoundingClientRect().height > Number.parseFloat(getComputedStyle(el).lineHeight)));
+
+    const search = page.getByRole('searchbox', { name: '搜索任务或负责人' });
+    await search.fill('晚报');
+    assert.equal(await list.getByRole('listitem').count(), 1);
+    const more = row.getByRole('button', { name: /更多操作/ });
+    await more.click();
+    const menu = page.getByRole('dialog', { name: title });
+    await menu.getByRole('button', { name: '暂停定时' }).click();
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(app.tasks.getTask(report.id)?.scheduleEnabled, false);
+    await row.getByText('定时已暂停', { exact: true }).waitFor();
+    await more.click();
+    await menu.getByRole('button', { name: '恢复定时' }).click();
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(app.tasks.getTask(report.id)?.scheduleEnabled, true);
+    await more.click();
+    await menu.getByRole('button', { name: '删除任务', exact: true }).click();
+    await menu.getByRole('button', { name: '取消', exact: true }).click();
+    await menu.getByRole('button', { name: '关闭操作菜单' }).click();
+    assert.ok(app.tasks.getTask(report.id));
+
+    await page.getByRole('button', { name: '清空搜索' }).click();
+    await page.getByRole('button', { name: '单次', exact: true }).click();
+    await page.getByText('暂无任务', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '归档', exact: true }).click();
+    await list.getByText(trial.title, { exact: true }).waitFor();
+    assert.equal(await list.getByRole('listitem').count(), 1);
+    assert.doesNotMatch(await list.innerText(), /14 16 5 12 \*/);
+    await list.getByRole('button', { name: /生产节点定时交付测试.*上次已交付/ }).click();
+    await page.getByRole('heading', { name: trial.title, exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('390×844 mobile shell fails over LAN <-> Relay seamlessly and preserves session/drafts across 503 workbench_offline', { timeout: 60_000 }, async t => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-shell-resilience-'));
   const hostToken = randomBytes(16).toString('hex');
