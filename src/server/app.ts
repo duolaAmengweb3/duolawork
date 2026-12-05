@@ -1,6 +1,7 @@
 import { NodeUpgradePackages } from './node-upgrade.js';
 import { NODE_BUNDLE_PATH } from '../node-runner/updater.js';
 import { MOBILE_RELEASE_DOWNLOAD_PATH, MobileReleaseStore } from './mobile-releases.js';
+import { RemoteAccessManager } from './remote-access.js';
 import { Notifications } from './notifications.js';
 import type { MobileStatus } from '../shared/notification-types.js';
 import { getWorkMateStage } from './workmate-workspace.js';
@@ -75,6 +76,9 @@ export interface DuolaWorkAppOptions {
   refreshRegisteredHubHealth?: boolean;
   agentHubDir?: string;
   mobileReleasesDir?: string;
+  enableRemoteAccess?: boolean;
+  remoteAccessConfigPath?: string;
+  onRemoteAccessPolicyChanged?: (policy: { active: boolean; preventSleep: boolean }) => void;
   buildInfo?: BuildInfoMeta;
   auth?: CloudAuthOptions;
   chooseDirectory?: (defaultPath?: string) => Promise<string | null>;
@@ -90,6 +94,7 @@ export class DuolaWorkApp {
   private readonly notifications: Notifications;
   private readonly nodePackages: NodeUpgradePackages | null;
   private readonly mobileReleases: MobileReleaseStore;
+  public readonly remoteAccess: RemoteAccessManager | null;
   private nextQuotaPoll = 0;
   private readonly desktopNodeTunnels: DesktopNodeTunnels;
   private desktopNodeTunnelsEnabled = false;
@@ -189,12 +194,19 @@ export class DuolaWorkApp {
       ? [path.resolve(options.mobileReleasesDir)]
       : [
           process.env.DUOLAWORK_MOBILE_RELEASES_DIR?.trim() || '',
+          path.join(this.agentHubDir, 'mobile-releases'),
           path.resolve(this.space.filesRoot, '../mobile-releases'),
           this.staticWebDir ? path.resolve(this.staticWebDir, '../mobile-releases') : ''
         ]
           .filter(Boolean)
           .map(dir => path.resolve(dir));
     this.mobileReleases = new MobileReleaseStore([...new Set(releaseDirs)]);
+    this.remoteAccess = options.enableRemoteAccess
+      ? new RemoteAccessManager(this.db, {
+          configFilePath: options.remoteAccessConfigPath,
+          onPolicyChanged: options.onRemoteAccessPolicyChanged
+        })
+      : null;
     this.notifications = new Notifications(this.db, payload => this.threads.emit({ type: 'notification.created', payload }),
       args => this.duolabase.callTool('connector_call', args, 12_000), this.auth.notificationOrigin());
     this.registry.onQuota = quota => this.notifications.inspectQuota(quota);
@@ -1237,14 +1249,19 @@ export class DuolaWorkApp {
     if (this.desktopNodeTunnelsEnabled) {
       await this.desktopNodeTunnels.start((req, res) => void this.handleHttp(req, res));
     }
+    if (this.remoteAccess) {
+      await this.remoteAccess.start(
+        (req, res) => void this.handleHttp(req, res, true),
+        srv => this.nodeHub.attachToServer(srv)
+      );
+    }
 
     if (!this.sseKeepaliveTimer) {
       this.sseKeepaliveTimer = setInterval(() => {
         for (const client of this.sseClients) {
           if (
             client.sessionId &&
-            this.auth.isAuthRequired() &&
-            !this.auth.isSessionActive(client.sessionId)
+            !this.auth.isSessionActive(client.sessionId, true)
           ) {
             try {
               client.res.end(`data: ${JSON.stringify({ type: 'auth.revoked' })}\n\n`);
@@ -1260,7 +1277,7 @@ export class DuolaWorkApp {
             this.sseClients.delete(client);
           }
         }
-      }, 20_000);
+      }, 10_000);
       this.sseKeepaliveTimer.unref?.();
     }
 
@@ -1335,6 +1352,7 @@ export class DuolaWorkApp {
     this.scheduler.stop();
     this.registry.cancelAllActiveAttempts('SHUTDOWN');
     this.desktopNodeTunnels.close();
+    await this.remoteAccess?.close();
     this.nodeHub.close();
     await this.registry.close();
     if (this.httpServer) {
@@ -1402,10 +1420,11 @@ export class DuolaWorkApp {
     };
   }
 
-  private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse, forceAuth = false): Promise<void> {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = url.pathname;
     const method = req.method || 'GET';
+    const effectiveAuthRequired = forceAuth || this.auth.isAuthRequired();
 
     if (pathname.startsWith('/api/v2/')) {
       res.setHeader('Vary', 'Origin');
@@ -1446,7 +1465,7 @@ export class DuolaWorkApp {
           return;
         }
         const entry = this.mobileReleases.getRelease('android');
-        const authCheck = this.auth.checkRequest(req);
+        const authCheck = this.auth.checkRequest(req, forceAuth);
         const ticketValid = Boolean(entry && this.mobileReleases.verifyDownloadTicket(url, entry.manifest));
         if (!authCheck.authenticated && !ticketValid) {
           sendJson(res, 401, { error: 'unauthorized', message: '下载凭证无效或已过期，请重新检查更新' });
@@ -1481,7 +1500,7 @@ export class DuolaWorkApp {
           buildId: this.buildInfo.id,
           builtAt: this.buildInfo.builtAt ?? null,
           workbenchName: this.getWorkbenchName(),
-          authRequired: this.auth.isAuthRequired(),
+          authRequired: effectiveAuthRequired,
           desktopReady: this.desktopClientView.ready,
           renderedBuildId: this.desktopClientView.buildId,
           desktopUpdatedAt: this.desktopClientView.updatedAt
@@ -1491,9 +1510,9 @@ export class DuolaWorkApp {
 
       // Public Authentication & Node Pairing Endpoints
       if (pathname === '/api/v2/auth/status' && method === 'GET') {
-        const check = this.auth.checkRequest(req);
+        const check = this.auth.checkRequest(req, forceAuth);
         sendJson(res, 200, {
-          authRequired: this.auth.isAuthRequired(),
+          authRequired: effectiveAuthRequired,
           authenticated: check.authenticated,
           hasPassword: this.auth.hasPasswordConfigured(),
           sessionId: check.sessionId ?? null
@@ -1553,7 +1572,7 @@ export class DuolaWorkApp {
       // Enforce authentication & CSRF for all protected `/api/v2/*` routes
       const isPublicProtectedBypass =
         pathname === '/api/v2/webhooks/callback' || pathname === '/api/v2/agent-tools/call';
-      let authCheck = this.auth.checkRequest(req);
+      let authCheck = this.auth.checkRequest(req, forceAuth);
       if (pathname.startsWith('/api/v2/') && !isPublicProtectedBypass) {
         if (!authCheck.authenticated) {
           sendJson(res, 401, { error: 'auth_required', message: '请先登录工作台' });
@@ -1579,9 +1598,13 @@ export class DuolaWorkApp {
         const generated = this.auth.createMagicCode('login', {
           deviceName: typeof body.deviceName === 'string' ? body.deviceName : undefined
         });
+        const targets = this.remoteAccess?.getPairingTargets();
         const rawServer =
-          typeof body.server === 'string' && body.server.trim() ? body.server.trim() : reqOriginOrHost(req);
-        const qrPayload = this.buildMobilePairQrPayload(rawServer, generated.code);
+          typeof body.server === 'string' && body.server.trim()
+            ? body.server.trim()
+            : targets?.primaryUrl || reqOriginOrHost(req);
+        const rawLan = typeof body.lan === 'string' && body.lan.trim() ? body.lan.trim() : targets?.lanUrl;
+        const qrPayload = this.buildMobilePairQrPayload(rawServer, generated.code, rawLan);
         sendJson(res, 201, { ...generated, ...qrPayload });
         return;
       }
@@ -1593,10 +1616,99 @@ export class DuolaWorkApp {
           sendJson(res, 400, { pairUrl: '', qr: null, originError: '一次性登录码格式无效' });
           return;
         }
+        const targets = this.remoteAccess?.getPairingTargets();
         const rawServer =
-          typeof body.server === 'string' && body.server.trim() ? body.server.trim() : reqOriginOrHost(req);
-        const qrPayload = this.buildMobilePairQrPayload(rawServer, code);
+          typeof body.server === 'string' && body.server.trim()
+            ? body.server.trim()
+            : targets?.primaryUrl || reqOriginOrHost(req);
+        const rawLan = typeof body.lan === 'string' && body.lan.trim() ? body.lan.trim() : targets?.lanUrl;
+        const qrPayload = this.buildMobilePairQrPayload(rawServer, code, rawLan);
         sendJson(res, qrPayload.originError ? 400 : 200, qrPayload);
+        return;
+      }
+
+      if (pathname === '/api/v2/remote-access/endpoints' && method === 'GET') {
+        res.setHeader('Cache-Control', 'no-store');
+        const targets = this.remoteAccess?.getPairingTargets() ?? { primaryUrl: '', lanUrl: '', lanUrls: [] };
+        sendJson(res, 200, targets);
+        return;
+      }
+
+      if (pathname === '/api/v2/remote-access') {
+        res.setHeader('Cache-Control', 'no-store');
+        if (method === 'PUT') {
+          if (forceAuth) {
+            sendJson(res, 403, { error: 'forbidden', message: '远程访问设置仅可在电脑桌面端修改' });
+            return;
+          }
+          if (!this.remoteAccess) {
+            sendJson(res, 404, { error: 'unsupported', message: '当前实例未启用远程接入管理器' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          if (typeof body.adminPassword === 'string' && body.adminPassword.trim()) {
+            this.auth.setAdminPassword(body.adminPassword.trim());
+          }
+          await this.remoteAccess.updateConfig({
+            lanEnabled: typeof body.lanEnabled === 'boolean' ? body.lanEnabled : undefined,
+            lanPort: typeof body.lanPort === 'number' ? body.lanPort : undefined,
+            relayEnabled: typeof body.relayEnabled === 'boolean' ? body.relayEnabled : undefined,
+            relayUrl: typeof body.relayUrl === 'string' ? body.relayUrl : undefined,
+            hostToken: typeof body.hostToken === 'string' ? body.hostToken : undefined,
+            publicUrlOverride: typeof body.publicUrlOverride === 'string' ? body.publicUrlOverride : undefined,
+            preventSleep: typeof body.preventSleep === 'boolean' ? body.preventSleep : undefined
+          });
+        } else if (method !== 'GET') {
+          sendJson(res, 405, { error: 'method_not_allowed' });
+          return;
+        }
+        const sessions = this.auth.listSessions(authCheck.sessionId);
+        const status = this.remoteAccess
+          ? this.remoteAccess.getStatus(sessions.length)
+          : {
+              enabled: false,
+              lanEnabled: false,
+              lanPort: 18782,
+              lanPortActual: null,
+              lanUrls: [],
+              lanUrl: '',
+              primaryUrl: '',
+              relayEnabled: false,
+              relayUrl: '',
+              publicUrlOverride: '',
+              preventSleep: true,
+              relayConfigured: false,
+              relayState: {
+                status: 'disabled' as const,
+                relayUrl: '',
+                latencyMs: null,
+                connectedAt: null,
+                lastError: '',
+                reconnectCount: 0
+              },
+              relayStatusLabel: '未开启',
+              relayStatusLabelEn: 'Off',
+              activeSessionsCount: sessions.length
+            };
+        sendJson(res, 200, {
+          ...status,
+          hasPassword: this.auth.hasPasswordConfigured(),
+          sessions
+        });
+        return;
+      }
+
+      if (pathname === '/api/v2/remote-access/reconnect' && method === 'POST') {
+        if (forceAuth) {
+          sendJson(res, 403, { error: 'forbidden', message: '仅可在电脑桌面端重建中继连接' });
+          return;
+        }
+        const reconnected = this.remoteAccess?.reconnectRelay() ?? false;
+        const sessions = this.auth.listSessions(authCheck.sessionId);
+        sendJson(res, 200, {
+          ok: reconnected,
+          status: this.remoteAccess?.getStatus(sessions.length) ?? null
+        });
         return;
       }
 
@@ -1891,7 +2003,7 @@ export class DuolaWorkApp {
           duolabase,
           archives,
           auth: {
-            authRequired: this.auth.isAuthRequired(),
+            authRequired: effectiveAuthRequired,
             authenticated: authCheck.authenticated,
             sessionId: authCheck.sessionId ?? null
           },
@@ -3382,9 +3494,17 @@ export class DuolaWorkApp {
 
   private buildMobilePairQrPayload(
     rawServer: string,
-    code: string
+    code: string,
+    rawLan?: string
   ): { pairUrl: string; qr: { fullSize: number; pathData: string } | null; originError: string } {
     try {
+      if (!rawServer || !rawServer.trim()) {
+        return {
+          pairUrl: '',
+          qr: null,
+          originError: '未检测到可从手机访问的地址。请确保电脑与手机连在同一个 Wi-Fi，或在下方填入外网中继域名。'
+        };
+      }
       const normalized = normalizeWorkbenchAddress(rawServer);
       const host = new URL(normalized).hostname.replace(/^\[|\]$/g, '').toLowerCase();
       if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
@@ -3398,7 +3518,8 @@ export class DuolaWorkApp {
       const pairUrl = buildMobilePairUrl({
         server: normalized,
         code,
-        name: workbenchName !== 'DuolaWork' ? workbenchName : undefined
+        name: workbenchName !== 'DuolaWork' ? workbenchName : undefined,
+        lan: rawLan
       });
       return {
         pairUrl,

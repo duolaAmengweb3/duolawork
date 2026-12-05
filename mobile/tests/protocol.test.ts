@@ -41,6 +41,19 @@ test('Only explicit session rejection is treated as invalid, and code separators
     code: '839201',
     name: '我的团队'
   });
+  const dualUri = buildMobilePairUrl({
+    server: 'https://work.example.com/',
+    lan: 'http://192.168.1.50:18782/',
+    code: ' 83-92 01 ',
+    name: '我的团队'
+  });
+  assert.deepEqual(parseMobilePairInput(dualUri), {
+    kind: 'pair',
+    address: 'https://work.example.com',
+    lan: 'http://192.168.1.50:18782',
+    code: '839201',
+    name: '我的团队'
+  });
   assert.deepEqual(parseMobilePairInput('work.example.com'), {
     kind: 'address',
     address: 'https://work.example.com'
@@ -50,6 +63,10 @@ test('Only explicit session rejection is treated as invalid, and code separators
     'duolawork://connect?server=https://work.example.com&code=bad!']) {
     assert.throws(() => parseMobilePairInput(bad), Error, bad);
   }
+  assert.deepEqual(
+    parseMobilePairInput('duolawork://connect?server=https://work.example.com&code=123456&lan=http://public.example.com:8780'),
+    { kind: 'pair', address: 'https://work.example.com', code: '123456' }
+  );
 });
 
 test('SSE handles split CRLF, multiline data, named events, comments, ID resets and reconnect hints', () => {
@@ -117,6 +134,68 @@ test('SSE keeps retrying through a sustained outage and recovers after the serve
     assert.deepEqual(states, [false, false, false, false, false, true]);
     assert.deepEqual(messages, ['recovered']);
   } finally { stream.close(); }
+});
+
+test('SSE treats 503 workbench_offline as host_offline without revoking and emits sync.full_refresh after an open drop', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let visits = 0;
+  let controller1: ReadableStreamDefaultController<Uint8Array> | null = null;
+  const states: Array<{ online: boolean; reason?: string }> = [];
+  const messages: string[] = [];
+  let wasRevoked = false;
+  const events = makeEventSource(
+    async () => {
+      visits++;
+      if (visits === 1) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              controller1 = c;
+              c.enqueue(new TextEncoder().encode('data: initial\n\n'));
+            }
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      }
+      if (visits === 2) {
+        return Response.json({ error: 'workbench_offline', status: 'offline' }, { status: 503 });
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('data: back_online\n\n'));
+          }
+        }),
+        { headers: { 'content-type': 'text/event-stream' } }
+      );
+    },
+    () => {
+      wasRevoked = true;
+    },
+    (online, reason) => {
+      states.push({ online, reason });
+    }
+  );
+  const stream = new events.EventSource('/api/v2/events');
+  stream.onmessage = event => messages.push(event.data);
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(states[0]?.online, true);
+    controller1!.close();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(wasRevoked, false);
+    assert.ok(states.some(s => !s.online && s.reason === 'host_offline'));
+    assert.equal(states[states.length - 1]?.online, true);
+    assert.ok(messages.includes('initial'));
+    assert.ok(messages.includes('{"type":"sync.full_refresh"}'));
+    assert.ok(messages.includes('back_online'));
+  } finally {
+    stream.close();
+  }
 });
 
 test('Mobile release manifest parser and update evaluator enforce integrity constraints', () => {

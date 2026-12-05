@@ -12,12 +12,14 @@ import {
   parseMobilePairInput,
   pingWorkbench,
   readSessionStatus,
+  resolveBestEndpoint,
   signIn,
   type Health,
   type WorkbenchProfile
 } from './connection.js';
 import { QrScanner } from './qr-scanner.js';
 import { SecureSession } from './secure-session.js';
+import type { SseDisconnectReason } from './sse.js';
 import { installTransport } from './transport.js';
 import {
   canInstallPackages,
@@ -64,11 +66,19 @@ async function readProfiles(): Promise<WorkbenchProfile[]> {
   return Array.isArray(items)
     ? items.filter(profile => {
         try {
-          return (
-            typeof profile.id === 'string' &&
-            typeof profile.name === 'string' &&
-            normalizeWorkbenchAddress(profile.address) === profile.address
-          );
+          if (
+            typeof profile.id !== 'string' ||
+            typeof profile.name !== 'string' ||
+            normalizeWorkbenchAddress(profile.address) !== profile.address
+          ) {
+            return false;
+          }
+          if (profile.lanAddress !== undefined) {
+            if (typeof profile.lanAddress !== 'string' || normalizeWorkbenchAddress(profile.lanAddress) !== profile.lanAddress) {
+              delete profile.lanAddress;
+            }
+          }
+          return true;
         } catch {
           return false;
         }
@@ -104,6 +114,7 @@ function MobileShell() {
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [reconnecting, setReconnecting] = useState(false);
+  const [offlineReason, setOfflineReason] = useState<SseDisconnectReason | null>(null);
   const [error, setError] = useState('');
   const [installedApp, setInstalledApp] = useState<InstalledAppInfo | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<AvailableUpdate | null>(null);
@@ -165,6 +176,7 @@ function MobileShell() {
     setBusy(false);
     setRestoring(false);
     setReconnecting(false);
+    setOfflineReason(null);
     setError('');
     updateCheckTargetRef.current = '';
     updateActionLockRef.current = false;
@@ -209,14 +221,22 @@ function MobileShell() {
     setError(message);
   };
 
-  const attach = async (profile: WorkbenchProfile, token: string | null, current: IsCurrent, saveToken = false) => {
+  const attach = async (
+    profile: WorkbenchProfile,
+    token: string | null,
+    current: IsCurrent,
+    saveToken = false,
+    initialEndpoint?: string
+  ) => {
+    const activeEndpoint = initialEndpoint || profile.address;
+    const alternateAddress = activeEndpoint === profile.address ? profile.lanAddress : profile.address;
     await storage(async () => {
       if (!current()) return;
       if (saveToken && token) {
         try {
           await SecureSession.setToken(profile, token);
         } catch {
-          await clientRequest(profile.address, '/api/v2/auth/logout', {
+          await clientRequest(activeEndpoint, '/api/v2/auth/logout', {
             method: 'POST',
             headers: { Authorization: 'Bearer ' + token, 'X-DuolaWork-Client': 'mobile-app' },
             signal: AbortSignal.timeout(4_000)
@@ -234,7 +254,8 @@ function MobileShell() {
     if (!current()) return;
     let next: ReturnType<typeof installTransport>;
     const isCurrent = () => transport.current === next;
-    next = installTransport(profile.address, token, {
+    next = installTransport(activeEndpoint, token, {
+      alternateAddress,
       ended: reason => {
         if (!isCurrent()) return;
         returnToProfiles();
@@ -247,8 +268,24 @@ function MobileShell() {
           }
         }, true);
       },
-      connectionChanged: online => {
-        if (isCurrent()) setReconnecting(!online);
+      connectionChanged: (online, reason) => {
+        if (!isCurrent()) return;
+        setReconnecting(!online);
+        setOfflineReason(online ? null : (reason ?? 'network'));
+      },
+      onEndpointChanged: (_nextEndpoint, discoveredLanUrl) => {
+        if (!isCurrent() || !discoveredLanUrl) return;
+        void storage(async () => {
+          const currentSaved = profileList.current.find(item => item.id === profile.id);
+          if (!currentSaved || currentSaved.lanAddress === discoveredLanUrl) return;
+          const updated = profileList.current.map(item =>
+            item.id === profile.id ? { ...item, lanAddress: discoveredLanUrl } : item
+          );
+          await saveProfiles(updated);
+          if (isCurrent()) {
+            setActive(prev => (prev && prev.id === profile.id ? { ...prev, lanAddress: discoveredLanUrl } : prev));
+          }
+        }).catch(() => {});
       },
       openReader: setReader,
       closeReader: () => setReader(undefined),
@@ -261,15 +298,23 @@ function MobileShell() {
     setCredential('');
     setShowPassword(false);
     setRetry(undefined);
+    setReconnecting(false);
+    setOfflineReason(null);
     setError('');
   };
 
-  const upsertSavedProfile = async (address: string, preferredName?: string, health?: Health): Promise<WorkbenchProfile> => {
+  const upsertSavedProfile = async (
+    address: string,
+    preferredName?: string,
+    health?: Health,
+    lanAddress?: string
+  ): Promise<WorkbenchProfile> => {
     return storage(async () => {
       const existing = profileList.current.find(item => item.address === address);
       const next: WorkbenchProfile = existing
         ? {
             ...existing,
+            ...(lanAddress !== undefined ? { lanAddress } : {}),
             name: preferredName?.trim()
               ? deriveWorkbenchName(address, preferredName, health)
               : existing.name === new URL(address).host && health
@@ -279,6 +324,7 @@ function MobileShell() {
         : {
             id: makeProfileId(),
             address,
+            ...(lanAddress ? { lanAddress } : {}),
             name: deriveWorkbenchName(address, preferredName, health)
           };
       const updated = existing
@@ -291,10 +337,10 @@ function MobileShell() {
 
   const connect = async (profile: WorkbenchProfile, current: IsCurrent) => {
     try {
-      const health = await pingWorkbench(profile.address);
+      const { endpoint, health } = await resolveBestEndpoint(profile);
       if (!current()) return;
       if (!health.authRequired) {
-        await attach(profile, null, current);
+        await attach(profile, null, current, false, endpoint);
         return;
       }
       const token = await storage(() => SecureSession.getToken(profile)).catch(() => {
@@ -305,7 +351,7 @@ function MobileShell() {
         showLogin(profile);
         return;
       }
-      const response = await clientRequest(profile.address, '/api/v2/auth/status', {
+      const response = await clientRequest(endpoint, '/api/v2/auth/status', {
         headers: { Authorization: 'Bearer ' + token, 'X-DuolaWork-Client': 'mobile-app' },
         signal: AbortSignal.timeout(8_000)
       }).catch(() => {
@@ -314,7 +360,7 @@ function MobileShell() {
       const authenticated = await readSessionStatus(response);
       if (!current()) return;
       if (authenticated) {
-        await attach(profile, token, current);
+        await attach(profile, token, current, false, endpoint);
       } else {
         await clearSession(profile);
         if (current()) showLogin(profile, expiredMessage);
@@ -327,18 +373,22 @@ function MobileShell() {
 
   const connectFromInput = async (rawInput: string, current: IsCurrent) => {
     const parsed = parseMobilePairInput(rawInput);
-    const health = await pingWorkbench(parsed.address);
+    const { endpoint, health } =
+      parsed.kind === 'pair' && parsed.lan
+        ? await resolveBestEndpoint({ address: parsed.address, lanAddress: parsed.lan })
+        : { endpoint: parsed.address, health: await pingWorkbench(parsed.address) };
     if (!current()) return;
 
     const profile = await upsertSavedProfile(
       parsed.address,
       parsed.kind === 'pair' ? parsed.name : undefined,
-      health
+      health,
+      parsed.kind === 'pair' ? parsed.lan : undefined
     );
     if (!current()) return;
 
     if (!health.authRequired) {
-      await attach(profile, null, current);
+      await attach(profile, null, current, false, endpoint);
       return;
     }
 
@@ -353,8 +403,8 @@ function MobileShell() {
     if (!current()) return;
 
     try {
-      const token = await signIn(profile.address, 'code', parsed.code, deviceName);
-      if (current()) await attach(profile, token, current, true);
+      const token = await signIn(endpoint, 'code', parsed.code, deviceName);
+      if (current()) await attach(profile, token, current, true, endpoint);
     } catch (cause) {
       if (!current()) return;
       const msg = (cause as Error).message || '';
@@ -518,7 +568,7 @@ function MobileShell() {
     setUpdatePhase('checking');
     setUpdateNotice('');
     try {
-      const health = await pingWorkbench(target.address);
+      const { endpoint, health } = await resolveBestEndpoint(target);
       const token = health.authRequired
         ? await storage(() => SecureSession.getToken(target)).catch(() => null)
         : null;
@@ -529,9 +579,9 @@ function MobileShell() {
         return;
       }
       const res = await checkWorkbenchUpdate(
-        target.address,
+        endpoint,
         reqPath =>
-          clientRequest(target.address, reqPath, {
+          clientRequest(endpoint, reqPath, {
             headers: {
               ...(token ? { Authorization: 'Bearer ' + token } : {}),
               'X-DuolaWork-Client': 'mobile-app'
@@ -706,7 +756,11 @@ function MobileShell() {
         {availableUpdate && (!updateDismissed || availableUpdate.mandatory) && renderUpdateBanner('banner')}
         {reconnecting && (
           <div role="status" className="native-reconnect">
-            <span>网络暂时中断，恢复后将自动重连</span>
+            <span>
+              {offlineReason === 'host_offline'
+                ? '电脑当前离线或已休眠，唤醒后自动重连'
+                : '网络暂时中断，恢复后将自动重连'}
+            </span>
             <button type="button" onClick={() => void transport.current?.resume()}>
               立即重试
             </button>
@@ -815,8 +869,9 @@ function MobileShell() {
                   throw new Error('暂时无法读取此设备的信息，请重试。');
                 });
                 if (!current()) return;
-                const token = await signIn(login.address, method, credential, deviceName);
-                if (current()) await attach(login, token, current, true);
+                const endpoint = login.lanAddress ? (await resolveBestEndpoint(login)).endpoint : login.address;
+                const token = await signIn(endpoint, method, credential, deviceName);
+                if (current()) await attach(login, token, current, true, endpoint);
               });
             }}
           >
@@ -835,7 +890,7 @@ function MobileShell() {
                   />
                 </label>
                 <p id="mobile-code-help" className="connect-hint">
-                  在电脑端「成员与用量 → 连接手机」查看二维码或 6 位登录码。
+                  在电脑端点击左侧「连接手机」查看二维码或 6 位登录码。
                 </p>
               </>
             ) : (
@@ -899,6 +954,7 @@ function MobileShell() {
                 const next: WorkbenchProfile = {
                   id: editor.id,
                   address,
+                  ...(prior?.address === address && prior.lanAddress ? { lanAddress: prior.lanAddress } : {}),
                   name: editor.name.trim() || new URL(address).host,
                   lastConnectedAt: prior?.address === address ? prior.lastConnectedAt : undefined
                 };
@@ -1115,7 +1171,7 @@ function MobileShell() {
             </form>
           )}
           <footer className="connect-version-footer">
-            <span>DuolaWork v{installedApp?.versionName ?? '3.0.3'}</span>
+            <span>DuolaWork v{installedApp?.versionName ?? '3.0.4'}</span>
             <button
               type="button"
               className="connect-text-link"
@@ -1134,7 +1190,7 @@ function MobileShell() {
       ) : (
         <section className="connect-hero">
           <h1>连接你的 DuolaWork</h1>
-          <p className="connect-subtitle">在电脑端打开「成员与用量 → 连接手机」，扫一下即可登录</p>
+          <p className="connect-subtitle">在电脑端点击左侧「连接手机」，扫一下即可登录</p>
 
           <div className="connect-hero-card">
             {nativeScanner ? (

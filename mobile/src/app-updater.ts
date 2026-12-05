@@ -9,8 +9,8 @@ import {
 declare const __DW_MOBILE_VERSION_NAME__: string | undefined;
 declare const __DW_MOBILE_VERSION_CODE__: number | undefined;
 
-const BUILD_VERSION_NAME = typeof __DW_MOBILE_VERSION_NAME__ !== 'undefined' ? __DW_MOBILE_VERSION_NAME__ : '3.0.3';
-const BUILD_VERSION_CODE = typeof __DW_MOBILE_VERSION_CODE__ !== 'undefined' ? __DW_MOBILE_VERSION_CODE__ : 4;
+const BUILD_VERSION_NAME = typeof __DW_MOBILE_VERSION_NAME__ !== 'undefined' ? __DW_MOBILE_VERSION_NAME__ : '3.0.4';
+const BUILD_VERSION_CODE = typeof __DW_MOBILE_VERSION_CODE__ !== 'undefined' ? __DW_MOBILE_VERSION_CODE__ : 5;
 
 export interface InstalledAppInfo {
   platform: 'android' | 'ios' | 'web';

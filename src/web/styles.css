@@ -1759,3 +1759,31 @@ button.turn-tool-row { cursor: pointer; }
 .composer-toolbar .inference-save { justify-self: end; width: auto; height: 29px; padding: 0 11px; font-size: 12px; font-weight: 600; color: var(--picker-on-active); background: var(--picker-active); border-radius: 7px; }
 .inference-pending, .inference-panel [role=alert] { padding: 4px 6px; color: var(--picker-muted); }
 .inference-panel [role=alert] button { text-decoration: underline; }
+
+
+/* ConnectPhoneModal */
+.cpm-bg { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.45); }
+.cpm-dlg { max-height: 90vh; width: 100%; max-width: 560px; overflow-y: auto; border-radius: 16px; border: 1px solid var(--border); background: var(--card); color: var(--foreground); box-shadow: 0 25px 50px -12px rgba(0,0,0,.25); font-size: 12px; }
+.cpm-hd { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); padding: 12px 20px; }
+.cpm-hd-t { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+.cpm-x { border-radius: 4px; padding: 4px; color: var(--muted-foreground); }
+.cpm-x:hover { background: var(--muted); color: var(--foreground); }
+.cpm-bd { display: flex; flex-direction: column; gap: 12px; padding: 20px; }
+.cpm-qr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; border-radius: 12px; border: 1px solid var(--border); background: color-mix(in srgb, var(--muted) 35%, transparent); padding: 16px; }
+.cpm-qr { flex-shrink: 0; border-radius: 12px; border: 1px solid var(--border); background: #fff; padding: 8px; }
+.cpm-qr svg { width: 144px; height: 144px; display: block; }
+.cpm-qr-empty { display: flex; width: 144px; height: 144px; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 12px; border: 1px dashed var(--border); background: var(--background); padding: 8px; text-align: center; font-size: 11px; color: var(--muted-foreground); }
+.cpm-col { min-width: 0; flex: 1 1 220px; display: flex; flex-direction: column; gap: 8px; }
+.cpm-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.cpm-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cpm-box { display: flex; flex-direction: column; gap: 8px; border-radius: 12px; border: 1px solid var(--border); padding: 12px; }
+.cpm-sep { border-top: 1px solid var(--border); padding-top: 8px; }
+.cpm-btn, .cpm-act button, .cpm-row > button, .cpm-form button { display: inline-flex; align-items: center; gap: 4px; border-radius: 6px; border: 1px solid var(--border); background: var(--background); padding: 4px 10px; font-size: 12px; font-weight: 500; }
+.cpm-btn:hover, .cpm-act button:hover, .cpm-row > button:hover, .cpm-form button:hover { background: var(--muted); }
+.cpm-btn:disabled, .cpm-act button:disabled, .cpm-row > button:disabled, .cpm-form button:disabled { opacity: .5; cursor: not-allowed; }
+.cpm-inp, .cpm-col input, .cpm-form input { display: block; width: 100%; height: 32px; margin-top: 4px; border-radius: 6px; border: 1px solid var(--border); background: var(--background); padding: 0 10px; font-size: 12px; outline: none; }
+.cpm-err { font-size: 11px; color: var(--destructive-foreground); }
+.cpm-muted { font-size: 11px; color: var(--muted-foreground); }
+.cpm-pill { border-radius: 4px; background: var(--secondary); padding: 2px 8px; font-size: 11px; }
+.cpm-form { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
+.cpm-code { font-family: ui-monospace, monospace; font-size: 12px; color: var(--foreground); }

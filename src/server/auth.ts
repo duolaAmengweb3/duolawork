@@ -166,8 +166,8 @@ export class CloudAuthManager {
     return Boolean((req.socket as any)?.encrypted);
   }
 
-  public checkRequest(req: http.IncomingMessage): AuthCheckResult {
-    if (!this.isAuthRequired()) {
+  public checkRequest(req: http.IncomingMessage, forceAuth = false): AuthCheckResult {
+    if (!forceAuth && !this.isAuthRequired()) {
       return { authenticated: true, via: 'disabled' };
     }
 
@@ -478,8 +478,8 @@ export class CloudAuthManager {
     return revoked;
   }
 
-  public isSessionActive(sessionId: string | null | undefined): boolean {
-    if (!this.isAuthRequired()) return true;
+  public isSessionActive(sessionId: string | null | undefined, forceAuth = false): boolean {
+    if (!forceAuth && !this.isAuthRequired()) return true;
     if (!sessionId) return false;
     const nowIso = new Date().toISOString();
     const row = this.db.sqlite

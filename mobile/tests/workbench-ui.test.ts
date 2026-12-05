@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
+import { RelayClient } from '../../src/relay/client.js';
+import { RelayServer } from '../../src/relay/server.js';
 import { buildMobilePairUrl } from '../../src/shared/mobile-pairing.js';
 import { DuolaWorkApp } from '../../src/server/app.js';
 
@@ -237,7 +239,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await page.getByRole('button', { name: '密码登录', exact: true }).click();
     await password.fill('portable-fixture-passphrase');
     await page.getByRole('button', { name: '登录', exact: true }).click();
-    await page.getByRole('button', { name: '切换工作台' }).waitFor();
+    await page.locator('.native-workbench-nav').getByRole('button', { name: '切换工作台' }).waitFor();
     assert.deepEqual(await stored(), bothSaved);
 
     // Revoke while the app is closed, so cold start learns of it from auth/status.
@@ -249,7 +251,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.deepEqual(await stored(), { last: null, tokens: 1 });
     await password.fill('portable-fixture-passphrase');
     await page.getByRole('button', { name: '登录', exact: true }).click();
-    await page.getByRole('button', { name: '切换工作台' }).waitFor();
+    await page.locator('.native-workbench-nav').getByRole('button', { name: '切换工作台' }).waitFor();
 
     await page.getByRole('button', { name: '切换工作台' }).click();
     await page.getByRole('button', { name: '编辑 团队工作台' }).click();
@@ -406,6 +408,133 @@ test('390×844 mobile shell checks for updates, dismisses to nav pill across rel
     await fs.rm(path.join(androidDir, 'latest.json'));
     await page.getByRole('button', { name: '检查更新', exact: true }).click();
     await page.getByText('当前已是最新版本', { exact: false }).waitFor();
+    assert.deepEqual(problems, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('390×844 mobile shell fails over LAN <-> Relay seamlessly and preserves session/drafts across 503 workbench_offline', { timeout: 60_000 }, async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-shell-resilience-'));
+  const hostToken = randomBytes(16).toString('hex');
+  const shell = new DuolaWorkApp({
+    dbPath: path.join(temp, 'shell.sqlite'),
+    filesDir: path.join(temp, 'shell-files'),
+    staticWebDir: path.resolve('dist'),
+    autoImportAgentHub: false
+  });
+  const { url: shellOrigin } = await shell.listen(0);
+
+  const hostApp = new DuolaWorkApp({
+    dbPath: path.join(temp, 'host.sqlite'),
+    filesDir: path.join(temp, 'host-files'),
+    autoImportAgentHub: false,
+    auth: { required: true, adminPasswordPlain: 'resilience-passphrase', mobileOrigins: [shellOrigin] }
+  });
+  hostApp.db.setSetting('duolabase', { enabled: false });
+  hostApp.db.upsertMember({
+    id: 'resilience-member',
+    name: '韧性助手',
+    platformId: 'codex',
+    location: 'local',
+    driverKind: 'mock',
+    config: {},
+    capabilities: caps,
+    status: 'ready',
+    statusMessage: '在线'
+  });
+  hostApp.threads.createThread({ title: '断点续航测试', activeOwnerMemberId: 'resilience-member' });
+  hostApp.registry.mockDriver.handlers.set('resilience-member', async () => ({ text: '切网后恢复成功' }));
+
+  const { port: hostPort } = await hostApp.listen(0, '127.0.0.1');
+  const lanUrl = `http://localhost:${hostPort}`;
+
+  const relay = new RelayServer({ hostToken, graceWindowMs: 0, recentDisconnectWindowMs: 0, mobileOrigins: [shellOrigin] });
+  const { url: relayUrl } = await relay.listen(0, '127.0.0.1');
+  let relayClient = new RelayClient({ relayUrl, hostToken, targetPort: hostPort });
+  relayClient.start();
+
+  const waitRelay = async (online: boolean) => {
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      const st = await fetch(relayUrl + '/_relay/status').then(r => r.json());
+      if (st.hostOnline === online) return;
+      await new Promise(r => setTimeout(r, 20));
+    }
+    throw new Error(`Relay hostOnline=${online} timeout`);
+  };
+  await waitRelay(true);
+
+  t.after(async () => {
+    relayClient.stop();
+    await Promise.all([relay.close(), hostApp.close(), shell.close()]);
+    await fs.rm(temp, { recursive: true, force: true });
+  });
+
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    page.setDefaultTimeout(9000);
+    const problems: string[] = [];
+    let allowNetworkNoise = false;
+    page.on('console', msg => {
+      if (msg.type() !== 'error') return;
+      const loc = msg.location().url;
+      if (allowNetworkNoise && (msg.text().includes('503') || msg.text().includes('ERR_') || msg.text().includes('Failed to fetch'))) return;
+      if (msg.text().includes('503') && loc.includes('/api/v2/')) return;
+      problems.push(msg.text() + ' (' + loc + ')');
+    });
+    page.on('pageerror', err => problems.push(err.message));
+
+    await page.goto(shellOrigin);
+    await page.getByRole('button', { name: '粘贴配对链接', exact: true }).click();
+    await page.getByLabel('配对链接', { exact: true }).fill(
+      buildMobilePairUrl({
+        server: relayUrl,
+        lan: lanUrl,
+        code: hostApp.auth.createMagicCode('login').code,
+        name: '双链路工作台'
+      })
+    );
+    await page.getByRole('button', { name: '继续', exact: true }).click();
+    await page.getByRole('heading', { name: '断点续航测试', level: 1 }).waitFor();
+
+    const composer = page.locator('.chat-composer textarea');
+    await composer.fill('跨网切换草稿不丢失');
+
+    // Simulate walking out of home Wi-Fi: block LAN endpoint; Relay must seamlessly take over on next GET/SSE
+    allowNetworkNoise = true;
+    await page.route(lanUrl + '/**', route => route.abort('connectionrefused'));
+    const failoverStatus = await page.evaluate(async () => (await window.fetch('/api/v2/bootstrap')).status);
+    assert.equal(failoverStatus, 200);
+    assert.equal(await composer.inputValue(), '跨网切换草稿不丢失');
+    assert.equal(await page.getByRole('heading', { name: '断点续航测试', level: 1 }).isVisible(), true);
+
+    // Simulate Mac sleeping/closing lid (Relay returns 503 workbench_offline on all endpoints)
+    relayClient.stop();
+    await waitRelay(false);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.getByText('电脑当前离线或已休眠，唤醒后自动重连').waitFor();
+    assert.equal(await composer.inputValue(), '跨网切换草稿不丢失');
+    const tokenCount = await page.evaluate(
+      () => Object.keys(localStorage).filter(k => k.startsWith('dw-mobile-session-v1:')).length
+    );
+    assert.equal(tokenCount, 1);
+
+    // Wake Mac up (restart RelayClient) & click retry -> recovers without re-login and sends draft
+    relayClient = new RelayClient({ relayUrl, hostToken, targetPort: hostPort });
+    relayClient.start();
+    await waitRelay(true);
+    await page.getByRole('button', { name: '立即重试', exact: true }).click();
+    await page.getByText('电脑当前离线或已休眠，唤醒后自动重连').waitFor({ state: 'hidden' });
+    allowNetworkNoise = false;
+    await page.unroute(lanUrl + '/**');
+    assert.equal(await composer.inputValue(), '跨网切换草稿不丢失');
+    await page.getByRole('button', { name: '发送消息', exact: true }).click();
+    await page.getByText('切网后恢复成功', { exact: true }).waitFor();
     assert.deepEqual(problems, []);
   } finally {
     await browser.close();

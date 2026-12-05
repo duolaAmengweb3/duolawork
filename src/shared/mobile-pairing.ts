@@ -1,5 +1,5 @@
 export type ParsedMobileConnectInput =
-  | { kind: 'pair'; address: string; code: string; name?: string }
+  | { kind: 'pair'; address: string; code: string; name?: string; lan?: string }
   | { kind: 'address'; address: string };
 
 export function isPrivateWorkbenchHost(hostname: string): boolean {
@@ -53,13 +53,24 @@ export function normalizeLoginCode(input: string): string {
   return input.replace(/[\s-]/g, '');
 }
 
-export function buildMobilePairUrl(input: { server: string; code: string; name?: string }): string {
+export function buildMobilePairUrl(input: { server: string; code: string; name?: string; lan?: string }): string {
   const server = normalizeWorkbenchAddress(input.server);
   const code = normalizeLoginCode(input.code);
   if (!/^[A-Za-z0-9]{4,32}$/.test(code)) {
     throw new Error('一次性登录码格式无效');
   }
   const params = new URLSearchParams({ server, code });
+  if (input.lan && input.lan.trim()) {
+    try {
+      const normalizedLan = normalizeWorkbenchAddress(input.lan);
+      const lanHost = new URL(normalizedLan).hostname;
+      if (isPrivateWorkbenchHost(lanHost) && normalizedLan !== server) {
+        params.set('lan', normalizedLan);
+      }
+    } catch {
+      // Ignore invalid optional LAN hint.
+    }
+  }
   const name = String(input.name ?? '').trim().slice(0, 70);
   if (name) params.set('name', name);
   return `duolawork://connect?${params.toString()}`;
@@ -87,8 +98,27 @@ export function parseMobilePairInput(raw: string): ParsedMobileConnectInput {
     if (!/^[A-Za-z0-9]{4,32}$/.test(code)) {
       throw new Error('配对链接缺少有效登录码，请在电脑端重新生成');
     }
+    let lan: string | undefined;
+    const lanRaw = url.searchParams.get('lan') ?? '';
+    if (lanRaw.trim()) {
+      try {
+        const candidateLan = normalizeWorkbenchAddress(lanRaw);
+        const lanHost = new URL(candidateLan).hostname;
+        if (isPrivateWorkbenchHost(lanHost) && candidateLan !== address) {
+          lan = candidateLan;
+        }
+      } catch {
+        // Ignore malformed optional LAN fallback.
+      }
+    }
     const name = url.searchParams.get('name')?.trim().slice(0, 70) || undefined;
-    return name ? { kind: 'pair', address, code, name } : { kind: 'pair', address, code };
+    return {
+      kind: 'pair',
+      address,
+      code,
+      ...(name ? { name } : {}),
+      ...(lan ? { lan } : {})
+    };
   }
   return { kind: 'address', address: normalizeWorkbenchAddress(trimmed) };
 }

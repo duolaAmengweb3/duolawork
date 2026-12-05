@@ -30,14 +30,14 @@ const { DEFAULT_CLOUD_URL, resolveDesktopBootMode } = require('../desktop/boot-m
   }) => { mode: 'local' | 'cloud'; cloudUrl: string };
 };
 
-test('DW3-01: resolveDesktopBootMode enforces Local-First default while preserving owner cloud access', () => {
+test('DW3-01: resolveDesktopBootMode enforces unified Local-First single workbench mode', () => {
   assert.deepEqual(
     resolveDesktopBootMode({ envCloudUrl: 'https://work.manyaitool.com', testMode: true }),
     { mode: 'local', cloudUrl: '' }
   );
   assert.deepEqual(
     resolveDesktopBootMode({ envCloudUrl: 'https://custom.example.com/', hasCloudAccess: false }),
-    { mode: 'cloud', cloudUrl: 'https://custom.example.com' }
+    { mode: 'local', cloudUrl: '' }
   );
   assert.deepEqual(
     resolveDesktopBootMode({
@@ -50,11 +50,11 @@ test('DW3-01: resolveDesktopBootMode enforces Local-First default while preservi
     resolveDesktopBootMode({
       clientConfig: { mode: 'cloud', serverUrl: 'https://team.example.com/' }
     }),
-    { mode: 'cloud', cloudUrl: 'https://team.example.com' }
+    { mode: 'local', cloudUrl: '' }
   );
   assert.deepEqual(
     resolveDesktopBootMode({ clientConfig: null, hasCloudAccess: true }),
-    { mode: 'cloud', cloudUrl: DEFAULT_CLOUD_URL }
+    { mode: 'local', cloudUrl: '' }
   );
   assert.deepEqual(
     resolveDesktopBootMode({ clientConfig: null, hasCloudAccess: false }),

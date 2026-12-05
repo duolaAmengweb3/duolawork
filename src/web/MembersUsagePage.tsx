@@ -1,5 +1,5 @@
 import { useViewCache, useViewData } from './view-cache.js';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Copy,
@@ -109,6 +109,7 @@ export function MembersUsagePage({
   nodes = [],
   authRequired = false,
   onLogout,
+  onOpenConnectPhone,
   refreshingMembers,
   onRefreshMembers,
   onReloadBootstrap,
@@ -119,6 +120,7 @@ export function MembersUsagePage({
   nodes?: ExecutionNodeRecord[];
   authRequired?: boolean;
   onLogout?: () => Promise<void>;
+  onOpenConnectPhone?: () => void;
   refreshingMembers: boolean;
   onRefreshMembers: () => Promise<void>;
   onReloadBootstrap: () => Promise<void>;
@@ -137,7 +139,7 @@ export function MembersUsagePage({
   const sessionData = useViewData<{ sessions: AuthSessionRecord[] }>(
     '/api/v2/auth/sessions',
     0,
-    authRequired
+    true
   );
   const keepaliveData = useViewData<CompanionKeepaliveStatus>(
     '/api/v2/settings/companion-keepalive',
@@ -163,67 +165,6 @@ export function MembersUsagePage({
     kind: 'cloud' | 'local';
     origin: string;
   } | null>(null);
-  const [desktopTunnels, setDesktopTunnels] = useState<Array<{ host: string; remotePort: number }> | null>(null);
-  const [sshHost, setSshHost] = useState('');
-  const [sshPort, setSshPort] = useState('18780');
-  const [loginMagicInfo, setLoginMagicInfo] = useState<{ code: string; expiresAt: string } | null>(null);
-  const [mobilePairPayload, setMobilePairPayload] = useState<{
-    pairUrl: string;
-    qr: { fullSize: number; pathData: string } | null;
-    originError: string;
-  } | null>(null);
-  const lastQrRequestRef = useRef<{ code: string; server: string }>({ code: '', server: '' });
-  const [pairAddressOverride, setPairAddressOverride] = useState<string>(() => {
-    if (typeof window === 'undefined') return '';
-    try {
-      return window.localStorage.getItem('dw-mobile-pair-origin') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [pairNow, setPairNow] = useState<number>(Date.now);
-  useEffect(() => {
-    if (!loginMagicInfo) return;
-    setPairNow(Date.now());
-    const timer = setInterval(() => setPairNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [loginMagicInfo]);
-  useEffect(() => {
-    const code = loginMagicInfo?.code;
-    if (!code) return;
-    const server = pairAddressOverride.trim() || (typeof window !== 'undefined' ? window.location.origin : '');
-    if (lastQrRequestRef.current.code === code && lastQrRequestRef.current.server === server) {
-      return;
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      void fetch('/api/v2/auth/magic-qr', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, server }),
-        signal: controller.signal
-      })
-        .then(async (res) => (await res.json().catch(() => null)) as {
-          pairUrl?: string;
-          qr?: { fullSize: number; pathData: string } | null;
-          originError?: string;
-        } | null)
-        .then((data) => {
-          if (controller.signal.aborted || !data) return;
-          lastQrRequestRef.current = { code, server };
-          setMobilePairPayload({
-            pairUrl: typeof data.pairUrl === 'string' ? data.pairUrl : '',
-            qr: data.qr ?? null,
-            originError: typeof data.originError === 'string' ? data.originError : ''
-          });
-        })
-        .catch(() => {});
-    }, 150);
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [loginMagicInfo?.code, pairAddressOverride]);
   const [query, setQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'attention'>('all');
   const [showAdd, setShowAdd] = useState<boolean>(false);
@@ -246,14 +187,6 @@ export function MembersUsagePage({
     views.peek('/api/v2/settings/companion-keepalive') ? 'ready' : 'loading'
   );
   const [keepaliveError, setKeepaliveError] = useState<string>('');
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void fetch('/api/v2/nodes/desktop-ssh', { signal: controller.signal }).then(async res => {
-      if (res.ok) setDesktopTunnels((await res.json()).tunnels);
-    }).catch(() => {});
-    return () => controller.abort();
-  }, []);
 
   const loadDiscover = useMemo(
     () => async () => {
@@ -416,28 +349,6 @@ export function MembersUsagePage({
     toast.success(L('已生成 5 分钟有效的节点配对码', 'Generated 5-min node pairing code'));
   };
 
-  const connectDesktopNode = async () => {
-    try {
-      const remotePort = Number(sshPort);
-      const res = await fetch('/api/v2/nodes/desktop-ssh', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ host: sshHost.trim(), remotePort })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || data.error);
-      setDesktopTunnels(data.tunnels);
-      await handleGenerateNodePair('cloud', `http://127.0.0.1:${remotePort}`);
-    } catch (error) {
-      setError((error as Error).message);
-    }
-  };
-
-  const removeDesktopTunnel = async (host: string) => {
-    const res = await fetch('/api/v2/nodes/desktop-ssh?' + new URLSearchParams({ host }), { method: 'DELETE' });
-    if (res.ok) setDesktopTunnels((await res.json()).tunnels);
-  };
-
   const handleRevokeNode = async (nodeId: string) => {
     setError('');
     const res = await fetch(`/api/v2/nodes/${encodeURIComponent(nodeId)}`, { method: 'DELETE' });
@@ -448,32 +359,6 @@ export function MembersUsagePage({
     toast.success(L('已吊销执行节点', 'Revoked execution node'));
     await onReloadBootstrap();
   };
-
-  const handleGenerateLoginCode = async () => {
-    const server = pairAddressOverride.trim() || (typeof window !== 'undefined' ? window.location.origin : '');
-    const res = await fetch('/api/v2/auth/magic-code', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceName: L('手机端', 'Mobile App'), server })
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    lastQrRequestRef.current = { code: data.code, server };
-    setLoginMagicInfo({ code: data.code, expiresAt: data.expiresAt });
-    setMobilePairPayload({
-      pairUrl: typeof data.pairUrl === 'string' ? data.pairUrl : '',
-      qr: data.qr ?? null,
-      originError: typeof data.originError === 'string' ? data.originError : ''
-    });
-    setPairNow(Date.now());
-    toast.success(L('已生成手机连接二维码', 'Generated mobile pairing QR code'));
-  };
-
-  const isLoopbackOrigin =
-    typeof window !== 'undefined' &&
-    (window.location.hostname === '127.0.0.1' ||
-      window.location.hostname === 'localhost' ||
-      window.location.hostname === '[::1]');
 
   const handleRevokeSession = async (sessionId: string) => {
     const res = await fetch(`/api/v2/auth/sessions/${encodeURIComponent(sessionId)}`, {
@@ -1206,10 +1091,10 @@ export function MembersUsagePage({
                   <span>{L('跨机执行节点', 'Cross-machine execution nodes')}</span>
                 </FrameTitle>
                 <FrameDescription className="text-[11.5px]">
-                  {L('用 node-runner 云端配对，或从桌面版通过 SSH 直连 VPS', 'Pair a node-runner in the cloud or connect to a VPS over SSH')}
+                  {L('用 node-runner 配对本机或远端 VPS 执行节点', 'Pair local or remote VPS node-runner execution nodes')}
                 </FrameDescription>
               </div>
-              {desktopTunnels === null && <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <Button variant="outline" size="xs" onClick={() => void handleGenerateNodePair('cloud')}>
                   <Server size={11} />
                   <span>VPS</span>
@@ -1218,37 +1103,9 @@ export function MembersUsagePage({
                   <Laptop size={11} />
                   <span>{L('本机', 'Local')}</span>
                 </Button>
-              </div>}
+              </div>
             </FrameHeader>
             <FramePanel className="overflow-hidden p-0">
-              {desktopTunnels !== null && (
-                <div className="space-y-2 border-b border-border px-4 py-3 text-xs">
-                  <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
-                    event.preventDefault();
-                    void connectDesktopNode();
-                  }}>
-                    <label className="flex min-w-32 flex-1 flex-col gap-1">
-                      {L('SSH 主机别名', 'SSH host alias')}
-                      <Input nativeInput required value={sshHost} onChange={event => setSshHost(event.target.value)} />
-                    </label>
-                    <label className="flex w-24 flex-col gap-1">
-                      {L('远端端口', 'Remote port')}
-                      <Input nativeInput type="number" min={1024} max={65535} value={sshPort}
-                        onChange={event => setSshPort(event.target.value)} />
-                    </label>
-                    <Button type="submit" size="xs" variant="outline">{L('直连并生成配对码', 'Connect and pair')}</Button>
-                  </form>
-                  <p className="text-muted-foreground">{L('使用已验证主机密钥的 SSH 别名，并在 VPS 执行配对命令。', 'Use a trusted SSH host alias and run the pairing command on the VPS.')}</p>
-                  {desktopTunnels.map(tunnel => (
-                    <div className="flex items-center justify-between" key={tunnel.host}>
-                      <span>{tunnel.host}:{tunnel.remotePort}</span>
-                      <Button type="button" size="xs" variant="ghost" onClick={() => void removeDesktopTunnel(tunnel.host)}>
-                        {L('关闭通道', 'Close tunnel')}
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
               {nodePairInfo && (
                 <div className="border-b border-border bg-info/6 px-4 py-3 text-xs">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -1322,195 +1179,74 @@ export function MembersUsagePage({
             </FramePanel>
           </Frame>
 
-          {authRequired && (
-            <Frame>
-              <FrameHeader className="flex-row items-center justify-between gap-2 px-4 py-3">
-                <div className="min-w-0">
-                  <FrameTitle className="flex items-center gap-1.5 text-[13px]">
-                    <ShieldCheck size={14} className="text-muted-foreground" />
-                    <span>{L('跨设备登录安全', 'Cross-Device Sessions')}</span>
-                  </FrameTitle>
-                  <FrameDescription className="text-[11.5px]">
-                    {L('管理已授权终端会话与一次性免密登录码', 'Manage authorized devices and one-time login codes')}
-                  </FrameDescription>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <Button variant="outline" size="xs" onClick={() => void handleGenerateLoginCode()}>
+          <Frame>
+            <FrameHeader className="flex-row items-center justify-between gap-2 px-4 py-3">
+              <div className="min-w-0">
+                <FrameTitle className="flex items-center gap-1.5 text-[13px]">
+                  <ShieldCheck size={14} className="text-muted-foreground" />
+                  <span>{L('跨设备登录安全', 'Cross-Device Sessions')}</span>
+                </FrameTitle>
+                <FrameDescription className="text-[11.5px]">
+                  {L('管理已授权终端会话与一次性免密登录码', 'Manage authorized devices and one-time login codes')}
+                </FrameDescription>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onOpenConnectPhone && (
+                  <Button variant="outline" size="xs" onClick={onOpenConnectPhone}>
                     <QrCode size={12} />
-                    <span>{L('连接手机', 'Connect Phone')}</span>
+                    <span>{L('扫码连接手机', 'Pair Phone QR')}</span>
                   </Button>
-                  {onLogout && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => void onLogout()}
-                      className="text-destructive-foreground hover:bg-destructive/8"
-                    >
-                      <LogOut size={12} />
-                      <span>{L('退出', 'Sign Out')}</span>
-                    </Button>
-                  )}
-                </div>
-              </FrameHeader>
-              <FramePanel className="overflow-hidden p-0">
-                {loginMagicInfo && (() => {
-                  const remainingSec = Math.max(0, Math.floor((Date.parse(loginMagicInfo.expiresAt) - pairNow) / 1000));
-                  const expired = remainingSec === 0;
-                  const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
-                  const ss = String(remainingSec % 60).padStart(2, '0');
-                  return (
-                    <div className="border-b border-border bg-info/6 px-4 py-4">
-                      <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-                        <div className="flex shrink-0 flex-col items-center">
-                          {mobilePairPayload?.qr && !expired ? (
-                            <div
-                              data-testid="mobile-pair-qr"
-                              className="rounded-xl border border-border bg-white p-2.5 shadow-sm"
-                            >
-                              <svg
-                                xmlns="http://www.w3.org/2000/svg"
-                                viewBox={`0 0 ${mobilePairPayload.qr.fullSize} ${mobilePairPayload.qr.fullSize}`}
-                                shapeRendering="crispEdges"
-                                className="h-36 w-36"
-                                role="img"
-                                aria-label={L('手机扫码连接二维码', 'Phone pairing QR code')}
-                              >
-                                <rect
-                                  width={mobilePairPayload.qr.fullSize}
-                                  height={mobilePairPayload.qr.fullSize}
-                                  fill="#ffffff"
-                                />
-                                <path d={mobilePairPayload.qr.pathData} fill="#111827" />
-                              </svg>
-                            </div>
-                          ) : (
-                            <div className="flex h-40 w-40 items-center justify-center rounded-xl border border-dashed border-border bg-background px-3 text-center text-[11px] text-muted-foreground">
-                              {expired
-                                ? L('二维码已过期，请点击刷新', 'QR code expired. Refresh to generate a new one.')
-                                : L('请先填写手机可访问的地址', 'Enter a reachable server address first.')}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="min-w-0 flex-1 space-y-2.5 text-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="font-medium text-foreground">
-                              {L('打开手机版 DuolaWork → 点击「扫一扫登录」', 'Open DuolaWork mobile → Tap "Scan to Sign In"')}
-                            </div>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => {
-                                setLoginMagicInfo(null);
-                                setMobilePairPayload(null);
-                                lastQrRequestRef.current = { code: '', server: '' };
-                              }}
-                              aria-label={L('关闭二维码面板', 'Close pairing panel')}
-                            >
-                              <X size={12} />
-                            </Button>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant={expired ? 'warning' : 'secondary'} size="sm">
-                              {expired
-                                ? L('已失效', 'Expired')
-                                : L(`剩余有效时间 ${mm}:${ss}`, `Expires in ${mm}:${ss}`)}
-                            </Badge>
-                            <Button variant="outline" size="xs" onClick={() => void handleGenerateLoginCode()}>
-                              <RefreshCw size={11} />
-                              <span>{L('刷新二维码', 'Refresh QR')}</span>
-                            </Button>
-                            {mobilePairPayload?.pairUrl && !expired && (
-                              <Button
-                                variant="outline"
-                                size="xs"
-                                onClick={() => {
-                                  void navigator.clipboard?.writeText(mobilePairPayload.pairUrl);
-                                  toast.success(L('已复制配对链接，可在手机上直接粘贴', 'Copied pairing link'));
-                                }}
-                              >
-                                <Copy size={11} />
-                                <span>{L('复制配对链接', 'Copy Pairing Link')}</span>
-                              </Button>
-                            )}
-                          </div>
-
-                          {(isLoopbackOrigin || Boolean(pairAddressOverride) || Boolean(mobilePairPayload?.originError)) && (
-                            <div className="space-y-1">
-                              <label className="block text-[11px] text-muted-foreground">
-                                {L('手机可访问的工作台网址（如 https://work.manyaitool.com 或局域网 IP）', 'Reachable workbench URL for phone')}
-                                <Input
-                                  nativeInput
-                                  className="mt-1 h-8 text-xs"
-                                  placeholder="https://work.example.com"
-                                  value={pairAddressOverride}
-                                  onChange={(event) => {
-                                    const next = event.target.value;
-                                    setPairAddressOverride(next);
-                                    try {
-                                      if (next.trim()) window.localStorage.setItem('dw-mobile-pair-origin', next.trim());
-                                      else window.localStorage.removeItem('dw-mobile-pair-origin');
-                                    } catch { /* ignore */ }
-                                  }}
-                                />
-                              </label>
-                              {mobilePairPayload?.originError && (
-                                <div className="text-[11px] text-destructive-foreground">
-                                  {mobilePairPayload.originError}
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          <div className="text-[11.5px] text-muted-foreground">
-                            {L('一次性登录码（5 分钟有效）：', 'One-time code (5 min TTL): ')}
-                            <strong className="ml-1 font-mono text-xs text-foreground">
-                              {loginMagicInfo.code}
-                            </strong>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })()}
-                {sessions.length === 0 ? (
-                  <div className="px-4 py-7 text-center text-xs text-muted-foreground">
-                    {L('暂无其他活跃设备会话。', 'No other active device sessions.')}
-                  </div>
-                ) : (
-                  <div className="max-h-[260px] divide-y divide-border overflow-y-auto coss-scroll">
-                    {sessions.map((s) => (
-                      <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-foreground">
-                              {s.deviceName}
-                            </span>
-                            {s.current && (
-                              <Badge variant="secondary" size="sm">
-                                {L('当前设备', 'Current Device')}
-                              </Badge>
-                            )}
-                          </div>
-                          <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                            {s.ip} · {new Date(s.lastSeenAt).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN')}
-                          </div>
-                        </div>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          onClick={() => void handleRevokeSession(s.id)}
-                        >
-                          {L('下线', 'Revoke')}
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
                 )}
-              </FramePanel>
-            </Frame>
-          )}
+                {authRequired && onLogout && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => void onLogout()}
+                    className="text-destructive-foreground hover:bg-destructive/8"
+                  >
+                    <LogOut size={12} />
+                    <span>{L('退出', 'Sign Out')}</span>
+                  </Button>
+                )}
+              </div>
+            </FrameHeader>
+            <FramePanel className="overflow-hidden p-0">
+              {sessions.length === 0 ? (
+                <div className="px-4 py-7 text-center text-xs text-muted-foreground">
+                  {L('暂无其他活跃设备会话。', 'No other active device sessions.')}
+                </div>
+              ) : (
+                <div className="max-h-[260px] divide-y divide-border overflow-y-auto coss-scroll">
+                  {sessions.map((s) => (
+                    <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-[13px] font-medium text-foreground">
+                            {s.deviceName}
+                          </span>
+                          {s.current && (
+                            <Badge variant="secondary" size="sm">
+                              {L('当前设备', 'Current Device')}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                          {s.ip} · {new Date(s.lastSeenAt).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN')}
+                        </div>
+                      </div>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => void handleRevokeSession(s.id)}
+                      >
+                        {L('下线', 'Revoke')}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </FramePanel>
+          </Frame>
         </div>
 
         <section className="grid gap-2 border-t border-border py-2">

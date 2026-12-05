@@ -2,9 +2,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session, nativeTheme } = require('electron');
-const { DEFAULT_CLOUD_URL, resolveDesktopBootMode } = require('./boot-mode.cjs');
-const { createModeSwitchController, handleWillPreventUnload } = require('./mode-switch.cjs');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session, nativeTheme, powerMonitor, powerSaveBlocker } = require('electron');
+const { resolveDesktopBootMode } = require('./boot-mode.cjs');
+const { handleWillPreventUnload } = require('./mode-switch.cjs');
 const { createPreviewRuntime } = require('./preview.cjs');
 
 const testMode = process.env.DUOLAWORK_V2_TEST_MODE === '1';
@@ -41,8 +41,26 @@ let duolaApp = null;
 let activeAppUrl = '';
 let shuttingDown = false;
 let currentRuntimeInfo = { mode: 'local', cloudUrl: '', clientConfigPath: '' };
-let modeSwitchController = null;
+let powerBlockerId = null;
 let previewRuntime = null;
+
+function syncPowerSaveBlocker(policy) {
+  const shouldPrevent = Boolean(policy && policy.active && policy.preventSleep);
+  if (shouldPrevent && powerBlockerId === null) {
+    try {
+      powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    } catch {
+      powerBlockerId = null;
+    }
+  } else if (!shouldPrevent && powerBlockerId !== null) {
+    try {
+      powerSaveBlocker.stop(powerBlockerId);
+    } catch {
+      // ignore
+    }
+    powerBlockerId = null;
+  }
+}
 
 function applyWindowTheme(theme) {
   const mode = theme === 'dark' ? 'dark' : 'light';
@@ -101,51 +119,6 @@ function writeClientConfigMode(clientConfigPath, mode, cloudUrl) {
 function buildAppMenu(runtimeInfo = { mode: 'local', cloudUrl: '', clientConfigPath: '' }) {
   currentRuntimeInfo = runtimeInfo;
   const isMac = process.platform === 'darwin';
-  const modeLabel =
-    runtimeInfo.mode === 'cloud'
-      ? `当前运行：云端控制面 (${runtimeInfo.cloudUrl || DEFAULT_CLOUD_URL})`
-      : '当前运行：本机工作台 (Local-First)';
-  const modeItems = !testMode && runtimeInfo.clientConfigPath
-    ? [
-        { type: 'separator' },
-        { label: modeLabel, enabled: false },
-        {
-          label: '切换到本地模式 (Local-First)',
-          type: 'radio',
-          checked: runtimeInfo.mode === 'local',
-          click: () => {
-            if (runtimeInfo.mode === 'local') return;
-            if (modeSwitchController) {
-              modeSwitchController.requestModeSwitch('local', runtimeInfo.cloudUrl);
-            } else {
-              writeClientConfigMode(runtimeInfo.clientConfigPath, 'local', runtimeInfo.cloudUrl);
-              app.relaunch();
-              app.quit();
-            }
-          }
-        },
-        {
-          label: '连接云端控制面 (Cloud Sync)',
-          type: 'radio',
-          checked: runtimeInfo.mode === 'cloud',
-          click: () => {
-            if (runtimeInfo.mode === 'cloud') return;
-            const prev = readClientConfig(runtimeInfo.clientConfigPath);
-            const targetUrl =
-              (typeof prev?.serverUrl === 'string' && prev.serverUrl.trim()) ||
-              runtimeInfo.cloudUrl ||
-              DEFAULT_CLOUD_URL;
-            if (modeSwitchController) {
-              modeSwitchController.requestModeSwitch('cloud', targetUrl);
-            } else {
-              writeClientConfigMode(runtimeInfo.clientConfigPath, 'cloud', targetUrl);
-              app.relaunch();
-              app.quit();
-            }
-          }
-        }
-      ]
-    : [];
   const template = [
     ...(isMac
       ? [
@@ -153,7 +126,6 @@ function buildAppMenu(runtimeInfo = { mode: 'local', cloudUrl: '', clientConfigP
             label: 'DuolaWork',
             submenu: [
               { role: 'about', label: '关于 DuolaWork' },
-              ...modeItems,
               { type: 'separator' },
               { role: 'hide', label: '隐藏' },
               { role: 'hideOthers', label: '隐藏其他' },
@@ -265,14 +237,12 @@ function createMainWindow(url, buildInfo, initialTheme = 'light') {
         dialog.showMessageBoxSync(win, {
           type: 'question',
           message: '当前有未发送草稿或未保存修改',
-          detail: '退出或切换运行模式会放弃未保存的内容。',
+          detail: '关闭或退出会放弃未保存的内容。',
           buttons: ['继续编辑', '放弃修改'],
           defaultId: 0,
           cancelId: 0
         }),
-      onCancel: () => {
-        modeSwitchController?.cancelPendingSwitch();
-      }
+      onCancel: () => {}
     });
   });
 
@@ -327,6 +297,7 @@ function createMainWindow(url, buildInfo, initialTheme = 'light') {
 async function shutdownCleanly() {
   if (shuttingDown) return;
   shuttingDown = true;
+  syncPowerSaveBlocker({ active: false, preventSleep: false });
   previewRuntime?.close();
   if (duolaApp) {
     try {
@@ -359,19 +330,10 @@ app.on('window-all-closed', () => {
   }
 });
 
-// Let windows finish their unsaved-edit checks before committing mode switch and stopping the local service.
 app.on('will-quit', async (event) => {
   if (!shuttingDown) {
     event.preventDefault();
     await shutdownCleanly();
-    const switching = modeSwitchController?.commitPendingSwitchBeforeQuit();
-    if (switching && !testMode) {
-      try {
-        app.releaseSingleInstanceLock();
-      } catch {
-        // ignore
-      }
-    }
     app.exit(0);
   }
 });
@@ -397,33 +359,16 @@ app.whenReady().then(async () => {
   previewRuntime = createPreviewRuntime({ getWindow: () => mainWindow, getAppUrl: () => activeAppUrl,
     normalizePreviewUrl, previewIsLoopback, shareablePreviewUrl });
   const desktopConfigDir = path.join(os.homedir(), '.config', 'duolawork-desktop');
-  const clientConfigPath = path.join(desktopConfigDir, 'client.json');
-  const cloudAccessPath = path.join(desktopConfigDir, 'cloud-access.json');
-
-  const boot = resolveDesktopBootMode({
-    envCloudUrl: process.env.DUOLAWORK_CLOUD_URL || '',
-    clientConfig: readClientConfig(clientConfigPath),
-    hasCloudAccess: fs.existsSync(cloudAccessPath),
-    testMode
-  });
-  const cloudUrl = boot.cloudUrl;
-
-  modeSwitchController = createModeSwitchController({
-    getCurrentRuntimeInfo: () => currentRuntimeInfo,
-    writeMode: writeClientConfigMode,
-    quitApp: () => app.quit(),
-    relaunchApp: () => app.relaunch(),
-    rebuildMenu: (info) => buildAppMenu(info)
-  });
-
-  buildAppMenu({ mode: boot.mode, cloudUrl, clientConfigPath });
+  const relayConfigPath = path.join(desktopConfigDir, 'relay.json');
+  const boot = resolveDesktopBootMode();
+  buildAppMenu({ mode: boot.mode, cloudUrl: '', clientConfigPath: '' });
 
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
     const allowed = permission === 'clipboard-read' || permission === 'clipboard-sanitized-write';
     callback(allowed);
   });
 
-  const allowedIpcOrigins = new Set([cloudUrl, 'http://127.0.0.1'].filter(Boolean));
+  const allowedIpcOrigins = new Set(['http://127.0.0.1']);
   const isAllowedSender = (event) => {
     try {
       const senderUrl = event.senderFrame?.url || event.sender?.getURL?.() || '';
@@ -559,9 +504,7 @@ app.whenReady().then(async () => {
             defaultId: 0,
             cancelId: 0
           }),
-        onCancel: () => {
-          modeSwitchController?.cancelPendingSwitch();
-        }
+        onCancel: () => {}
       });
     });
 
@@ -583,68 +526,6 @@ app.whenReady().then(async () => {
     return { ok: true, reused: false };
   });
 
-  if (cloudUrl && !testMode) {
-    // Seamless auto-login using local 0600 cloud-access.json if no valid session cookie exists yet
-    try {
-      const existingCookies = await session.defaultSession.cookies.get({
-        url: cloudUrl,
-        name: 'dw2_session'
-      });
-      let alreadyAuthed = false;
-      if (existingCookies.length > 0) {
-        const statusRes = await session.defaultSession.fetch(`${cloudUrl}/api/v2/auth/status`, {
-          credentials: 'include'
-        });
-        if (statusRes.ok) {
-          const st = await statusRes.json();
-          alreadyAuthed = Boolean(st?.authenticated);
-        }
-      }
-      if (!alreadyAuthed && fs.existsSync(cloudAccessPath)) {
-        const accessRaw = JSON.parse(fs.readFileSync(cloudAccessPath, 'utf8'));
-        if (typeof accessRaw?.adminPassword === 'string' && accessRaw.adminPassword.trim()) {
-          const loginRes = await session.defaultSession.fetch(`${cloudUrl}/api/v2/auth/login`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              password: accessRaw.adminPassword.trim(),
-              deviceName: 'DuolaWork Mac 桌面端'
-            }),
-            credentials: 'include'
-          });
-          const rawSetCookie = loginRes.headers.get('set-cookie') || '';
-          const match = rawSetCookie.match(/dw2_session=([^;]+)/);
-          if (match?.[1]) {
-            await session.defaultSession.cookies.set({
-              url: cloudUrl,
-              name: 'dw2_session',
-              value: decodeURIComponent(match[1]),
-              path: '/',
-              httpOnly: true,
-              secure: cloudUrl.startsWith('https://'),
-              sameSite: 'lax',
-              expirationDate: Math.floor(Date.now() / 1000) + 30 * 24 * 3600
-            });
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('[desktop] auto-login skipped:', err?.message || err);
-    }
-
-    applyWindowTheme('light');
-    createMainWindow(cloudUrl, buildInfo, 'light');
-    app.on('activate', () => {
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        createMainWindow(cloudUrl, buildInfo);
-      } else {
-        mainWindow.show();
-        mainWindow.focus();
-      }
-    });
-    return;
-  }
-
   const port = Number(process.env.DUOLAWORK_V2_PORT || 8780);
   const dbPath = process.env.DUOLAWORK_V2_DB || undefined;
   const autoImportAgentHub = process.env.DUOLAWORK_V2_AUTO_IMPORT !== '0';
@@ -653,6 +534,9 @@ app.whenReady().then(async () => {
     dbPath,
     staticWebDir,
     autoImportAgentHub,
+    enableRemoteAccess: !testMode,
+    remoteAccessConfigPath: relayConfigPath,
+    onRemoteAccessPolicyChanged: (policy) => syncPowerSaveBlocker(policy),
     buildInfo,
     previewNative: (threadId, operation, args) => previewRuntime.agent(threadId, operation, args),
     setTheme: (theme) => applyWindowTheme(theme),
@@ -671,6 +555,15 @@ app.whenReady().then(async () => {
   applyWindowTheme(initialTheme);
 
   const { url } = await duolaApp.listen(port, '127.0.0.1');
+
+  if (!testMode) {
+    powerMonitor.on('resume', () => {
+      duolaApp?.remoteAccess?.reconnectRelay();
+    });
+    powerMonitor.on('unlock-screen', () => {
+      duolaApp?.remoteAccess?.reconnectRelay();
+    });
+  }
 
   void duolaApp.registry
     .reconcileInFlightAttempts({ waitTimeoutMs: 3000 })

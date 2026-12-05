@@ -47,8 +47,10 @@ execFileSync(binPath('vite'), ['build'], {
 
 console.log('[build] 3/4 bundling server & node-runner modules for Node 24 / Electron...');
 const distServerDir = path.join(rootDir, 'dist', 'server');
+const distRelayDir = path.join(rootDir, 'dist', 'relay');
 const distNodeDir = path.join(rootDir, 'dist', 'node-runner');
 fs.mkdirSync(distServerDir, { recursive: true });
+fs.mkdirSync(distRelayDir, { recursive: true });
 fs.mkdirSync(distNodeDir, { recursive: true });
 const esmNodeBanner = {
   js: 'import { createRequire as __dwCreateRequire } from "node:module"; const require = __dwCreateRequire(import.meta.url);'
@@ -59,6 +61,19 @@ await esbuild({
     path.join(rootDir, 'src/server/index.ts')
   ],
   outdir: distServerDir,
+  outExtension: { '.js': '.mjs' },
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node24',
+  banner: esmNodeBanner,
+  external: ['node:*', 'electron', 'bufferutil', 'utf-8-validate'],
+  sourcemap: false,
+  logLevel: 'silent'
+});
+await esbuild({
+  entryPoints: [path.join(rootDir, 'src/relay/index.ts')],
+  outdir: distRelayDir,
   outExtension: { '.js': '.mjs' },
   bundle: true,
   platform: 'node',

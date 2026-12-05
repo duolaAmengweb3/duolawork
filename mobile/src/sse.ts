@@ -1,5 +1,7 @@
 interface EventFrame { type: string; data: string; id: string }
 
+export type SseDisconnectReason = 'network' | 'host_offline';
+
 export class SseParser {
   private remaining = '';
   private data: string[] = [];
@@ -47,7 +49,7 @@ export class SseParser {
 export function makeEventSource(
   request: (url: string, init?: RequestInit) => Promise<Response>,
   revoked: () => void,
-  connectionChanged: (online: boolean) => void
+  connectionChanged: (online: boolean, reason?: SseDisconnectReason) => void
 ) {
   const streams = new Set<WorkbenchEventSource>();
 
@@ -67,7 +69,9 @@ export function makeEventSource(
     private timer?: ReturnType<typeof setTimeout>;
     private lastId = '';
     private failures = 0;
-    private retryMs = 700;
+    private retryMs = 500;
+    private hadConnected = false;
+    private needsFullRefresh = false;
 
     constructor(readonly url: string) {
       super();
@@ -106,17 +110,31 @@ export function makeEventSource(
       const controller = this.controller;
       const headers = new Headers({ Accept: 'text/event-stream' });
       if (this.lastId) headers.set('Last-Event-ID', this.lastId);
+      let dropReason: SseDisconnectReason = 'network';
       let timeout = setTimeout(() => controller.abort('network_timeout'), 12_000);
       try {
         const response = await request(this.url, { headers, signal: controller.signal });
         clearTimeout(timeout);
         if (controller.signal.aborted) return;
-        if (response.status === 401) { this.close(); revoked(); return; }
-        if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new Error('SSE unavailable');
+        if (response.status === 401) {
+          this.close();
+          revoked();
+          return;
+        }
+        if (response.status === 503) {
+          dropReason = 'host_offline';
+          throw new Error('Workbench offline');
+        }
+        if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+          throw new Error('SSE unavailable');
+        }
+        const shouldRefresh = refresh || this.needsFullRefresh;
+        this.hadConnected = true;
+        this.needsFullRefresh = false;
         this.readyState = this.OPEN;
         connectionChanged(true);
         this.emit(new Event('open'));
-        if (refresh) this.emit(new MessageEvent('message', { data: '{"type":"sync.full_refresh"}' }));
+        if (shouldRefresh) this.emit(new MessageEvent('message', { data: '{"type":"sync.full_refresh"}' }));
         const parser = new SseParser(this.lastId, frame => {
           if (controller.signal.aborted) return;
           let revokedMessage = frame.type === 'auth.revoked';
@@ -130,7 +148,7 @@ export function makeEventSource(
         const decoder = new TextDecoder();
         try {
           while (!controller.signal.aborted) {
-            timeout = setTimeout(() => controller.abort('network_timeout'), 50_000);
+            timeout = setTimeout(() => controller.abort('network_timeout'), 22_000);
             const { done, value } = await reader.read();
             clearTimeout(timeout);
             if (done) break;
@@ -139,14 +157,17 @@ export function makeEventSource(
             this.lastId = parser.lastId;
           }
         } finally { reader.releaseLock(); }
-      } catch { /* The owner cancels the stream when paused, closed, or switching servers. */ }
-      finally { clearTimeout(timeout); }
+      } catch {
+        if (this.hadConnected) this.needsFullRefresh = true;
+      } finally { clearTimeout(timeout); }
       if (this.controller !== controller || (controller.signal.aborted && controller.signal.reason !== 'network_timeout') || this.readyState === this.CLOSED) return;
       this.readyState = this.CONNECTING;
       this.emit(new Event('error'));
-      connectionChanged(false);
+      connectionChanged(false, dropReason);
       this.failures = Math.min(this.failures + 1, 6);
-      this.timer = setTimeout(() => void this.connect(refresh), Math.min(10_000, this.retryMs * 2 ** (this.failures - 1)));
+      const baseDelay = Math.min(5_000, this.retryMs * 2 ** (this.failures - 1));
+      const jitter = Math.round(baseDelay * (0.85 + Math.random() * 0.3));
+      this.timer = setTimeout(() => void this.connect(refresh), Math.min(5_000, jitter));
     }
   }
 

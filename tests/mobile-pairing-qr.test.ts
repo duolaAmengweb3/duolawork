@@ -22,6 +22,20 @@ test('mobile pairing builds and validates duolawork://connect URLs and rejects u
     name: '团队工作台'
   });
 
+  const dualUri = buildMobilePairUrl({
+    server: 'https://work.manyaitool.com/',
+    lan: 'http://192.168.1.50:18782/',
+    code: '123456',
+    name: '团队工作台'
+  });
+  assert.deepEqual(parseMobilePairInput(dualUri), {
+    kind: 'pair',
+    address: 'https://work.manyaitool.com',
+    lan: 'http://192.168.1.50:18782',
+    code: '123456',
+    name: '团队工作台'
+  });
+
   assert.deepEqual(parseMobilePairInput('work.manyaitool.com'), {
     kind: 'address',
     address: 'https://work.manyaitool.com'
@@ -43,6 +57,10 @@ test('mobile pairing builds and validates duolawork://connect URLs and rejects u
   ]) {
     assert.throws(() => parseMobilePairInput(invalid), Error, invalid);
   }
+  assert.deepEqual(
+    parseMobilePairInput('duolawork://connect?server=https://work.example.com&code=123456&lan=http://example.com:8780'),
+    { kind: 'pair', address: 'https://work.example.com', code: '123456' }
+  );
 });
 
 test('QR encoder generates valid finder/timing structures across Versions 1-10 and SVG output', () => {
@@ -168,13 +186,16 @@ test('health exposes workbenchName and MembersUsagePage renders scannable mobile
     await page.goto(url);
     await page.locator('input[type="password"]').fill('qr-fixture-passphrase');
     await page.locator('button[type="submit"]').click();
-    await page.goto(url + '/?view=members');
-    await page.getByRole('button', { name: '连接手机' }).click();
+    await page.getByTestId('sidebar-connect-phone-btn').click();
     await page.getByText('当前是本机回环地址').waitFor();
     await page.getByPlaceholder('https://work.example.com').fill('https://work.manyaitool.com');
     await page.getByTestId('mobile-pair-qr').locator('svg path').waitFor();
     await page.getByText('剩余有效时间', { exact: false }).waitFor();
     await page.getByRole('button', { name: '复制配对链接' }).waitFor();
+    await page.getByRole('button', { name: '管理已登录设备' }).click();
+    await page.getByRole('heading', { name: '成员与用量统计' }).waitFor();
+    await page.getByRole('button', { name: '扫码连接手机', exact: true }).click();
+    await page.getByRole('dialog', { name: '连接手机' }).waitFor();
   } finally {
     await browser.close();
   }

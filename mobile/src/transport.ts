@@ -2,16 +2,23 @@ import { Capacitor } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { readSessionStatus } from './connection.js';
-import { makeEventSource } from './sse.js';
+import {
+  isPrivateWorkbenchHost,
+  normalizeWorkbenchAddress,
+  readSessionStatus,
+  WorkbenchOfflineError
+} from './connection.js';
+import { makeEventSource, type SseDisconnectReason } from './sse.js';
 import type { PopoutTarget } from '../../src/web/lib/popout.js';
 
 type Callbacks = {
   ended: (reason: 'revoked' | 'signed-out') => void;
-  connectionChanged: (online: boolean) => void;
+  connectionChanged: (online: boolean, reason?: SseDisconnectReason) => void;
   openReader: (target: PopoutTarget) => void;
   closeReader: () => void;
   error: (message: string) => void;
+  alternateAddress?: string;
+  onEndpointChanged?: (activeAddress: string, discoveredLanUrl?: string) => void;
 };
 
 export function installTransport(address: string, token: string | null, callbacks: Callbacks) {
@@ -22,12 +29,50 @@ export function installTransport(address: string, token: string | null, callback
   const scope = new AbortController();
   let signingOut = false;
   let checking: AbortController | undefined;
+  let activeAddress = address;
+  let alternateAddress =
+    callbacks.alternateAddress && callbacks.alternateAddress !== address ? callbacks.alternateAddress : '';
+  let failoverInFlight: Promise<boolean> | null = null;
   const native = Capacitor.isNativePlatform();
   const local = (url: URL) => url.protocol === shellUrl.protocol && url.host === shellUrl.host;
   const protectedPath = (url: URL) => local(url) && url.pathname.startsWith('/api/v2/');
   const invalidate = () => {
     if (!scope.signal.aborted) callbacks.ended(signingOut ? 'signed-out' : 'revoked');
   };
+
+  const tryFailover = async (failedAddress: string): Promise<boolean> => {
+    if (!alternateAddress || scope.signal.aborted) return false;
+    if (activeAddress !== failedAddress) return true;
+    if (failoverInFlight) return failoverInFlight;
+    const candidate = alternateAddress;
+    failoverInFlight = (async () => {
+      try {
+        const res = await originalFetch.call(window, candidate + '/api/v2/health', {
+          method: 'GET',
+          credentials: 'omit',
+          redirect: 'error',
+          mode: 'cors',
+          cache: 'no-store',
+          signal: AbortSignal.any([scope.signal, AbortSignal.timeout(2_500)])
+        });
+        if (!res.ok) return false;
+        const body = await res.json().catch(() => null);
+        if (body?.status !== 'ok') return false;
+        if (activeAddress === failedAddress && candidate !== activeAddress) {
+          alternateAddress = activeAddress;
+          activeAddress = candidate;
+          callbacks.onEndpointChanged?.(activeAddress);
+        }
+        return true;
+      } catch {
+        return false;
+      } finally {
+        failoverInFlight = null;
+      }
+    })();
+    return failoverInFlight;
+  };
+
   const request: typeof fetch = async (input, init) => {
     const source = new URL(input instanceof Request ? input.url : String(input), shellUrl);
     if (!protectedPath(source)) return originalFetch.call(window, input, init);
@@ -37,10 +82,12 @@ export function installTransport(address: string, token: string | null, callback
     if (token) headers.set('Authorization', 'Bearer ' + token);
     headers.set('X-DuolaWork-Client', 'mobile-app');
     const signals = [scope.signal];
-    const signal = init?.signal ?? original?.signal;
-    if (signal) signals.push(signal);
+    const callerSignal = init?.signal ?? original?.signal;
+    if (callerSignal) signals.push(callerSignal);
     const method = init?.method ?? original?.method ?? 'GET';
-    const logout = source.pathname === '/api/v2/auth/logout' && method.toUpperCase() === 'POST';
+    const upperMethod = method.toUpperCase();
+    const idempotent = upperMethod === 'GET' || upperMethod === 'HEAD';
+    const logout = source.pathname === '/api/v2/auth/logout' && upperMethod === 'POST';
     if (logout) {
       signingOut = true;
       signals.push(AbortSignal.timeout(8_000));
@@ -48,12 +95,44 @@ export function installTransport(address: string, token: string | null, callback
     // Keep ordinary FormData and string bodies intact. Passing a Request stream
     // to Chromium requires HTTP/2 even when the workbench uses HTTP/1.1.
     const body = init?.body !== undefined ? init.body : original?.body ? await original.blob() : undefined;
+    const buildInit = (): RequestInit => ({
+      ...init,
+      method,
+      body,
+      headers,
+      credentials: 'omit',
+      redirect: 'error',
+      mode: 'cors',
+      cache: 'no-store',
+      signal: signals.length === 1 ? scope.signal : AbortSignal.any(signals)
+    });
+
     try {
-      const response = await originalFetch.call(window, address + source.pathname + source.search, {
-        ...init, method, body, headers,
-        credentials: 'omit', redirect: 'error', mode: 'cors', cache: 'no-store',
-        signal: signals.length === 1 ? scope.signal : AbortSignal.any(signals)
-      });
+      let usedAddress = activeAddress;
+      let response: Response;
+      try {
+        response = await originalFetch.call(window, usedAddress + source.pathname + source.search, buildInit());
+      } catch (err) {
+        if (idempotent && alternateAddress && !scope.signal.aborted && !callerSignal?.aborted) {
+          const switched = await tryFailover(usedAddress);
+          if (switched) {
+            usedAddress = activeAddress;
+            response = await originalFetch.call(window, usedAddress + source.pathname + source.search, buildInit());
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
+
+      if (response.status === 503 && idempotent && alternateAddress && !scope.signal.aborted && !callerSignal?.aborted) {
+        const switched = await tryFailover(usedAddress);
+        if (switched) {
+          response = await originalFetch.call(window, activeAddress + source.pathname + source.search, buildInit());
+        }
+      }
+
       if (response.status === 401) invalidate();
       else if (source.pathname === '/api/v2/auth/status' && response.ok) {
         if (await readSessionStatus(response.clone()).catch(() => undefined) === false) invalidate();
@@ -63,6 +142,7 @@ export function installTransport(address: string, token: string | null, callback
       if (logout) invalidate();
     }
   };
+
   const events = makeEventSource(request, invalidate, callbacks.connectionChanged);
   window.fetch = request;
   window.EventSource = events.EventSource as unknown as typeof EventSource;
@@ -151,6 +231,62 @@ export function installTransport(address: string, token: string | null, callback
   };
   document.addEventListener('click', click, true);
 
+  const probeLanUpgrade = async () => {
+    try {
+      const res = await request('/api/v2/remote-access/endpoints', {
+        signal: AbortSignal.any([scope.signal, AbortSignal.timeout(3_000)])
+      });
+      if (!res.ok || scope.signal.aborted) return;
+      const payload = await res.json().catch(() => null);
+      const rawLan = typeof payload?.lanUrl === 'string' ? payload.lanUrl.trim() : '';
+      if (!rawLan) return;
+      let lanUrl = '';
+      try {
+        lanUrl = normalizeWorkbenchAddress(rawLan);
+        if (!isPrivateWorkbenchHost(new URL(lanUrl).hostname)) return;
+      } catch {
+        return;
+      }
+      if (lanUrl === activeAddress) {
+        callbacks.onEndpointChanged?.(activeAddress, lanUrl);
+        return;
+      }
+      const probe = await originalFetch.call(window, lanUrl + '/api/v2/health', {
+        method: 'GET',
+        credentials: 'omit',
+        redirect: 'error',
+        mode: 'cors',
+        cache: 'no-store',
+        signal: AbortSignal.any([scope.signal, AbortSignal.timeout(800)])
+      }).catch(() => null);
+      if (scope.signal.aborted) return;
+      const health = probe?.ok ? await probe.json().catch(() => null) : null;
+      if (health?.status === 'ok') {
+        try {
+          if (!isPrivateWorkbenchHost(new URL(activeAddress).hostname)) {
+            alternateAddress = activeAddress;
+          }
+        } catch {
+          /* keep existing alternateAddress */
+        }
+        activeAddress = lanUrl;
+        events.start();
+        callbacks.onEndpointChanged?.(activeAddress, lanUrl);
+      } else {
+        try {
+          if (!isPrivateWorkbenchHost(new URL(activeAddress).hostname)) {
+            alternateAddress = lanUrl;
+          }
+        } catch {
+          /* ignore */
+        }
+        callbacks.onEndpointChanged?.(activeAddress, lanUrl);
+      }
+    } catch {
+      /* ignore optional LAN probe failure */
+    }
+  };
+
   const pause = () => {
     checking?.abort();
     checking = undefined;
@@ -164,12 +300,14 @@ export function installTransport(address: string, token: string | null, callback
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
         const status = await readSessionStatus(await request('/api/v2/auth/status', { signal }));
         if (status && !scope.signal.aborted && !controller.signal.aborted) {
+          callbacks.connectionChanged(true);
           events.start();
           window.dispatchEvent(new Event('dw-mobile-status'));
+          void probeLanUpgrade();
         }
-      } catch {
+      } catch (err) {
         if (!scope.signal.aborted && !controller.signal.aborted) {
-          callbacks.connectionChanged(false);
+          callbacks.connectionChanged(false, err instanceof WorkbenchOfflineError ? 'host_offline' : 'network');
           events.start();
         }
       } finally {

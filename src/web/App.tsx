@@ -43,6 +43,7 @@ import {
   Play,
   Plug,
   Plus,
+  QrCode,
   Search,
   Sparkles,
   Square,
@@ -116,6 +117,7 @@ function revealCard(cardId: string, tries = 30) {
 const MembersUsagePage = React.lazy(() =>
   import('./MembersUsagePage.js').then((m) => ({ default: m.MembersUsagePage }))
 );
+const ConnectPhoneModal = React.lazy(() => import('./ConnectPhoneModal.js'));
 const SchedulesPage = React.lazy(() =>
   import('./SchedulesPage.js').then((m) => ({ default: m.SchedulesPage }))
 );
@@ -366,6 +368,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
 
   // Unified center navigation: conversation, task detail, archive, or management pages
   const [viewMode, setViewMode] = useState<MainViewMode>(workbenchLink.get('view') === 'members' ? 'members' : 'thread');
+  const [connectPhoneOpen, setConnectPhoneOpen] = useState<boolean>(false);
   const [activeThreadId, setActiveThreadId] = useState<string>('');
   const controlsEnabled = Boolean(activeThreadId && !isPendingThreadId(activeThreadId));
   const queueUrl = threadUrl(activeThreadId) + '/queue';
@@ -3221,6 +3224,18 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
           {t('navSchedules')}
           {tasks.length > 0 && <span>{tasks.length}</span>}
         </button>
+        <button
+          type="button"
+          data-testid="sidebar-connect-phone-btn"
+          className="nav-home"
+          onClick={() => {
+            setConnectPhoneOpen(true);
+            setMobileSidebarOpen(false);
+          }}
+        >
+          <QrCode size={17} />
+          {L('连接手机', 'Connect Phone')}
+        </button>
 
         <div className="sidebar-caption">
           <span>{t('sidebarThreads')}</span>
@@ -3394,10 +3409,10 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
           )}
           <div>
             <i />
-            <em className="not-italic truncate">{cloudMode ? t('modeCloud') : t('modeLocal')}</em>
+            <em className="not-italic truncate">{L('DuolaWork 工作台', 'DuolaWork')}</em>
             <span className="inline-flex items-center gap-1.5 shrink-0">
               <small className="text-[10px] opacity-80" title={buildId}>
-                {cloudMode ? t('badgeCloud') : t('badgeLocal')}
+                v3.0
               </small>
               <button
                 type="button"
@@ -3491,6 +3506,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 nodes={nodes}
                 authRequired={authState.authRequired}
                 onLogout={handleCloudLogout}
+                onOpenConnectPhone={() => setConnectPhoneOpen(true)}
                 refreshingMembers={refreshingMembers}
                 onRefreshMembers={handleRefreshMembers}
                 onReloadBootstrap={() => loadBootstrap(true)}
@@ -4853,6 +4869,17 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
           </div>
         ) : null}
       </main>
+      {connectPhoneOpen && (
+        <React.Suspense fallback={null}>
+          <ConnectPhoneModal
+            onClose={() => setConnectPhoneOpen(false)}
+            onManageDevices={() => {
+              setConnectPhoneOpen(false);
+              setViewMode('members');
+            }}
+          />
+        </React.Suspense>
+      )}
       <Toaster position="bottom-right" theme={dark ? 'dark' : 'light'} />
     </WorkbenchColumns>
   );
