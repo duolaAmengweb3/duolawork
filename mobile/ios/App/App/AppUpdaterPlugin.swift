@@ -11,9 +11,9 @@ final class AppUpdaterPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func getAppVersion(_ call: CAPPluginCall) {
         let info = Bundle.main.infoDictionary ?? [:]
-        let versionName = (info["CFBundleShortVersionString"] as? String) ?? "3.1.0"
-        let buildRaw = (info["CFBundleVersion"] as? String) ?? "7"
-        let versionCode = Int(buildRaw) ?? 7
+        let versionName = (info["CFBundleShortVersionString"] as? String) ?? "3.1.1"
+        let buildRaw = (info["CFBundleVersion"] as? String) ?? "8"
+        let versionCode = Int(buildRaw) ?? 8
         let applicationId = Bundle.main.bundleIdentifier ?? "com.duolawork.mobile"
 
         var result = JSObject()

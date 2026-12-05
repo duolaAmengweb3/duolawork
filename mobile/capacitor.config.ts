@@ -5,6 +5,6 @@ export default {
   appName: 'DuolaWork',
   webDir: 'dist',
   server: { hostname: 'localhost', androidScheme: 'https', iosScheme: 'capacitor', cleartext: true },
-  android: { allowMixedContent: true },
+  android: { allowMixedContent: true, adjustMarginsForEdgeToEdge: 'auto' },
   ios: { contentInset: 'never' }
 } satisfies CapacitorConfig;
