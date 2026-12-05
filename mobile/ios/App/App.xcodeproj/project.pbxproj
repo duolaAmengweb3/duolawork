@@ -14,6 +14,7 @@
 		EAE14D9905B49B9758072301 /* MainViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAE14D9905B49B9758072303 /* MainViewController.swift */; };
 		EAE14D9905B49B9758072302 /* SecureSessionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAE14D9905B49B9758072304 /* SecureSessionPlugin.swift */; };
 		EAE14D9905B49B9758072305 /* QrScannerPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAE14D9905B49B9758072306 /* QrScannerPlugin.swift */; };
+		EAE14D9905B49B9758072307 /* AppUpdaterPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAE14D9905B49B9758072308 /* AppUpdaterPlugin.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
@@ -28,6 +29,7 @@
 		EAE14D9905B49B9758072303 /* MainViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewController.swift; sourceTree = "<group>"; };
 		EAE14D9905B49B9758072304 /* SecureSessionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureSessionPlugin.swift; sourceTree = "<group>"; };
 		EAE14D9905B49B9758072306 /* QrScannerPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QrScannerPlugin.swift; sourceTree = "<group>"; };
+		EAE14D9905B49B9758072308 /* AppUpdaterPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdaterPlugin.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
@@ -73,6 +75,7 @@
 				EAE14D9905B49B9758072303 /* MainViewController.swift */,
 				EAE14D9905B49B9758072304 /* SecureSessionPlugin.swift */,
 				EAE14D9905B49B9758072306 /* QrScannerPlugin.swift */,
+				EAE14D9905B49B9758072308 /* AppUpdaterPlugin.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -168,6 +171,7 @@
 				EAE14D9905B49B9758072301 /* MainViewController.swift in Sources */,
 				EAE14D9905B49B9758072302 /* SecureSessionPlugin.swift in Sources */,
 				EAE14D9905B49B9758072305 /* QrScannerPlugin.swift in Sources */,
+				EAE14D9905B49B9758072307 /* AppUpdaterPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -308,14 +312,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 14.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.0.3;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = com.duolawork.mobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -330,14 +334,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 14.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.0.1;
+				MARKETING_VERSION = 3.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.duolawork.mobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";

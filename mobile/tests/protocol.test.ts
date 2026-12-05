@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildMobilePairUrl } from '../../src/shared/mobile-pairing.js';
+import {
+  evaluateUpdateAvailability,
+  validateMobileReleaseManifest
+} from '../../src/shared/mobile-release.js';
 import { normalizeLoginCode, normalizeWorkbenchAddress, parseMobilePairInput, readSessionStatus } from '../src/connection.js';
 import { SseParser, makeEventSource } from '../src/sse.js';
 
@@ -113,4 +117,35 @@ test('SSE keeps retrying through a sustained outage and recovers after the serve
     assert.deepEqual(states, [false, false, false, false, false, true]);
     assert.deepEqual(messages, ['recovered']);
   } finally { stream.close(); }
+});
+
+test('Mobile release manifest parser and update evaluator enforce integrity constraints', () => {
+  const validSha = '9'.repeat(64);
+  const manifest = validateMobileReleaseManifest({
+    platform: 'android',
+    applicationId: 'com.duolawork.mobile',
+    versionCode: 5,
+    versionName: '3.0.4',
+    minVersionCode: 3,
+    fileName: 'DuolaWork-android-3.0.4.apk',
+    sizeBytes: 2048,
+    sha256: validSha,
+    notes: '修复已知问题'
+  });
+  assert.ok(manifest);
+  assert.deepEqual(evaluateUpdateAvailability(4, manifest), { hasUpdate: true, mandatory: false });
+  assert.deepEqual(evaluateUpdateAvailability(2, manifest), { hasUpdate: true, mandatory: true });
+  assert.deepEqual(evaluateUpdateAvailability(5, manifest), { hasUpdate: false, mandatory: false });
+  assert.equal(
+    validateMobileReleaseManifest({
+      platform: 'android',
+      applicationId: 'com.other.app',
+      versionCode: 5,
+      versionName: '3.0.4',
+      fileName: 'a.apk',
+      sizeBytes: 100,
+      sha256: validSha
+    }),
+    null
+  );
 });

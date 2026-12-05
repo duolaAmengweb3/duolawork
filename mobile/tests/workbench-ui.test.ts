@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -297,4 +298,116 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     }
     assert.deepEqual(problems, []);
   } finally { await browser.close(); }
+});
+
+test('390×844 mobile shell checks for updates, dismisses to nav pill across reloads, downloads APK, and supports manual check', { timeout: 45_000 }, async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-shell-updater-'));
+  const releasesDir = path.join(temp, 'releases');
+  const androidDir = path.join(releasesDir, 'android');
+  await fs.mkdir(androidDir, { recursive: true });
+
+  const fixtureApk = Buffer.from('PK\x03\x04fixture-update-apk-9.9.9');
+  const fixtureSha = createHash('sha256').update(fixtureApk).digest('hex');
+  await fs.writeFile(path.join(androidDir, 'DuolaWork-android-9.9.9.apk'), fixtureApk);
+  await fs.writeFile(
+    path.join(androidDir, 'latest.json'),
+    JSON.stringify({
+      platform: 'android',
+      applicationId: 'com.duolawork.mobile',
+      versionCode: 999,
+      versionName: '9.9.9',
+      minVersionCode: 1,
+      fileName: 'DuolaWork-android-9.9.9.apk',
+      sizeBytes: fixtureApk.length,
+      sha256: fixtureSha,
+      publishedAt: new Date().toISOString(),
+      notes: '支持应用内一键下载与自动校准安装。'
+    })
+  );
+
+  const shell = new DuolaWorkApp({
+    dbPath: path.join(temp, 'shell.sqlite'),
+    filesDir: path.join(temp, 'shell-files'),
+    staticWebDir: path.resolve('dist'),
+    autoImportAgentHub: false
+  });
+  const { url: shellOrigin } = await shell.listen(0);
+  const server = new DuolaWorkApp({
+    dbPath: path.join(temp, 'server.sqlite'),
+    filesDir: path.join(temp, 'server-files'),
+    mobileReleasesDir: releasesDir,
+    autoImportAgentHub: false,
+    auth: { required: true, adminPasswordPlain: 'updater-fixture-passphrase', mobileOrigins: [shellOrigin] }
+  });
+  server.db.setSetting('duolabase', { enabled: false });
+  server.db.upsertMember({
+    id: 'upd-member',
+    name: '测试助手',
+    platformId: 'codex',
+    location: 'local',
+    driverKind: 'mock',
+    config: {},
+    capabilities: caps,
+    status: 'ready',
+    statusMessage: '在线'
+  });
+  server.threads.createThread({ title: '自动更新测试', activeOwnerMemberId: 'upd-member' });
+  t.after(async () => {
+    await Promise.all([server.close(), shell.close()]);
+    await fs.rm(temp, { recursive: true, force: true });
+  });
+  const { url: serverOrigin } = await server.listen(0);
+
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true });
+    page.setDefaultTimeout(9000);
+    const problems: string[] = [];
+    page.on('console', message => {
+      if (message.type() !== 'error') return;
+      const loc = message.location().url;
+      if (loc.endsWith('/api/v2/nodes/desktop-ssh') && message.text().includes('404')) return;
+      problems.push(message.text() + ' (' + loc + ')');
+    });
+    page.on('pageerror', err => problems.push(err.message));
+
+    await page.goto(shellOrigin);
+    await page.getByRole('button', { name: '粘贴配对链接', exact: true }).click();
+    await page.getByLabel('配对链接', { exact: true }).fill(
+      buildMobilePairUrl({
+        server: serverOrigin,
+        code: server.auth.createMagicCode('login').code,
+        name: '云端更新工作台'
+      })
+    );
+    await page.getByRole('button', { name: '继续', exact: true }).click();
+    await page.getByText('发现新版本 v9.9.9').waitFor();
+    assert.equal(await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - innerWidth)), 0);
+    const proof = process.env.DUOLAWORK_NATIVE_CAPTURES;
+    if (proof) await page.screenshot({ path: path.join(proof, 'mobile-update-banner.png') });
+
+    await page.getByRole('button', { name: '稍后', exact: true }).click();
+    await page.getByRole('button', { name: '新版本 v9.9.9' }).waitFor();
+    await page.reload();
+    await page.getByRole('button', { name: '新版本 v9.9.9' }).waitFor();
+    await page.getByRole('button', { name: '新版本 v9.9.9' }).click();
+    await page.getByText('发现新版本 v9.9.9').waitFor();
+
+    const dlPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: '立即更新', exact: true }).click();
+    const dl = await dlPromise;
+    assert.equal(dl.suggestedFilename(), 'DuolaWork-android-9.9.9.apk');
+    assert.deepEqual(await fs.readFile((await dl.path())!), fixtureApk);
+
+    await page.getByRole('button', { name: '切换工作台', exact: true }).click();
+    await page.getByRole('button', { name: '检查更新', exact: true }).click();
+    await page.getByText('发现新版本 v9.9.9').waitFor();
+
+    await fs.rm(path.join(androidDir, 'latest.json'));
+    await page.getByRole('button', { name: '检查更新', exact: true }).click();
+    await page.getByText('当前已是最新版本', { exact: false }).waitFor();
+    assert.deepEqual(problems, []);
+  } finally {
+    await browser.close();
+  }
 });

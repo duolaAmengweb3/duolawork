@@ -1,5 +1,6 @@
 import { NodeUpgradePackages } from './node-upgrade.js';
 import { NODE_BUNDLE_PATH } from '../node-runner/updater.js';
+import { MOBILE_RELEASE_DOWNLOAD_PATH, MobileReleaseStore } from './mobile-releases.js';
 import { Notifications } from './notifications.js';
 import type { MobileStatus } from '../shared/notification-types.js';
 import { getWorkMateStage } from './workmate-workspace.js';
@@ -73,6 +74,7 @@ export interface DuolaWorkAppOptions {
   autoImportAgentHub?: boolean;
   refreshRegisteredHubHealth?: boolean;
   agentHubDir?: string;
+  mobileReleasesDir?: string;
   buildInfo?: BuildInfoMeta;
   auth?: CloudAuthOptions;
   chooseDirectory?: (defaultPath?: string) => Promise<string | null>;
@@ -87,6 +89,7 @@ export class DuolaWorkApp {
   public readonly nodeHub: ExecutionNodeHub;
   private readonly notifications: Notifications;
   private readonly nodePackages: NodeUpgradePackages | null;
+  private readonly mobileReleases: MobileReleaseStore;
   private nextQuotaPoll = 0;
   private readonly desktopNodeTunnels: DesktopNodeTunnels;
   private desktopNodeTunnelsEnabled = false;
@@ -182,6 +185,16 @@ export class DuolaWorkApp {
     this.nodeHub.requiredCommit = this.buildInfo.commit ?? '';
     this.nodePackages = this.staticWebDir && this.buildInfo.commit
       ? new NodeUpgradePackages(path.resolve(this.staticWebDir, '../node-runner'), this.buildInfo.commit) : null;
+    const releaseDirs = options.mobileReleasesDir
+      ? [path.resolve(options.mobileReleasesDir)]
+      : [
+          process.env.DUOLAWORK_MOBILE_RELEASES_DIR?.trim() || '',
+          path.resolve(this.space.filesRoot, '../mobile-releases'),
+          this.staticWebDir ? path.resolve(this.staticWebDir, '../mobile-releases') : ''
+        ]
+          .filter(Boolean)
+          .map(dir => path.resolve(dir));
+    this.mobileReleases = new MobileReleaseStore([...new Set(releaseDirs)]);
     this.notifications = new Notifications(this.db, payload => this.threads.emit({ type: 'notification.created', payload }),
       args => this.duolabase.callTool('connector_call', args, 12_000), this.auth.notificationOrigin());
     this.registry.onQuota = quota => this.notifications.inspectQuota(quota);
@@ -1401,7 +1414,7 @@ export class DuolaWorkApp {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Last-Event-ID, X-DuolaWork-Client, Prefer');
-        res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-DuolaWork-Sha256');
         res.setHeader('Access-Control-Allow-Credentials', 'false');
         if (method === 'OPTIONS') {
           res.writeHead(204);
@@ -1423,6 +1436,42 @@ export class DuolaWorkApp {
         if (!bundle) return sendJson(res, 404, { error: '升级下载地址已过期或无效' });
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bundle.length, 'X-Content-Type-Options': 'nosniff' });
         res.end(bundle);
+        return;
+      }
+      if (pathname === MOBILE_RELEASE_DOWNLOAD_PATH && method === 'GET') {
+        res.setHeader('Cache-Control', 'no-store');
+        const platform = url.searchParams.get('platform') || 'android';
+        if (platform !== 'android') {
+          sendJson(res, 400, { error: 'invalid_platform', message: '仅支持下载 Android 安装包' });
+          return;
+        }
+        const entry = this.mobileReleases.getRelease('android');
+        const authCheck = this.auth.checkRequest(req);
+        const ticketValid = Boolean(entry && this.mobileReleases.verifyDownloadTicket(url, entry.manifest));
+        if (!authCheck.authenticated && !ticketValid) {
+          sendJson(res, 401, { error: 'unauthorized', message: '下载凭证无效或已过期，请重新检查更新' });
+          return;
+        }
+        if (!entry || !entry.apkPath || !entry.manifest.sizeBytes || !entry.manifest.fileName || !entry.manifest.sha256) {
+          sendJson(res, 404, { error: 'not_found', message: '暂无可用的安装包' });
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Length': String(entry.manifest.sizeBytes),
+          'Content-Disposition': `attachment; filename="${entry.manifest.fileName}"`,
+          'X-Content-Type-Options': 'nosniff',
+          'X-DuolaWork-Sha256': entry.manifest.sha256
+        });
+        const stream = fs.createReadStream(entry.apkPath);
+        stream.on('error', () => {
+          if (!res.headersSent) sendJson(res, 500, { error: 'read_failed', message: '安装包读取失败' });
+          else res.destroy();
+        });
+        res.on('close', () => {
+          if (!res.writableEnded) stream.destroy();
+        });
+        stream.pipe(res);
         return;
       }
       if (pathname === '/api/v2/health' && method === 'GET') {
@@ -1571,6 +1620,24 @@ export class DuolaWorkApp {
       if (pathname === '/api/v2/mobile/status' && method === 'GET') {
         res.setHeader('Cache-Control', 'no-store');
         return sendJson(res, 200, this.mobileStatus());
+      }
+
+      if (pathname === '/api/v2/mobile/release' && method === 'GET') {
+        res.setHeader('Cache-Control', 'no-store');
+        const rawPlatform = url.searchParams.get('platform') || 'android';
+        if (rawPlatform !== 'android' && rawPlatform !== 'ios') {
+          return sendJson(res, 400, { error: 'invalid_platform', message: '不支持的移动端平台类型' });
+        }
+        const entry = this.mobileReleases.getRelease(rawPlatform);
+        if (!entry) {
+          return sendJson(res, 200, { available: false, release: null });
+        }
+        return sendJson(res, 200, {
+          available: true,
+          release: entry.apkPath
+            ? { ...entry.manifest, downloadPath: this.mobileReleases.issueDownloadTicket(entry.manifest) }
+            : entry.manifest
+        });
       }
 
       if (pathname === '/api/v2/settings/notifications') {

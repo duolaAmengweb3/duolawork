@@ -19,6 +19,16 @@ import {
 import { QrScanner } from './qr-scanner.js';
 import { SecureSession } from './secure-session.js';
 import { installTransport } from './transport.js';
+import {
+  canInstallPackages,
+  checkWorkbenchUpdate,
+  formatApkSize,
+  getInstalledAppVersion,
+  installAvailableUpdate,
+  retryInstallAfterPermission,
+  type AvailableUpdate,
+  type InstalledAppInfo
+} from './app-updater.js';
 import '../../src/web/styles.css';
 import '../../src/web/styles/reader.css';
 import '../../src/web/styles/conversation-controls.css';
@@ -29,6 +39,7 @@ const Workbench = React.lazy(() => import('../../src/web/App.js').then(module =>
 const Reader = React.lazy(() => import('../../src/web/DocumentPopoutView.js').then(module => ({ default: module.DocumentPopoutView })));
 const profileKey = 'workbench-profiles-v1';
 const lastProfileKey = 'lastActiveProfileId';
+const dismissedUpdateKey = 'dismissed-update-version-code-v1';
 const native = Capacitor.isNativePlatform();
 const expiredMessage = '此工作台的登录已失效，请重新登录';
 
@@ -94,6 +105,16 @@ function MobileShell() {
   const [restoring, setRestoring] = useState(true);
   const [reconnecting, setReconnecting] = useState(false);
   const [error, setError] = useState('');
+  const [installedApp, setInstalledApp] = useState<InstalledAppInfo | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<AvailableUpdate | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [updatePhase, setUpdatePhase] = useState<'idle' | 'checking' | 'downloading' | 'installing' | 'permission_required'>('idle');
+  const [updateProgress, setUpdateProgress] = useState(0);
+  const [updateNotice, setUpdateNotice] = useState('');
+  const updateCheckTargetRef = useRef('');
+  const updateActionLockRef = useRef(false);
+  const updatePhaseRef = useRef(updatePhase);
+  updatePhaseRef.current = updatePhase;
   const transport = useRef<ReturnType<typeof installTransport> | undefined>(undefined);
   const storageQueue = useRef(Promise.resolve());
   const requestId = useRef(0);
@@ -145,6 +166,13 @@ function MobileShell() {
     setRestoring(false);
     setReconnecting(false);
     setError('');
+    updateCheckTargetRef.current = '';
+    updateActionLockRef.current = false;
+    setAvailableUpdate(null);
+    setUpdateDismissed(false);
+    setUpdatePhase('idle');
+    setUpdateProgress(0);
+    setUpdateNotice('');
     try {
       sessionStorage.removeItem('dw2-thread');
     } catch {
@@ -399,7 +427,195 @@ function MobileShell() {
     return () => transport.current?.close();
   }, []);
 
+  useEffect(() => {
+    void getInstalledAppVersion().then(setInstalledApp);
+  }, []);
+
+  useEffect(() => {
+    if (!active || !installedApp) return;
+    const targetKey = `${active.id}:${active.address}`;
+    if (updateCheckTargetRef.current === targetKey) return;
+    updateCheckTargetRef.current = targetKey;
+    void (async () => {
+      try {
+        const [result, dismissedRaw] = await Promise.all([
+          checkWorkbenchUpdate(active.address, path => window.fetch(path), installedApp),
+          readPreference(dismissedUpdateKey)
+        ]);
+        if (updateCheckTargetRef.current !== targetKey) return;
+        if (result.status === 'available') {
+          setAvailableUpdate(result.update);
+          setUpdateDismissed(!result.update.mandatory && dismissedRaw === String(result.update.versionCode));
+          setUpdatePhase('idle');
+          setUpdateProgress(0);
+          setUpdateNotice('');
+        } else {
+          setAvailableUpdate(null);
+          setUpdateDismissed(false);
+        }
+      } catch {
+        // Silent fallback so older servers or offline periods never disrupt the workbench.
+      }
+    })();
+  }, [active?.id, active?.address, installedApp]);
+
+  const handleUpdateAction = () => {
+    if (!availableUpdate || !installedApp || updateActionLockRef.current) return;
+    updateActionLockRef.current = true;
+    setUpdateNotice('');
+    void (async () => {
+      try {
+        if (updatePhase === 'permission_required') {
+          setUpdatePhase('installing');
+          const next = await retryInstallAfterPermission(availableUpdate);
+          if (next === 'permission_required') {
+            setUpdatePhase('permission_required');
+            setUpdateNotice('请先在系统设置中开启“允许来自此来源的应用”后再试');
+          } else {
+            setUpdatePhase('idle');
+          }
+          return;
+        }
+        setUpdateProgress(0);
+        setUpdatePhase('downloading');
+        const outcome = await installAvailableUpdate(availableUpdate, installedApp, pct => {
+          setUpdateProgress(pct);
+        });
+        if (outcome === 'permission_required') {
+          setUpdatePhase('permission_required');
+          setUpdateNotice('请允许 DuolaWork 安装应用，返回后点「继续安装」');
+        } else if (outcome === 'downloaded_web') {
+          setUpdatePhase('idle');
+          setUpdateNotice('已开始下载新版本安装包');
+        } else {
+          setUpdatePhase('idle');
+        }
+      } catch (cause) {
+        setUpdatePhase('idle');
+        setUpdateNotice((cause as Error).message || '更新失败，请重试');
+      } finally {
+        updateActionLockRef.current = false;
+      }
+    })();
+  };
+
+  const handleDismissUpdate = () => {
+    if (!availableUpdate || availableUpdate.mandatory) return;
+    setUpdateDismissed(true);
+    setUpdatePhase('idle');
+    setUpdateNotice('');
+    void writePreference(dismissedUpdateKey, String(availableUpdate.versionCode));
+  };
+
+  const handleManualUpdateCheck = async () => {
+    if (!installedApp || updatePhase === 'checking' || updatePhase === 'downloading') return;
+    const saved = profileList.current;
+    if (!saved.length) {
+      setUpdateNotice('请先连接一个工作台后再检查更新');
+      return;
+    }
+    const target = [...saved].sort((a, b) => (b.lastConnectedAt || '').localeCompare(a.lastConnectedAt || ''))[0];
+    setUpdatePhase('checking');
+    setUpdateNotice('');
+    try {
+      const health = await pingWorkbench(target.address);
+      const token = health.authRequired
+        ? await storage(() => SecureSession.getToken(target)).catch(() => null)
+        : null;
+      if (health.authRequired && !token) {
+        setAvailableUpdate(null);
+        setUpdatePhase('idle');
+        setUpdateNotice('请先登录一个工作台后再检查更新');
+        return;
+      }
+      const res = await checkWorkbenchUpdate(
+        target.address,
+        reqPath =>
+          clientRequest(target.address, reqPath, {
+            headers: {
+              ...(token ? { Authorization: 'Bearer ' + token } : {}),
+              'X-DuolaWork-Client': 'mobile-app'
+            },
+            signal: AbortSignal.timeout(8_000)
+          }),
+        installedApp
+      );
+      if (res.status === 'available') {
+        setAvailableUpdate(res.update);
+        setUpdateDismissed(false);
+        setUpdateNotice('');
+      } else {
+        setAvailableUpdate(null);
+        setUpdateNotice(`当前已是最新版本 (v${installedApp.versionName})`);
+      }
+      setUpdatePhase('idle');
+    } catch (cause) {
+      setUpdatePhase('idle');
+      setUpdateNotice((cause as Error).message || '检查更新失败，请稍后重试');
+    }
+  };
+
+  const renderUpdateBanner = (variant: 'banner' | 'card') => {
+    if (!availableUpdate) return null;
+    const sizeLabel = formatApkSize(availableUpdate.sizeBytes);
+    const downloading = updatePhase === 'downloading';
+    const installing = updatePhase === 'installing';
+    const actionLabel = downloading
+      ? `下载中 ${updateProgress}%`
+      : installing
+        ? '正在准备安装…'
+        : updatePhase === 'permission_required'
+          ? '继续安装'
+          : '立即更新';
+    return (
+      <section
+        className={variant === 'banner' ? 'native-update-banner' : 'connect-card connect-update-card'}
+        aria-label="应用更新提示"
+      >
+        <div className="update-banner-head">
+          <div className="update-banner-title">
+            <strong>发现新版本 v{availableUpdate.versionName}</strong>
+            {sizeLabel && <span className="update-banner-size">{sizeLabel}</span>}
+          </div>
+          <div className="update-banner-actions">
+            {!availableUpdate.mandatory && !downloading && !installing && (
+              <button type="button" className="update-btn-secondary" onClick={handleDismissUpdate}>
+                稍后
+              </button>
+            )}
+            <button
+              type="button"
+              className="update-btn-primary"
+              disabled={downloading || installing}
+              onClick={handleUpdateAction}
+            >
+              {actionLabel}
+            </button>
+          </div>
+        </div>
+        {availableUpdate.notes && <p className="update-banner-notes">{availableUpdate.notes}</p>}
+        {downloading && (
+          <div
+            className="update-progress"
+            role="progressbar"
+            aria-valuenow={updateProgress}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div style={{ width: `${updateProgress}%` }} />
+          </div>
+        )}
+        {updateNotice && <p className="update-banner-notice">{updateNotice}</p>}
+      </section>
+    );
+  };
+
   const foreground = (isActive: boolean) => {
+    if (isActive && updatePhaseRef.current === 'permission_required') {
+      void canInstallPackages().then(granted => {
+        if (granted) setUpdateNotice('安装权限已就绪，点击「继续安装」完成升级');
+      });
+    }
     const current = transport.current;
     if (!current) return;
     if (!isActive) current.pause();
@@ -471,8 +687,23 @@ function MobileShell() {
           <button type="button" onClick={reader ? handleBack : () => returnToProfiles()}>
             {reader ? '返回工作台' : '切换工作台'}
           </button>
-          <span title={active.name}>{active.name}</span>
+          <div className="native-workbench-nav-side">
+            {availableUpdate && updateDismissed && !availableUpdate.mandatory && (
+              <button
+                type="button"
+                className="native-update-pill"
+                onClick={() => {
+                  setUpdateDismissed(false);
+                  setUpdateNotice('');
+                }}
+              >
+                新版本 v{availableUpdate.versionName}
+              </button>
+            )}
+            <span title={active.name}>{active.name}</span>
+          </div>
         </nav>
+        {availableUpdate && (!updateDismissed || availableUpdate.mandatory) && renderUpdateBanner('banner')}
         {reconnecting && (
           <div role="status" className="native-reconnect">
             <span>网络暂时中断，恢复后将自动重连</span>
@@ -730,6 +961,7 @@ function MobileShell() {
       ) : hasSavedProfiles ? (
         <>
           <h1>我的工作台</h1>
+          {availableUpdate && renderUpdateBanner('card')}
           <ul className="connect-list">
             {profiles!.map(profile => (
               <li key={profile.id}>
@@ -881,6 +1113,22 @@ function MobileShell() {
                 </button>
               </div>
             </form>
+          )}
+          <footer className="connect-version-footer">
+            <span>DuolaWork v{installedApp?.versionName ?? '3.0.3'}</span>
+            <button
+              type="button"
+              className="connect-text-link"
+              disabled={busy || updatePhase === 'checking' || updatePhase === 'downloading'}
+              onClick={() => void handleManualUpdateCheck()}
+            >
+              {updatePhase === 'checking' ? '检查中…' : '检查更新'}
+            </button>
+          </footer>
+          {updateNotice && !availableUpdate && (
+            <p role="status" className="connect-feedback">
+              {updateNotice}
+            </p>
           )}
         </>
       ) : (

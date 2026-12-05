@@ -5,5 +5,6 @@ final class MainViewController: CAPBridgeViewController {
         super.capacitorDidLoad()
         bridge?.registerPluginInstance(SecureSessionPlugin())
         bridge?.registerPluginInstance(QrScannerPlugin())
+        bridge?.registerPluginInstance(AppUpdaterPlugin())
     }
 }
