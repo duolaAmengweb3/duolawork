@@ -5,6 +5,8 @@ import type { MobileStatus } from '../shared/notification-types.js';
 import { getWorkMateStage } from './workmate-workspace.js';
 import { parseRemoteObserver } from './drivers/remote-observation.js';
 import { acceptsRemoteObserver } from '../shared/types.js';
+import { buildMobilePairUrl, normalizeLoginCode, normalizeWorkbenchAddress } from '../shared/mobile-pairing.js';
+import { buildQrPathData } from '../shared/qr-svg.js';
 import { parseOutcome } from './task-outcomes.js';
 import dns from 'node:dns/promises';
 import net from 'node:net';
@@ -1429,6 +1431,7 @@ export class DuolaWorkApp {
           version: this.buildInfo.version || '2.0.0',
           buildId: this.buildInfo.id,
           builtAt: this.buildInfo.builtAt ?? null,
+          workbenchName: this.getWorkbenchName(),
           authRequired: this.auth.isAuthRequired(),
           desktopReady: this.desktopClientView.ready,
           renderedBuildId: this.desktopClientView.buildId,
@@ -1527,7 +1530,24 @@ export class DuolaWorkApp {
         const generated = this.auth.createMagicCode('login', {
           deviceName: typeof body.deviceName === 'string' ? body.deviceName : undefined
         });
-        sendJson(res, 201, generated);
+        const rawServer =
+          typeof body.server === 'string' && body.server.trim() ? body.server.trim() : reqOriginOrHost(req);
+        const qrPayload = this.buildMobilePairQrPayload(rawServer, generated.code);
+        sendJson(res, 201, { ...generated, ...qrPayload });
+        return;
+      }
+
+      if (pathname === '/api/v2/auth/magic-qr' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const code = normalizeLoginCode(typeof body.code === 'string' ? body.code : '');
+        if (!/^[A-Za-z0-9]{4,32}$/.test(code)) {
+          sendJson(res, 400, { pairUrl: '', qr: null, originError: '一次性登录码格式无效' });
+          return;
+        }
+        const rawServer =
+          typeof body.server === 'string' && body.server.trim() ? body.server.trim() : reqOriginOrHost(req);
+        const qrPayload = this.buildMobilePairQrPayload(rawServer, code);
+        sendJson(res, qrPayload.originError ? 400 : 200, qrPayload);
         return;
       }
 
@@ -3287,6 +3307,45 @@ export class DuolaWorkApp {
       });
     }
   }
+
+  private getWorkbenchName(): string {
+    const configured = this.db.getSetting<string>('workbench.name', '');
+    return String(configured || process.env.DUOLAWORK_WORKBENCH_NAME || '').trim().slice(0, 70) || 'DuolaWork';
+  }
+
+  private buildMobilePairQrPayload(
+    rawServer: string,
+    code: string
+  ): { pairUrl: string; qr: { fullSize: number; pathData: string } | null; originError: string } {
+    try {
+      const normalized = normalizeWorkbenchAddress(rawServer);
+      const host = new URL(normalized).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
+        return {
+          pairUrl: '',
+          qr: null,
+          originError: '当前是本机回环地址，手机无法直连 127.0.0.1，请填写手机可访问的公网域名或局域网 IP。'
+        };
+      }
+      const workbenchName = this.getWorkbenchName();
+      const pairUrl = buildMobilePairUrl({
+        server: normalized,
+        code,
+        name: workbenchName !== 'DuolaWork' ? workbenchName : undefined
+      });
+      return {
+        pairUrl,
+        qr: buildQrPathData(pairUrl, 4),
+        originError: ''
+      };
+    } catch (err) {
+      return {
+        pairUrl: '',
+        qr: null,
+        originError: (err as Error).message || '工作台地址格式无效'
+      };
+    }
+  }
 }
 
 function loadBuildInfoFromDisk(staticWebDir: string | null): BuildInfoMeta {
@@ -3318,6 +3377,20 @@ function loadBuildInfoFromDisk(staticWebDir: string | null): BuildInfoMeta {
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(payload));
+}
+
+function reqOriginOrHost(req: http.IncomingMessage): string {
+  const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (/^https?:\/\//i.test(rawOrigin)) return rawOrigin;
+  const rawProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const proto =
+    rawProto === 'https' || rawProto === 'http'
+      ? rawProto
+      : (req.socket as any)?.encrypted
+        ? 'https'
+        : 'http';
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  return host ? `${proto}://${host}` : '';
 }
 
 async function readRawBody(

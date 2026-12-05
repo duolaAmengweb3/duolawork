@@ -7,6 +7,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(SecureSessionPlugin.class);
+        registerPlugin(QrScannerPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

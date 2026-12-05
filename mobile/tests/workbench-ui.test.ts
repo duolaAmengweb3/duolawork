@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright';
+import { buildMobilePairUrl } from '../../src/shared/mobile-pairing.js';
 import { DuolaWorkApp } from '../../src/server/app.js';
 
 const png = await fs.readFile(new URL('../../src/web/public/brand/apple-touch-icon.png', import.meta.url));
@@ -59,10 +60,12 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     page.on('requestfailed', r => wire.push(String(r.failure()?.errorText) + ' ' + new URL(r.url()).pathname));
     let mediaAuthorization = false;
     let simulatedOutage = false;
+    let expectingExpiredPair401 = false;
     page.on('console', message => {
       if (message.type() !== 'error') return;
       const location = message.location().url;
       if (simulatedOutage && message.text().includes('ERR_INTERNET_DISCONNECTED')) return;
+      if (expectingExpiredPair401 && location.endsWith('/api/v2/auth/magic-login') && message.text().includes('401')) return;
       // The members page probes this optional desktop-only endpoint on cloud servers.
       if (location.endsWith('/api/v2/nodes/desktop-ssh') && message.text().includes('404')) return;
       problems.push(message.text() + ' (' + location + ')');
@@ -77,15 +80,32 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
       if (proof) await page.screenshot({ path: path.join(proof, label + '.png') });
     };
     await page.goto(shellOrigin);
-    const add = async (name: string, address: string) => {
-      await page.getByRole('button', { name: '＋ 添加工作台' }).click();
-      await page.getByLabel('工作台名称').fill(name);
-      await page.getByLabel('服务器地址').fill(address.replace(/^http:\/\//, '') + '/');
-      await page.getByRole('button', { name: '检测连通性' }).click();
-      await page.getByText('连接正常', { exact: false }).waitFor();
-      await page.getByRole('button', { name: '保存并连接', exact: true }).click();
-    };
-    await add('团队工作台', bases[0].url);
+    await page.getByRole('heading', { name: '连接你的 DuolaWork' }).waitFor();
+    assert.equal(await page.getByLabel('工作台名称').count(), 0);
+    assert.equal(await page.getByRole('button', { name: '检测连通性' }).count(), 0);
+    await capture('mobile-onboarding-light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await capture('mobile-onboarding-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+
+    // Expired pairing link preserves the workbench profile and falls back smoothly to password sign-in.
+    expectingExpiredPair401 = true;
+    await page.getByRole('button', { name: '粘贴配对链接', exact: true }).click();
+    await page.getByLabel('配对链接', { exact: true }).fill(
+      buildMobilePairUrl({ server: bases[0].url, code: '000000', name: '团队工作台' })
+    );
+    await page.getByRole('button', { name: '继续', exact: true }).click();
+    await page.getByRole('heading', { name: '登录工作台' }).waitFor();
+    await page.getByText('配对码已过期，请在电脑端刷新二维码重扫，或直接输入密码登录').waitFor();
+    expectingExpiredPair401 = false;
+
+    // Minimal manual URL entry has only one input ('工作台网址') and '继续' without name/connectivity clutter.
+    await page.getByRole('button', { name: '切换工作台', exact: true }).click();
+    await page.getByRole('button', { name: '手动输入网址连接', exact: true }).click();
+    assert.equal(await page.getByLabel('工作台名称').count(), 0);
+    assert.equal(await page.getByRole('button', { name: '检测连通性' }).count(), 0);
+    await page.getByLabel('工作台网址', { exact: true }).fill(bases[0].url.replace(/^http:\/\//, '') + '/');
+    await page.getByRole('button', { name: '继续', exact: true }).click();
     await page.getByRole('heading', { name: '登录工作台' }).waitFor();
     const stored = () => page.evaluate(() => ({
       last: localStorage.getItem('lastActiveProfileId'),
@@ -145,10 +165,16 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.equal(copy.suggestedFilename(), '回执图片.png');
     assert.deepEqual(await fs.readFile((await copy.path())!), png);
     await page.getByRole('button', { name: '切换工作台' }).click();
-    await add('本机工作台', bases[1].url);
-    await page.getByRole('button', { name: '一次性登录码', exact: true }).click();
-    await page.getByLabel('登录码', { exact: true }).fill(second.auth.createMagicCode('login').code);
-    await page.getByRole('button', { name: '登录', exact: true }).click();
+    // Pasting a valid pairing link signs into the second workbench in one step without password entry.
+    await page.getByRole('button', { name: '粘贴配对链接', exact: true }).click();
+    await page.getByLabel('配对链接', { exact: true }).fill(
+      buildMobilePairUrl({
+        server: bases[1].url,
+        code: second.auth.createMagicCode('login').code,
+        name: '本机工作台'
+      })
+    );
+    await page.getByRole('button', { name: '继续', exact: true }).click();
     await page.getByRole('heading', { name: '本机对话', level: 1 }).waitFor();
     const secondStorage = await stored();
     assert.ok(secondStorage.last && secondStorage.last !== activeStorage.last);
@@ -194,7 +220,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await page.getByRole('button', { name: '连接 本机工作台' }).waitFor();
     const mobileCode = first.auth.createMagicCode('login', { deviceName: '新设备' }).code;
     await page.getByRole('button', { name: '连接 团队工作台' }).click();
-    await page.getByRole('button', { name: '一次性登录码', exact: true }).click();
+    await page.getByRole('button', { name: '登录码', exact: true }).click();
     await page.getByLabel('登录码', { exact: true }).fill(` ${mobileCode.slice(0, 3)} - ${mobileCode.slice(3)} `);
     await page.getByRole('button', { name: '登录', exact: true }).click();
     await page.getByRole('heading', { name: '团队对话', level: 1 }).waitFor();
@@ -207,7 +233,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await page.waitForFunction(() => !localStorage.getItem('lastActiveProfileId'));
     assert.deepEqual(await stored(), { last: null, tokens: 1 });
 
-    await page.getByRole('button', { name: '管理员密码', exact: true }).click();
+    await page.getByRole('button', { name: '密码登录', exact: true }).click();
     await password.fill('portable-fixture-passphrase');
     await page.getByRole('button', { name: '登录', exact: true }).click();
     await page.getByRole('button', { name: '切换工作台' }).waitFor();
@@ -226,6 +252,11 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
 
     await page.getByRole('button', { name: '切换工作台' }).click();
     await page.getByRole('button', { name: '编辑 团队工作台' }).click();
+    await page.getByLabel('工作台名称').fill('团队工作台改名');
+    await page.getByRole('button', { name: '保存并连接', exact: true }).click();
+    await page.getByRole('heading', { name: '团队对话', level: 1 }).waitFor();
+    await page.getByRole('button', { name: '切换工作台' }).click();
+    await page.getByRole('button', { name: '编辑 团队工作台改名' }).click();
     await page.getByRole('button', { name: '移除工作台' }).click();
     await page.getByRole('button', { name: '连接 本机工作台' }).waitFor();
     assert.deepEqual(await stored(), { last: null, tokens: 1 });

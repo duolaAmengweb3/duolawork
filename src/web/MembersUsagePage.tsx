@@ -1,5 +1,5 @@
 import { useViewCache, useViewData } from './view-cache.js';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Copy,
@@ -7,6 +7,7 @@ import {
   LogOut,
   MessageSquare,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   Server,
@@ -166,6 +167,63 @@ export function MembersUsagePage({
   const [sshHost, setSshHost] = useState('');
   const [sshPort, setSshPort] = useState('18780');
   const [loginMagicInfo, setLoginMagicInfo] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [mobilePairPayload, setMobilePairPayload] = useState<{
+    pairUrl: string;
+    qr: { fullSize: number; pathData: string } | null;
+    originError: string;
+  } | null>(null);
+  const lastQrRequestRef = useRef<{ code: string; server: string }>({ code: '', server: '' });
+  const [pairAddressOverride, setPairAddressOverride] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return window.localStorage.getItem('dw-mobile-pair-origin') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [pairNow, setPairNow] = useState<number>(Date.now);
+  useEffect(() => {
+    if (!loginMagicInfo) return;
+    setPairNow(Date.now());
+    const timer = setInterval(() => setPairNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [loginMagicInfo]);
+  useEffect(() => {
+    const code = loginMagicInfo?.code;
+    if (!code) return;
+    const server = pairAddressOverride.trim() || (typeof window !== 'undefined' ? window.location.origin : '');
+    if (lastQrRequestRef.current.code === code && lastQrRequestRef.current.server === server) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void fetch('/api/v2/auth/magic-qr', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, server }),
+        signal: controller.signal
+      })
+        .then(async (res) => (await res.json().catch(() => null)) as {
+          pairUrl?: string;
+          qr?: { fullSize: number; pathData: string } | null;
+          originError?: string;
+        } | null)
+        .then((data) => {
+          if (controller.signal.aborted || !data) return;
+          lastQrRequestRef.current = { code, server };
+          setMobilePairPayload({
+            pairUrl: typeof data.pairUrl === 'string' ? data.pairUrl : '',
+            qr: data.qr ?? null,
+            originError: typeof data.originError === 'string' ? data.originError : ''
+          });
+        })
+        .catch(() => {});
+    }, 150);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [loginMagicInfo?.code, pairAddressOverride]);
   const [query, setQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'attention'>('all');
   const [showAdd, setShowAdd] = useState<boolean>(false);
@@ -392,16 +450,30 @@ export function MembersUsagePage({
   };
 
   const handleGenerateLoginCode = async () => {
+    const server = pairAddressOverride.trim() || (typeof window !== 'undefined' ? window.location.origin : '');
     const res = await fetch('/api/v2/auth/magic-code', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceName: L('移动端/新设备', 'Mobile / New Device') })
+      body: JSON.stringify({ deviceName: L('手机端', 'Mobile App'), server })
     });
     if (!res.ok) return;
     const data = await res.json();
+    lastQrRequestRef.current = { code: data.code, server };
     setLoginMagicInfo({ code: data.code, expiresAt: data.expiresAt });
-    toast.success(L('已生成新设备一次性登录码', 'Generated one-time login code'));
+    setMobilePairPayload({
+      pairUrl: typeof data.pairUrl === 'string' ? data.pairUrl : '',
+      qr: data.qr ?? null,
+      originError: typeof data.originError === 'string' ? data.originError : ''
+    });
+    setPairNow(Date.now());
+    toast.success(L('已生成手机连接二维码', 'Generated mobile pairing QR code'));
   };
+
+  const isLoopbackOrigin =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === '127.0.0.1' ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '[::1]');
 
   const handleRevokeSession = async (sessionId: string) => {
     const res = await fetch(`/api/v2/auth/sessions/${encodeURIComponent(sessionId)}`, {
@@ -1264,7 +1336,8 @@ export function MembersUsagePage({
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <Button variant="outline" size="xs" onClick={() => void handleGenerateLoginCode()}>
-                    <span>{L('手机登录码', 'Mobile Code')}</span>
+                    <QrCode size={12} />
+                    <span>{L('连接手机', 'Connect Phone')}</span>
                   </Button>
                   {onLogout && (
                     <Button
@@ -1280,14 +1353,127 @@ export function MembersUsagePage({
                 </div>
               </FrameHeader>
               <FramePanel className="overflow-hidden p-0">
-                {loginMagicInfo && (
-                  <div className="border-b border-border bg-info/6 px-4 py-2.5 text-xs">
-                    {L('一次性登录码（5 分钟有效）：', 'One-time code (5 min TTL): ')}
-                    <strong className="ml-1 font-mono text-sm text-foreground">
-                      {loginMagicInfo.code}
-                    </strong>
-                  </div>
-                )}
+                {loginMagicInfo && (() => {
+                  const remainingSec = Math.max(0, Math.floor((Date.parse(loginMagicInfo.expiresAt) - pairNow) / 1000));
+                  const expired = remainingSec === 0;
+                  const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
+                  const ss = String(remainingSec % 60).padStart(2, '0');
+                  return (
+                    <div className="border-b border-border bg-info/6 px-4 py-4">
+                      <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+                        <div className="flex shrink-0 flex-col items-center">
+                          {mobilePairPayload?.qr && !expired ? (
+                            <div
+                              data-testid="mobile-pair-qr"
+                              className="rounded-xl border border-border bg-white p-2.5 shadow-sm"
+                            >
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                viewBox={`0 0 ${mobilePairPayload.qr.fullSize} ${mobilePairPayload.qr.fullSize}`}
+                                shapeRendering="crispEdges"
+                                className="h-36 w-36"
+                                role="img"
+                                aria-label={L('手机扫码连接二维码', 'Phone pairing QR code')}
+                              >
+                                <rect
+                                  width={mobilePairPayload.qr.fullSize}
+                                  height={mobilePairPayload.qr.fullSize}
+                                  fill="#ffffff"
+                                />
+                                <path d={mobilePairPayload.qr.pathData} fill="#111827" />
+                              </svg>
+                            </div>
+                          ) : (
+                            <div className="flex h-40 w-40 items-center justify-center rounded-xl border border-dashed border-border bg-background px-3 text-center text-[11px] text-muted-foreground">
+                              {expired
+                                ? L('二维码已过期，请点击刷新', 'QR code expired. Refresh to generate a new one.')
+                                : L('请先填写手机可访问的地址', 'Enter a reachable server address first.')}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-2.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="font-medium text-foreground">
+                              {L('打开手机版 DuolaWork → 点击「扫一扫登录」', 'Open DuolaWork mobile → Tap "Scan to Sign In"')}
+                            </div>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => {
+                                setLoginMagicInfo(null);
+                                setMobilePairPayload(null);
+                                lastQrRequestRef.current = { code: '', server: '' };
+                              }}
+                              aria-label={L('关闭二维码面板', 'Close pairing panel')}
+                            >
+                              <X size={12} />
+                            </Button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant={expired ? 'warning' : 'secondary'} size="sm">
+                              {expired
+                                ? L('已失效', 'Expired')
+                                : L(`剩余有效时间 ${mm}:${ss}`, `Expires in ${mm}:${ss}`)}
+                            </Badge>
+                            <Button variant="outline" size="xs" onClick={() => void handleGenerateLoginCode()}>
+                              <RefreshCw size={11} />
+                              <span>{L('刷新二维码', 'Refresh QR')}</span>
+                            </Button>
+                            {mobilePairPayload?.pairUrl && !expired && (
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(mobilePairPayload.pairUrl);
+                                  toast.success(L('已复制配对链接，可在手机上直接粘贴', 'Copied pairing link'));
+                                }}
+                              >
+                                <Copy size={11} />
+                                <span>{L('复制配对链接', 'Copy Pairing Link')}</span>
+                              </Button>
+                            )}
+                          </div>
+
+                          {(isLoopbackOrigin || Boolean(pairAddressOverride) || Boolean(mobilePairPayload?.originError)) && (
+                            <div className="space-y-1">
+                              <label className="block text-[11px] text-muted-foreground">
+                                {L('手机可访问的工作台网址（如 https://work.manyaitool.com 或局域网 IP）', 'Reachable workbench URL for phone')}
+                                <Input
+                                  nativeInput
+                                  className="mt-1 h-8 text-xs"
+                                  placeholder="https://work.example.com"
+                                  value={pairAddressOverride}
+                                  onChange={(event) => {
+                                    const next = event.target.value;
+                                    setPairAddressOverride(next);
+                                    try {
+                                      if (next.trim()) window.localStorage.setItem('dw-mobile-pair-origin', next.trim());
+                                      else window.localStorage.removeItem('dw-mobile-pair-origin');
+                                    } catch { /* ignore */ }
+                                  }}
+                                />
+                              </label>
+                              {mobilePairPayload?.originError && (
+                                <div className="text-[11px] text-destructive-foreground">
+                                  {mobilePairPayload.originError}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="text-[11.5px] text-muted-foreground">
+                            {L('一次性登录码（5 分钟有效）：', 'One-time code (5 min TTL): ')}
+                            <strong className="ml-1 font-mono text-xs text-foreground">
+                              {loginMagicInfo.code}
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
                 {sessions.length === 0 ? (
                   <div className="px-4 py-7 text-center text-xs text-muted-foreground">
                     {L('暂无其他活跃设备会话。', 'No other active device sessions.')}

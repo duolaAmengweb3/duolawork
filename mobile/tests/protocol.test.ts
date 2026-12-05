@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeLoginCode, normalizeWorkbenchAddress, readSessionStatus } from '../src/connection.js';
+import { buildMobilePairUrl } from '../../src/shared/mobile-pairing.js';
+import { normalizeLoginCode, normalizeWorkbenchAddress, parseMobilePairInput, readSessionStatus } from '../src/connection.js';
 import { SseParser, makeEventSource } from '../src/sse.js';
 
 test('Only HTTPS and private-network HTTP workstation origins are accepted', () => {
@@ -28,6 +29,23 @@ test('Only explicit session rejection is treated as invalid, and code separators
   await assert.rejects(readSessionStatus(Response.json({ authenticated: false }, { status: 503 })));
   await assert.rejects(readSessionStatus(Response.json({ error: 'maintenance' })));
   assert.equal(normalizeLoginCode(' 12- 34\t-56 '), '123456');
+
+  const pairUri = buildMobilePairUrl({ server: 'https://work.example.com/', code: ' 83-92 01 ', name: '我的团队' });
+  assert.deepEqual(parseMobilePairInput(pairUri), {
+    kind: 'pair',
+    address: 'https://work.example.com',
+    code: '839201',
+    name: '我的团队'
+  });
+  assert.deepEqual(parseMobilePairInput('work.example.com'), {
+    kind: 'address',
+    address: 'https://work.example.com'
+  });
+  for (const bad of ['duolawork://wrong?server=https://work.example.com&code=123456',
+    'duolawork://connect?server=http://work.example.com&code=123456',
+    'duolawork://connect?server=https://work.example.com&code=bad!']) {
+    assert.throws(() => parseMobilePairInput(bad), Error, bad);
+  }
 });
 
 test('SSE handles split CRLF, multiline data, named events, comments, ID resets and reconnect hints', () => {
