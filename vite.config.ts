@@ -10,6 +10,7 @@ export default defineConfig({
   root: path.join(rootDir, 'src/web'),
   publicDir: path.join(rootDir, 'src/web/public'),
   plugins: [react(), tailwindcss()],
+  define: { __DW_NATIVE_SHELL__: 'false' },
   build: {
     outDir: path.join(rootDir, 'dist/web'),
     emptyOutDir: true,

@@ -104,6 +104,8 @@ const upgradeLabels = {
   rolled_back: ['已回滚', 'Rolled back'], failed: ['更新失败', 'Update failed']
 };
 
+declare const __DW_NATIVE_SHELL__: boolean;
+
 export function MembersUsagePage({
   members,
   nodes = [],
@@ -258,7 +260,7 @@ export function MembersUsagePage({
     void readQuotas().catch(() => {});
     void loadSessions().catch(report);
     void refreshKeepalive(false);
-    void loadDiscover();
+    if (!__DW_NATIVE_SHELL__) void loadDiscover();
     const timer = window.setInterval(() => {
       if (!document.hidden) void loadUsage(true).catch(report);
     }, 15000);
@@ -703,7 +705,7 @@ export function MembersUsagePage({
         )}
 
         {/* BYOS Auto-Discovery (3-minute local CLI onboarding) */}
-        <Frame data-testid="byos-discovery-card">
+        {!__DW_NATIVE_SHELL__ && <Frame data-testid="byos-discovery-card">
           <FrameHeader className="flex-row items-center justify-between gap-3 px-4 py-3">
             <div>
               <FrameTitle className="flex items-center gap-1.5 text-[13px]">
@@ -823,7 +825,7 @@ export function MembersUsagePage({
               </div>
             )}
           </FramePanel>
-        </Frame>
+        </Frame>}
 
         {/* Bento KPI Overview (Coss Frame + Tremor CategoryBar) */}
         <Frame>

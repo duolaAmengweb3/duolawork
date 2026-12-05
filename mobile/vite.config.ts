@@ -11,12 +11,13 @@ const gradle = fs.readFileSync(
   'utf8'
 );
 const versionCodeMatch = gradle.match(/^\s*versionCode\s+(\d+)/m);
-const versionCode = versionCodeMatch ? Number(versionCodeMatch[1]) : 6;
-const versionName = String(pkg.version || '3.0.5');
+const versionCode = versionCodeMatch ? Number(versionCodeMatch[1]) : 7;
+const versionName = String(pkg.version || '3.1.0');
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   define: {
+    __DW_NATIVE_SHELL__: 'true',
     __DW_MOBILE_VERSION_NAME__: JSON.stringify(versionName),
     __DW_MOBILE_VERSION_CODE__: versionCode
   },

@@ -133,6 +133,20 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await page.getByRole('heading', { name: '团队对话', level: 1 }).waitFor();
     assert.equal(first.auth.listSessions()[0].id, activeSession.id);
     assert.equal(await page.locator('.comm-header h1').evaluate(el => getComputedStyle(el.parentElement!).display), 'flex');
+    assert.equal(await page.locator('.native-workbench-nav').count(), 0);
+    assert.equal(await page.locator('.comm-header').evaluate(el => el.getBoundingClientRect().height), 56);
+    const composerBounds = await page.locator('.chat-composer').boundingBox();
+    assert.ok(composerBounds && composerBounds.height <= 64);
+    await page.getByRole('button', { name: '对话工具', exact: true }).click();
+    const sheet = page.getByRole('dialog', { name: '对话工具' });
+    await sheet.getByRole('button', { name: '拍照' }).waitFor();
+    await sheet.getByRole('button', { name: '切换对接成员' }).click();
+    await sheet.getByLabel('选择对接成员').waitFor();
+    await capture('mobile-tools');
+    await sheet.getByRole('button', { name: '关闭对话工具' }).click();
+    await page.getByRole('button', { name: '打开侧边导航' }).click();
+    assert.equal(await page.getByTestId('sidebar-connect-phone-btn').count(), 0);
+    await page.locator('.mobile-sidebar-backdrop').click({ position: { x: 370, y: 170 } });
     const composer = page.locator('.chat-composer textarea');
     await composer.fill('请验证手机端的实时对话');
     simulatedOutage = true;
@@ -167,6 +181,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     const copy = await download;
     assert.equal(copy.suggestedFilename(), '回执图片.png');
     assert.deepEqual(await fs.readFile((await copy.path())!), png);
+    await page.getByRole('button', { name: '打开侧边导航' }).click();
     await page.getByRole('button', { name: '切换工作台' }).click();
     // Pasting a valid pairing link signs into the second workbench in one step without password entry.
     await page.getByRole('button', { name: '粘贴配对链接', exact: true }).click();
@@ -183,6 +198,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.ok(secondStorage.last && secondStorage.last !== activeStorage.last);
     assert.equal(secondStorage.tokens, 2);
     assert.equal(await page.getByText('移动端实时回传通过', { exact: true }).count(), 0);
+    await page.getByRole('button', { name: '打开侧边导航' }).click();
     await page.getByRole('button', { name: '切换工作台' }).click();
     await capture('mobile-workbenches');
     await page.getByRole('button', { name: '连接 团队工作台' }).click();
@@ -239,7 +255,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await page.getByRole('button', { name: '密码登录', exact: true }).click();
     await password.fill('portable-fixture-passphrase');
     await page.getByRole('button', { name: '登录', exact: true }).click();
-    await page.locator('.native-workbench-nav').getByRole('button', { name: '切换工作台' }).waitFor();
+    await page.getByRole('button', { name: '打开侧边导航' }).waitFor();
     assert.deepEqual(await stored(), bothSaved);
 
     // Revoke while the app is closed, so cold start learns of it from auth/status.
@@ -251,13 +267,15 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.deepEqual(await stored(), { last: null, tokens: 1 });
     await password.fill('portable-fixture-passphrase');
     await page.getByRole('button', { name: '登录', exact: true }).click();
-    await page.locator('.native-workbench-nav').getByRole('button', { name: '切换工作台' }).waitFor();
+    await page.getByRole('button', { name: '打开侧边导航' }).waitFor();
 
+    await page.getByRole('button', { name: '打开侧边导航' }).click();
     await page.getByRole('button', { name: '切换工作台' }).click();
     await page.getByRole('button', { name: '编辑 团队工作台' }).click();
     await page.getByLabel('工作台名称').fill('团队工作台改名');
     await page.getByRole('button', { name: '保存并连接', exact: true }).click();
     await page.getByRole('heading', { name: '团队对话', level: 1 }).waitFor();
+    await page.getByRole('button', { name: '打开侧边导航' }).click();
     await page.getByRole('button', { name: '切换工作台' }).click();
     await page.getByRole('button', { name: '编辑 团队工作台改名' }).click();
     await page.getByRole('button', { name: '移除工作台' }).click();
@@ -400,10 +418,13 @@ test('390×844 mobile shell checks for updates, dismisses to nav pill across rel
     if (proof) await page.screenshot({ path: path.join(proof, 'mobile-update-banner.png') });
 
     await page.getByRole('button', { name: '稍后', exact: true }).click();
+    await page.getByRole('button', { name: '打开侧边导航' }).click();
     await page.getByRole('button', { name: '新版本 v9.9.9' }).waitFor();
     await page.reload();
+    await page.getByRole('button', { name: '打开侧边导航' }).click();
     await page.getByRole('button', { name: '新版本 v9.9.9' }).waitFor();
     await page.getByRole('button', { name: '新版本 v9.9.9' }).click();
+    await page.locator('.mobile-sidebar-backdrop').click({ position: { x: 370, y: 170 } });
     await page.getByText('发现新版本 v9.9.9').waitFor();
 
     expireShownTicket = false;
@@ -413,9 +434,17 @@ test('390×844 mobile shell checks for updates, dismisses to nav pill across rel
     assert.equal(dl.suggestedFilename(), 'DuolaWork-android-9.9.9.apk');
     assert.deepEqual(await fs.readFile((await dl.path())!), fixtureApk);
 
+    const manifestFile = path.join(androidDir, 'latest.json');
+    const updatedManifest = JSON.parse(await fs.readFile(manifestFile, 'utf8'));
+    await fs.writeFile(manifestFile, JSON.stringify({ ...updatedManifest, versionCode: 1000, versionName: '9.9.10' }));
+    await page.clock.setSystemTime(new Date(Date.now() + 6 * 60 * 60_000 + 1000));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.getByText('发现新版本 v9.9.10').waitFor();
+
+    await page.getByRole('button', { name: '打开侧边导航' }).click();
     await page.getByRole('button', { name: '切换工作台', exact: true }).click();
     await page.getByRole('button', { name: '检查更新', exact: true }).click();
-    await page.getByText('发现新版本 v9.9.9').waitFor();
+    await page.getByText('发现新版本 v9.9.10').waitFor();
 
     await fs.rm(path.join(androidDir, 'latest.json'));
     await page.getByRole('button', { name: '检查更新', exact: true }).click();

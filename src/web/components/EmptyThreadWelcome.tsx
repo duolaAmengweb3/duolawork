@@ -4,6 +4,8 @@ import type { MemberRecord } from '../../shared/types.js';
 import { AgentAvatar, BrandLogo } from '../AgentAvatar.js';
 import { useI18n } from '../lib/i18n.js';
 
+declare const __DW_NATIVE_SHELL__: boolean;
+
 export function EmptyThreadWelcome({
   threadTitle,
   owner,
@@ -27,7 +29,15 @@ export function EmptyThreadWelcome({
   onBindFolder: () => void;
   onOpenDiscovery: () => void;
 }): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, L } = useI18n();
+
+  if (__DW_NATIVE_SHELL__) return (
+    <div data-testid="empty-thread-welcome" className="mobile-empty-thread">
+      <AgentAvatar name={ownerName} platformId={owner?.platformId} status={owner?.status} />
+      <h2>{L('跟', 'Start a conversation with ')}{ownerName}{L(' 聊聊', '')}</h2>
+      <button type="button" onClick={onPickScheduleScenario}><Clock size={16} />{L('设置定时任务', 'Schedule a task')}</button>
+    </div>
+  );
 
   const scenarios = [
     {

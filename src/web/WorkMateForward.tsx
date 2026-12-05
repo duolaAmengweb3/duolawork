@@ -3,6 +3,8 @@ import { ArrowUpRight } from 'lucide-react';
 import type { ThreadMessageRecord, WorkMateFlowMode } from '../shared/types.js';
 import { useI18n } from './lib/i18n.js';
 
+declare const __DW_NATIVE_SHELL__: boolean;
+
 export function WorkMateForward({ message, targets }: { message: ThreadMessageRecord; targets: Array<{ id: string; title: string }> }) {
   const { L } = useI18n();
   const [open, setOpen] = useState(false);
@@ -35,8 +37,9 @@ export function WorkMateForward({ message, targets }: { message: ThreadMessageRe
   }
   return <div className="workmate-forward">
     <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-expanded={open}
+      {...(__DW_NATIVE_SHELL__ ? { 'aria-label': L('转发', 'Forward') } : {})}
       onClick={() => { setOpen(value => !value); setStatus(''); }}>
-      <ArrowUpRight size={13} />{L('转发', 'Forward')}
+      <ArrowUpRight size={13} />{!__DW_NATIVE_SHELL__ && L('转发', 'Forward')}
     </button>
     {open && <form className="workmate-form" onSubmit={event => { event.preventDefault(); void send('queue'); }}>
       <fieldset className="workmate-options"><legend>{L('转给', 'Send to')}</legend>

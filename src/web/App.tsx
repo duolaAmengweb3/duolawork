@@ -315,18 +315,26 @@ function ComposerImage({ source, name }: { source: string; name: string }) {
   return <img src={useWorkbenchMedia(source)} alt={name} />;
 }
 
-export function App(): React.JSX.Element {
+export function App(props: { mobileSidebarFooter?: React.ReactNode }): React.JSX.Element {
   const [session, setSession] = useState(0);
   const cache = useMemo(() => new ViewCache(), [session]);
   const reset = useCallback(() => setSession(n => n + 1), []);
-  return <ViewCacheContext.Provider value={cache}><Workbench key={session} resetSession={reset}/></ViewCacheContext.Provider>;
+  return <ViewCacheContext.Provider value={cache}><Workbench key={session} resetSession={reset} {...(__DW_NATIVE_SHELL__ ? props : {})}/></ViewCacheContext.Provider>;
 }
 
 const threadUrl = (id: string) => '/api/v2/threads/'+encodeURIComponent(id);
 type ThreadView = {messages: ThreadMessageRecord[]};
 type DocumentView = {artifact: ArtifactRecord; versions: ArtifactVersionRecord[]};
 
-function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Element {
+declare const __DW_NATIVE_SHELL__: boolean;
+
+function closeComposerTools(button: HTMLElement) {
+  button.closest('dialog')?.close();
+}
+
+function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: React.ReactNode }): React.JSX.Element {
+  const { resetSession } = props;
+  const ComposerTools = __DW_NATIVE_SHELL__ ? 'dialog' : 'div';
   const views = useViewCache();
   const { locale, toggleLocale, t, L } = useI18n();
   const [dark, setDark] = useState<boolean>(() => {
@@ -2686,6 +2694,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
 
   const sending = Boolean(activeThreadId && sendingByThread[activeThreadId]);
   const currentOwner = activeThread ? memberById.get(activeThread.activeOwnerMemberId) : null;
+  const ownerDriver = currentOwner?.driverKind === 'remote-node' ? currentOwner.config.localDriverKind : currentOwner?.driverKind;
   const quotaRevision = messagesThreadId === activeThreadId
     ? messages.findLast(message => message.authorKind === 'agent' &&
       ['completed', 'failed', 'canceled'].includes(message.turnStatus))?.updatedAt
@@ -3224,7 +3233,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
           {t('navSchedules')}
           {tasks.length > 0 && <span>{tasks.length}</span>}
         </button>
-        <button
+        {!__DW_NATIVE_SHELL__ && <button
           type="button"
           data-testid="sidebar-connect-phone-btn"
           className="nav-home"
@@ -3235,7 +3244,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         >
           <QrCode size={17} />
           {L('连接手机', 'Connect Phone')}
-        </button>
+        </button>}
 
         <div className="sidebar-caption">
           <span>{t('sidebarThreads')}</span>
@@ -3376,6 +3385,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
         </div>
 
         <div className="sidebar-footer">
+          {__DW_NATIVE_SHELL__ && props.mobileSidebarFooter}
           <button type="button" onClick={() => setArchivesOpen((o) => !o)}>
             <span className="inline-flex items-center gap-1.5" style={{ marginLeft: 0 }}>
               {archivesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
@@ -3506,7 +3516,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 nodes={nodes}
                 authRequired={authState.authRequired}
                 onLogout={handleCloudLogout}
-                onOpenConnectPhone={() => setConnectPhoneOpen(true)}
+                onOpenConnectPhone={__DW_NATIVE_SHELL__ ? undefined : () => setConnectPhoneOpen(true)}
                 refreshingMembers={refreshingMembers}
                 onRefreshMembers={handleRefreshMembers}
                 onReloadBootstrap={() => loadBootstrap(true)}
@@ -3542,11 +3552,11 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
             <header className="comm-header">
               <div>
                 {mobileNavigation}
-                <AgentAvatar
+                {!__DW_NATIVE_SHELL__ && <AgentAvatar
                   small
                   name={currentOwner?.name || activeThread.activeOwnerMemberId}
                   platformId={currentOwner?.platformId}
-                />
+                />}
                 <div>
                   {editingThreadTitle ? (
                     <form
@@ -3586,7 +3596,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                     <span className={`inline-availability ${ownerStatusClass}`}>
                       {ownerStatusLabel}
                     </span>
-                    {showWorkspaceBinding && (
+                    {!__DW_NATIVE_SHELL__ && showWorkspaceBinding && (
                       <button
                         type="button"
                         onClick={() => void handleChooseThreadWorkspace()}
@@ -3612,7 +3622,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                     setNewTaskThreadId('');
                     setTaskModalOpen((v) => !v);
                   }}
-                  className="dw-btn dw-btn-ghost dw-btn-sm" aria-label={t('assignTask')} title={t('assignTask')}
+                  className={__DW_NATIVE_SHELL__ ? "dw-btn dw-btn-ghost dw-btn-sm thread-assign" : "dw-btn dw-btn-ghost dw-btn-sm"} aria-label={t('assignTask')} title={t('assignTask')}
                 >
                   <ListTodo size={15} />
                   <span>{t('assignTask')}</span>
@@ -3626,7 +3636,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 >
                   {showRightSpace ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
                 </button>
-                {!isPendingThreadId(activeThreadId) && <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-expanded={wakeControlsOpen}
+                {!isPendingThreadId(activeThreadId) && <button type="button" className={__DW_NATIVE_SHELL__ ? "dw-btn dw-btn-ghost dw-btn-sm thread-wake" : "dw-btn dw-btn-ghost dw-btn-sm"} aria-expanded={wakeControlsOpen}
                   aria-label={L('唤醒', 'Wake-ups')} title={L('唤醒', 'Wake-ups')}
                   onClick={() => setWakeControlsOpen(value => !value)}><Clock size={15} /><span>{L('唤醒', 'Wake-ups')}</span></button>}
               </div>
@@ -4021,11 +4031,11 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                             id={m.id} tabIndex={-1}
                             className={`chat-message ${isUser ? 'owner-message' : ''}`}
                           >
-                          <AgentAvatar
+                          {(!__DW_NATIVE_SHELL__ || !isUser) && <AgentAvatar
                             id={isUser ? 'owner' : m.authorId}
                             name={senderName}
                             platformId={authorMember?.platformId}
-                          />
+                          />}
                           <div className="message-content">
                             <header>
                               <strong>{senderName}</strong>
@@ -4347,7 +4357,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                     </div>
                   )}
 
-                  <div className="composer-recipient">
+                  {!__DW_NATIVE_SHELL__ && <div className="composer-recipient">
                     <MessageSquare size={13} />
                     <span className="composer-recipient-label">
                       {t('currentHandler', { name: currentOwner?.name || activeThread.activeOwnerMemberId })}
@@ -4355,9 +4365,9 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                     <ComposerQuota key={currentOwner?.id} member={currentOwner} revision={quotaRevision} />
                     {controlsEnabled && <PermissionPicker value={activeThread.permissionMode ?? 'full_access'} member={currentOwner}
                       onChange={mode => void setThreadPermission(activeThread.id, mode)} />}
-                  </div>
+                  </div>}
 
-                  {members.length > 0 &&
+                  {!__DW_NATIVE_SHELL__ && members.length > 0 &&
                     (() => {
                       const collapsible = members.length > 7;
                       let displayedMembers = members;
@@ -4426,8 +4436,11 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                     </div>
                   )}
 
+                  {__DW_NATIVE_SHELL__ && <button type="button" className="mobile-compose-more" aria-label={L('对话工具', 'Conversation tools')}
+                    onClick={event => event.currentTarget.form?.querySelector('dialog')?.showModal()}><Plus size={20} /></button>}
                   <textarea
                     ref={inputRef}
+                    {...(__DW_NATIVE_SHELL__ ? { rows: 1 } : {})}
                     value={activeDraft}
                     readOnly={queuedPendingSendTempId === activeThread.id}
                     onChange={(e) =>
@@ -4443,16 +4456,24 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') setOwnerMenuOpen(false);
-                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      if (!__DW_NATIVE_SHELL__ && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         void handleSendMessage();
                       }
                     }}
-                    placeholder={t('sendPlaceholder', { name: currentOwner?.name || L('负责人', 'Lead') })}
+                    placeholder={__DW_NATIVE_SHELL__ ? L('发消息…', 'Message…') : t('sendPlaceholder', { name: currentOwner?.name || L('负责人', 'Lead') })}
                   />
 
                   <div className="composer-toolbar">
-                    <div onClick={(e) => e.stopPropagation()}>
+                    <ComposerTools {...(__DW_NATIVE_SHELL__ ? {
+                      className: 'mobile-compose-sheet',
+                      'aria-label': L('对话工具', 'Conversation tools'),
+                      onClose: () => setOwnerMenuOpen(false)
+                    } : {})} onClick={(e) => e.stopPropagation()}>
+                      {__DW_NATIVE_SHELL__ && <div className="mobile-sheet-heading">
+                        <strong>{L('对话工具', 'Conversation tools')}</strong>
+                        <button type="button" aria-label={L('关闭对话工具', 'Close conversation tools')} onClick={event => closeComposerTools(event.currentTarget)}><X size={20} /></button>
+                      </div>}
                       <input
                         ref={composerImageRef}
                         type="file"
@@ -4476,24 +4497,38 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                           void uploadFilesToThreadSpace(list);
                         }}
                       />
+                      {__DW_NATIVE_SHELL__ && <>
+                        <input type="file" accept="image/*" capture="environment" hidden onChange={event => {
+                          const files = Array.from(event.target.files || []);
+                          event.target.value = '';
+                          void uploadChatImages(files);
+                        }} />
+                        <button type="button" disabled={uploadingChatImages} onClick={event => {
+                          const tools = event.currentTarget.closest('dialog');
+                          tools?.close();
+                          tools?.querySelector<HTMLInputElement>('input[capture]')?.click();
+                        }}><ImagePlus size={16} />{L('拍照', 'Take photo')}</button>
+                      </>}
                       <button
                         type="button"
                         disabled={uploadingChatImages}
-                        onClick={() => composerImageRef.current?.click()}
+                        onClick={__DW_NATIVE_SHELL__ ? event => { closeComposerTools(event.currentTarget); composerImageRef.current?.click(); } : () => composerImageRef.current?.click()}
                         className="dw-btn dw-btn-ghost dw-btn-icon"
                         aria-label={L('发送图片', 'Attach image')}
                         title={uploadingChatImages ? L('图片上传中…', 'Uploading images…') : L('添加图片到对话', 'Attach image to thread')}
                       >
                         <ImagePlus size={16} />
+                        {__DW_NATIVE_SHELL__ && L('照片', 'Photos')}
                       </button>
                       <button
                         type="button"
-                        onClick={() => composerFileRef.current?.click()}
+                        onClick={__DW_NATIVE_SHELL__ ? event => { closeComposerTools(event.currentTarget); composerFileRef.current?.click(); } : () => composerFileRef.current?.click()}
                         className="dw-btn dw-btn-ghost dw-btn-icon"
                         aria-label={L('上传文件到协作空间', 'Upload file to Collaboration Space')}
                         title={L('上传任意格式文件到资料区', 'Upload file to Materials')}
                       >
                         <Paperclip size={16} />
+                        {__DW_NATIVE_SHELL__ && L('上传文件', 'Upload files')}
                       </button>
                       <button
                         type="button"
@@ -4503,10 +4538,12 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                         title={L('切换成员', 'Switch member')}
                       >
                         <AtSign size={16} />
+                        {__DW_NATIVE_SHELL__ && L('切换成员', 'Switch agent')}
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={event => {
+                          if (__DW_NATIVE_SHELL__) closeComposerTools(event.currentTarget);
                           setSpaceOpen(true);
                           setSpaceTab('documents');
                         }}
@@ -4515,11 +4552,17 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                         title={L('打开协作资料', 'Open Collaboration Materials')}
                       >
                         <FileText size={16} />
+                        {__DW_NATIVE_SHELL__ && L('协作资料', 'Materials')}
                       </button>
+                      {__DW_NATIVE_SHELL__ && <>
+                        <button type="button" onClick={event => { closeComposerTools(event.currentTarget); setNewTaskLeadId(activeThread.activeOwnerMemberId); setNewTaskThreadId(''); setTaskModalOpen(true); }}><ListTodo size={16} />{t('assignTask')}</button>
+                        {!isPendingThreadId(activeThreadId) && <button type="button" onClick={event => { closeComposerTools(event.currentTarget); setWakeControlsOpen(value => !value); }}><Clock size={16} />{L('唤醒', 'Wake-ups')}</button>}
+                        {controlsEnabled && <PermissionPicker value={activeThread.permissionMode ?? 'full_access'} member={currentOwner} onChange={mode => void setThreadPermission(activeThread.id, mode)} />}
+                      </>}
                       {ownerMenuOpen && (
                         <div className="mention-picker" aria-label={L('选择对接成员', 'Select member')}>
                           {members.map((m) => (
-                            <button key={m.id} type="button" onClick={() => void handleSwitchOwner(m.id)}>
+                            <button key={m.id} type="button" onClick={__DW_NATIVE_SHELL__ ? event => { closeComposerTools(event.currentTarget); void handleSwitchOwner(m.id); } : () => void handleSwitchOwner(m.id)}>
                               <AgentAvatar small name={m.name} platformId={m.platformId} />
                               <span>
                                 {m.name}
@@ -4529,10 +4572,10 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                           ))}
                         </div>
                       )}
-                      {switchingThreads.has(activeThread.id) ? <small role="status">{L('正在切换成员…', 'Switching member…')}</small> : !isPendingThreadId(activeThread.id) && currentOwner && ['codex-app-server','acp-stdio','claude-cli'].includes(String(currentOwner.driverKind==='remote-node' ? currentOwner.config.localDriverKind : currentOwner.driverKind)) &&
-                        <ModelPicker key={activeThread.id+'/'+currentOwner.id} threadId={activeThread.id} memberId={currentOwner.id} perModel={(currentOwner.driverKind==='remote-node' ? currentOwner.config.localDriverKind : currentOwner.driverKind)==='acp-stdio'}/>}
+                      {switchingThreads.has(activeThread.id) ? <small role="status">{L('正在切换成员…', 'Switching member…')}</small> : !isPendingThreadId(activeThread.id) && currentOwner && ['codex-app-server','acp-stdio','claude-cli'].includes(String(ownerDriver)) &&
+                        <ModelPicker key={activeThread.id+'/'+currentOwner.id} threadId={activeThread.id} memberId={currentOwner.id} perModel={ownerDriver==='acp-stdio'}/>}
                       <small>{L('Enter 发送 · Shift + Enter 换行', 'Enter to send · Shift + Enter for new line')}</small>
-                    </div>
+                    </ComposerTools>
 
                     <div className="flex items-center gap-2">
                       {hasRunningTurn && (
@@ -4560,10 +4603,10 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                   </div>
                 </form>
 
-                <footer className="chat-bottom-note">
+                {!__DW_NATIVE_SHELL__ && <footer className="chat-bottom-note">
                   <span>{streamDisconnected ? L('正在重新连接', 'Reconnecting') : cloudMode ? L('云端工作区已同步', 'Cloud workspace synced') : L('本机工作区已同步', 'Local workspace synced')}</span>
                   <span>{L('原生 Agent 协同执行', 'Native multi-agent execution')}</span>
-                </footer>
+                </footer>}
               </section>
 
               {showRightSpace && <ColumnDivider side="space" />}
@@ -4834,19 +4877,13 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
                 {L('欢迎使用 DuolaWork 3.0', 'Welcome to DuolaWork 3.0')}
               </h2>
               <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-                {members.length === 0
-                  ? L(
-                      '先扫描并一键接入你本机已有的 Codex、Claude Code 或 Gemini 订阅，即可零配置开始多 Agent 协作。',
-                      'Auto-discover your local Codex, Claude Code, or Gemini subscriptions in one click to start multi-agent cowork.'
-                    )
-                  : L(
-                      '新建一条对话开始讨论方案、改代码、析数据，或委派负责人自动验收的定时任务。',
-                      'Start a new thread to draft specs, ship code, analyze data, or delegate lead-reviewed scheduled tasks.'
-                    )}
+                {members.length ? L('新建对话即可开始协作。', 'Start a conversation to collaborate.')
+                  : __DW_NATIVE_SHELL__ ? L('在电脑端接入成员后，就能在这里开始对话。', 'Connect an agent on your computer to start a conversation.')
+                    : L('接入本机已有的 Agent 后即可开始协作。', 'Connect an agent on this computer to collaborate.')}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5">
-              <Button
+              {!__DW_NATIVE_SHELL__ && <Button
                 size="sm"
                 variant={members.length === 0 ? 'default' : 'outline'}
                 onClick={() => setViewMode('members')}
@@ -4854,7 +4891,7 @@ function Workbench({resetSession}: {resetSession: () => void}): React.JSX.Elemen
               >
                 <Sparkles size={14} />
                 <span>{t('discoverShortcutBtn')}</span>
-              </Button>
+              </Button>}
               {members.length > 0 && (
                 <Button
                   size="sm"

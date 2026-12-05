@@ -53,12 +53,16 @@ export default function MobileControl({ open }: { open: (target: MobileTarget) =
     };
   }, []);
 
+  const turns = status?.turns ?? 0;
+  const pending = status?.pending ?? 0;
+  if (!turns && !pending) return null;
+  const actions = [
+    { count: turns, target: status?.running, label: L('项正在运行', 'running') },
+    { count: pending, target: status?.confirmation, label: L('项待确认', 'pending') }
+  ];
   return <div className="mobile-control" aria-label={L('工作台状态', 'Workbench status')} data-testid="mobile-control">
-    <button type="button" disabled={!status?.running} onClick={() => open(status!.running!)}>
-      {L(`${status?.nodes ?? 0} 节点 · ${status?.turns ?? 0} 运行`, `${status?.nodes ?? 0} nodes · ${status?.turns ?? 0} running`)}
-    </button>
-    <button type="button" disabled={!status?.confirmation} onClick={() => open(status!.confirmation!)}>
-      {L(`${status?.pending ?? 0} 项待确认`, `${status?.pending ?? 0} pending`)}
-    </button>
+    {actions.map(({ count, target, label }) => count > 0 && (
+      <button key={label} type="button" disabled={!target} onClick={() => target && open(target)}>{count} {label}</button>
+    ))}
   </div>;
 }

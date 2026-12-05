@@ -255,7 +255,7 @@ test('Mobile cloud session jumps to cards, queues a message and revokes devices;
     const status = page.getByTestId('mobile-control');
     const pending = status.getByRole('button', { name: '1 项待确认' });
     await pending.waitFor();
-    await status.getByRole('button', { name: '1 节点 · 1 运行' }).waitFor();
+    await status.getByRole('button', { name: '1 项正在运行' }).waitFor();
     await pending.click();
     await page.getByRole('heading', { name: '手机待确认对话', level: 1 }).waitFor();
     const approval = page.getByTestId('turn-approval');

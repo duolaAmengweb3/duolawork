@@ -7,6 +7,7 @@ import { Preferences } from '@capacitor/preferences';
 import type { PopoutTarget } from '../../src/web/lib/popout.js';
 import {
   clientRequest,
+  isPrivateWorkbenchHost,
   normalizeLoginCode,
   normalizeWorkbenchAddress,
   parseMobilePairInput,
@@ -42,6 +43,7 @@ const Reader = React.lazy(() => import('../../src/web/DocumentPopoutView.js').th
 const profileKey = 'workbench-profiles-v1';
 const lastProfileKey = 'lastActiveProfileId';
 const dismissedUpdateKey = 'dismissed-update-version-code-v1';
+const updateCheckInterval = 6 * 60 * 60_000;
 const native = Capacitor.isNativePlatform();
 const expiredMessage = '此工作台的登录已失效，请重新登录';
 
@@ -122,7 +124,7 @@ function MobileShell() {
   const [updatePhase, setUpdatePhase] = useState<'idle' | 'checking' | 'downloading' | 'installing' | 'permission_required'>('idle');
   const [updateProgress, setUpdateProgress] = useState(0);
   const [updateNotice, setUpdateNotice] = useState('');
-  const updateCheckTargetRef = useRef('');
+  const lastUpdateCheck = useRef<{ target: string; at: number } | null>(null);
   const updateActionLockRef = useRef(false);
   const updatePhaseRef = useRef(updatePhase);
   updatePhaseRef.current = updatePhase;
@@ -178,7 +180,7 @@ function MobileShell() {
     setReconnecting(false);
     setOfflineReason(null);
     setError('');
-    updateCheckTargetRef.current = '';
+    lastUpdateCheck.current = null;
     updateActionLockRef.current = false;
     setAvailableUpdate(null);
     setUpdateDismissed(false);
@@ -484,15 +486,22 @@ function MobileShell() {
   useEffect(() => {
     if (!active || !installedApp || reconnecting) return;
     const targetKey = `${active.id}:${active.address}`;
-    if (updateCheckTargetRef.current === targetKey) return;
-    updateCheckTargetRef.current = targetKey;
-    void (async () => {
+    const lifetime = new AbortController();
+    let checking = false;
+    const check = async () => {
+      const last = lastUpdateCheck.current;
+      if (checking || document.hidden || !navigator.onLine || updateActionLockRef.current ||
+          (last?.target === targetKey && Date.now() - last.at < updateCheckInterval)) return;
+      checking = true;
       try {
         const [result, dismissedRaw] = await Promise.all([
-          checkWorkbenchUpdate(active.address, path => window.fetch(path, { signal: AbortSignal.timeout(8_000) }), installedApp),
+          checkWorkbenchUpdate(active.address, path => window.fetch(path, {
+            signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)])
+          }), installedApp),
           readPreference(dismissedUpdateKey)
         ]);
-        if (updateCheckTargetRef.current !== targetKey) return;
+        if (lifetime.signal.aborted || updateActionLockRef.current || updatePhaseRef.current === 'permission_required') return;
+        lastUpdateCheck.current = { target: targetKey, at: Date.now() };
         if (result.status === 'available') {
           setAvailableUpdate(result.update);
           setUpdateDismissed(!result.update.mandatory && dismissedRaw === String(result.update.versionCode));
@@ -504,9 +513,19 @@ function MobileShell() {
           setUpdateDismissed(false);
         }
       } catch {
-        if (updateCheckTargetRef.current === targetKey) updateCheckTargetRef.current = '';
+        // A temporary connection failure leaves the next foreground check eligible.
+      } finally {
+        checking = false;
       }
-    })();
+    };
+    void check();
+    const timer = setInterval(check, updateCheckInterval);
+    window.addEventListener('dw-update-foreground', check);
+    return () => {
+      lifetime.abort();
+      clearInterval(timer);
+      window.removeEventListener('dw-update-foreground', check);
+    };
   }, [active?.id, active?.address, installedApp, reconnecting]);
 
   const checkSavedUpdate = async (target: WorkbenchProfile, installed: InstalledAppInfo) => {
@@ -589,7 +608,7 @@ function MobileShell() {
 
   const handleManualUpdateCheck = async () => {
     if (!installedApp || updatePhase === 'checking' || updatePhase === 'downloading') return;
-    const target = lastConnectedProfile();
+    const target = active ?? lastConnectedProfile();
     if (!target) {
       setUpdateNotice('请先连接一个工作台后再检查更新');
       return;
@@ -669,6 +688,7 @@ function MobileShell() {
   };
 
   const foreground = (isActive: boolean) => {
+    if (isActive) window.dispatchEvent(new Event('dw-update-foreground'));
     if (isActive && updatePhaseRef.current === 'permission_required') {
       void canInstallPackages().then(granted => {
         if (granted) setUpdateNotice('安装权限已就绪，点击「继续安装」完成升级');
@@ -682,7 +702,7 @@ function MobileShell() {
   };
 
   const handleBack = () => {
-    const overlay = [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]')]
+    const overlay = [...document.querySelectorAll<HTMLElement>('dialog[open], [role="dialog"], [role="menu"]')]
       .reverse()
       .find(item => item.getClientRects().length && getComputedStyle(item).visibility !== 'hidden');
     if (overlay) {
@@ -739,28 +759,25 @@ function MobileShell() {
   }, []);
 
   if (active) {
+    const drawerFooter = (
+      <div className="native-drawer-settings">
+        <button type="button" className="native-workbench-link" aria-label="切换工作台" onClick={returnToProfiles}>
+          <strong>{active.name}</strong><span>切换工作台</span>
+        </button>
+        {availableUpdate && updateDismissed && !availableUpdate.mandatory ? (
+          <button type="button" onClick={() => { setUpdateDismissed(false); setUpdateNotice(''); }}>
+            新版本 v{availableUpdate.versionName}
+          </button>
+        ) : (
+          <button type="button" disabled={updatePhase !== 'idle'} onClick={() => void handleManualUpdateCheck()}>检查更新</button>
+        )}
+        {updateNotice && !availableUpdate && <small role="status">{updateNotice}</small>}
+        {installedApp && <small>DuolaWork v{installedApp.versionName}</small>}
+      </div>
+    );
     return (
       <div className="native-workbench">
-        <nav className="native-workbench-nav">
-          <button type="button" onClick={reader ? handleBack : () => returnToProfiles()}>
-            {reader ? '返回工作台' : '切换工作台'}
-          </button>
-          <div className="native-workbench-nav-side">
-            {availableUpdate && updateDismissed && !availableUpdate.mandatory && (
-              <button
-                type="button"
-                className="native-update-pill"
-                onClick={() => {
-                  setUpdateDismissed(false);
-                  setUpdateNotice('');
-                }}
-              >
-                新版本 v{availableUpdate.versionName}
-              </button>
-            )}
-            <span title={active.name}>{active.name}</span>
-          </div>
-        </nav>
+        {reader && <nav className="native-workbench-nav"><button type="button" onClick={handleBack}>返回工作台</button></nav>}
         {availableUpdate && (!updateDismissed || availableUpdate.mandatory) && renderUpdateBanner('banner')}
         {reconnecting && (
           <div role="status" className="native-reconnect">
@@ -782,7 +799,7 @@ function MobileShell() {
         )}
         <React.Suspense fallback={<div className="native-loading" role="status">正在加载工作台…</div>}>
           <div className="native-content" hidden={Boolean(reader)}>
-            <Workbench key={active.address} />
+            <Workbench key={active.address} mobileSidebarFooter={drawerFooter} />
           </div>
           {reader && (
             <div className="native-reader">
@@ -1031,10 +1048,8 @@ function MobileShell() {
               <li key={profile.id}>
                 <div className="connect-server">
                   <strong>{profile.name}</strong>
-                  <span>{profile.address}</span>
-                  {profile.lastConnectedAt && (
-                    <small>上次连接 {new Date(profile.lastConnectedAt).toLocaleString()}</small>
-                  )}
+                  <small>{isPrivateWorkbenchHost(new URL(profile.address).hostname)
+                    ? '局域网工作台' : profile.lanAddress ? '支持局域网直连' : '外网工作台'}</small>
                 </div>
                 <div className="connect-list-actions">
                   <button
@@ -1179,7 +1194,7 @@ function MobileShell() {
             </form>
           )}
           <footer className="connect-version-footer">
-            <span>DuolaWork v{installedApp?.versionName ?? '3.0.5'}</span>
+            <span>DuolaWork v{installedApp?.versionName ?? '3.1.0'}</span>
             <button
               type="button"
               className="connect-text-link"
