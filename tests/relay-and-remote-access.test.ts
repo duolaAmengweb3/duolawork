@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { WebSocket, WebSocketServer } from 'ws';
+import { MockDriver } from '../src/server/drivers/mock-driver.js';
+import { DuolaWorkNodeRunner } from '../src/node-runner/index.js';
 import { RelayClient } from '../src/relay/client.js';
 import { RelayServer } from '../src/relay/server.js';
 import { DuolaWorkApp } from '../src/server/app.js';
@@ -333,4 +335,129 @@ test('DuolaWorkApp dual-listener keeps 127.0.0.1 open while enforcing forceAuth=
   }
   assert.match(collected, /auth\.revoked/);
   assert.equal((await fetch(relayUrl + '/api/v2/bootstrap', { headers: { Authorization: 'Bearer ' + loginData.sessionToken } })).status, 401);
+});
+
+test('DuolaWorkNodeRunner & TaskEngine remap foreign-OS task step/lead scratch cwds to node os.tmpdir()', async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-remote-task-cwd-'));
+  const app = new DuolaWorkApp({
+    dbPath: path.join(temp, 'db.sqlite'),
+    filesDir: path.join(temp, 'files'),
+    autoImportAgentHub: false,
+    auth: { required: false }
+  });
+  let runner: DuolaWorkNodeRunner | null = null;
+  t.after(async () => {
+    runner?.stop();
+    await app.close();
+    await fs.rm(temp, { recursive: true, force: true });
+  });
+
+  const { url } = await app.listen(0, '127.0.0.1');
+  const { code } = app.nodeHub.createPairingCode({ name: 'VPS-Cwd-Node', kind: 'cloud' });
+  const paired = app.nodeHub.pairNode({ code, name: 'VPS-Cwd-Node', kind: 'cloud', platform: 'linux' });
+
+  const observedCwds: string[] = [];
+  const nodeMock = new MockDriver();
+  nodeMock.handlers.set('mem_vps_task', async input => {
+    observedCwds.push(input.cwd);
+    return { text: 'scheduled step delivered' };
+  });
+  nodeMock.handlers.set('mem_vps_lead', async input => {
+    observedCwds.push(input.cwd);
+    return { text: JSON.stringify({ verdict: 'accept', comments: 'ok' }) };
+  });
+
+  runner = new DuolaWorkNodeRunner({
+    serverUrl: url,
+    nodeToken: paired.nodeToken,
+    name: 'VPS-Cwd-Node',
+    kind: 'cloud',
+    outboxPath: path.join(temp, 'outbox.json'),
+    mockDriver: nodeMock,
+    members: [
+      {
+        id: 'mem_vps_task',
+        name: 'VpsTaskBot',
+        platformId: 'gemini',
+        localDriverKind: 'mock',
+        status: 'ready'
+      },
+      {
+        id: 'mem_vps_lead',
+        name: 'VpsLeadBot',
+        platformId: 'gemini',
+        localDriverKind: 'mock',
+        status: 'ready'
+      }
+    ]
+  });
+  await runner.start();
+
+  const member = app.db.listMembers().find(m => m.id === 'mem_vps_task')!;
+  const leadMember = app.db.listMembers().find(m => m.id === 'mem_vps_lead')!;
+  assert.ok(member);
+  assert.ok(leadMember);
+
+  // 1. Direct nodeHub turn with foreign OS paths (duolawork-v2-steps and duolawork-v2-leads) gets remapped to os.tmpdir()/duolawork-node-workspaces
+  const ens1 = await app.nodeHub.ensureSession(paired.node.id, {
+    member,
+    scopeKey: 'scope_step_1',
+    cwd: '/Users/foreign-mac/.t3/userdata/antigravity-tmp/run-xyz/duolawork-v2-steps/run_1/step_1'
+  });
+  await app.nodeHub.runTurn(paired.node.id, {
+    attemptId: 'att_foreign_step',
+    member,
+    scopeKey: 'scope_step_1',
+    cwd: '/Users/foreign-mac/.t3/userdata/antigravity-tmp/run-xyz/duolawork-v2-steps/run_1/step_1',
+    nativeSessionId: ens1.nativeSessionId,
+    prompt: 'hello step'
+  });
+  const ens2 = await app.nodeHub.ensureSession(paired.node.id, {
+    member: leadMember,
+    scopeKey: 'scope_lead_1',
+    cwd: '/Users/foreign-mac/.t3/userdata/antigravity-tmp/run-xyz/duolawork-v2-leads/task_1/run_1'
+  });
+  await app.nodeHub.runTurn(paired.node.id, {
+    attemptId: 'att_foreign_lead',
+    member: leadMember,
+    scopeKey: 'scope_lead_1',
+    cwd: '/Users/foreign-mac/.t3/userdata/antigravity-tmp/run-xyz/duolawork-v2-leads/task_1/run_1',
+    nativeSessionId: ens2.nativeSessionId,
+    prompt: 'review lead'
+  });
+  assert.equal(observedCwds.length, 2);
+  for (const cwd of observedCwds) {
+    assert.ok(cwd.startsWith(path.join(os.tmpdir(), 'duolawork-node-workspaces')), `Unexpected cwd: ${cwd}`);
+    assert.ok(!cwd.includes('/Users/foreign-mac'), `Foreign host path leaked: ${cwd}`);
+  }
+
+  // 2. End-to-end TaskEngine step + lead review dispatch to remote-node member completes and uses duolawork-node-workspaces
+  observedCwds.length = 0;
+  const thread = app.threads.createThread({ title: '远程定时任务测试', activeOwnerMemberId: member.id });
+  const created = app.tasks.createOrUpdateTask({
+    sourceThreadId: thread.id,
+    requesterMemberId: member.id,
+    title: '跨端定时推送验证',
+    kind: 'once',
+    leadMemberId: leadMember.id,
+    spec: {
+      goal: '输出交付',
+      acceptanceCriteria: '非空正文',
+      steps: [
+        {
+          title: '生成正文',
+          assigneeMemberId: member.id,
+          brief: '输出正文',
+          acceptanceCriteria: '非空'
+        }
+      ]
+    },
+    startImmediately: true
+  });
+  const run = await app.tasks.driveRun(created.initialRun!.id);
+  assert.equal(run.status, 'completed');
+  assert.equal(observedCwds.length, 2);
+  for (const cwd of observedCwds) {
+    assert.ok(cwd.startsWith(path.join(os.tmpdir(), 'duolawork-node-workspaces')), `TaskEngine cwd not remapped: ${cwd}`);
+  }
 });

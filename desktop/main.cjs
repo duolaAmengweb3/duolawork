@@ -8,6 +8,9 @@ const { handleWillPreventUnload } = require('./mode-switch.cjs');
 const { createPreviewRuntime } = require('./preview.cjs');
 
 const testMode = process.env.DUOLAWORK_V2_TEST_MODE === '1';
+if (process.env.TMPDIR && /(?:antigravity-tmp|\/\.t3\/)/.test(process.env.TMPDIR)) {
+  delete process.env.TMPDIR;
+}
 const customUserData = process.env.DUOLAWORK_V2_USER_DATA;
 app.setName('DuolaWork');
 if (customUserData) {

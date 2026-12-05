@@ -988,9 +988,14 @@ export class DuolaWorkNodeRunner {
 
   private workingDirectory(cwd: unknown, scopeKey: unknown): string {
     const requested = typeof cwd === 'string' ? cwd : os.tmpdir();
-    // The control plane's unbound-chat scratch path can be on another OS.
+    // The control plane's unbound-chat and task scratch paths can be on another OS.
     // Explicit shared directories still go to the requested native path.
-    if (requested.split(/[\\/]/).includes('duolawork-v2-workspaces')) {
+    const segments = requested.split(/[\\/]/);
+    if (
+      segments.includes('duolawork-v2-workspaces') ||
+      segments.includes('duolawork-v2-steps') ||
+      segments.includes('duolawork-v2-leads')
+    ) {
       const scope = String(scopeKey ?? 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
       return path.join(os.tmpdir(), 'duolawork-node-workspaces', scope || 'default');
     }

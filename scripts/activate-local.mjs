@@ -320,6 +320,9 @@ const { result: verifyReport } = await transactionalAppInstall({
         delete cleanLaunchEnv[k];
       }
     }
+    if (cleanLaunchEnv.TMPDIR && /(?:antigravity-tmp|\/\.t3\/)/.test(cleanLaunchEnv.TMPDIR)) {
+      delete cleanLaunchEnv.TMPDIR;
+    }
     const launched = spawn(appExec, [], {
       detached: true,
       stdio: 'ignore',

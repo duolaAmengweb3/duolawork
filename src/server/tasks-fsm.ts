@@ -659,8 +659,11 @@ export class TaskEngine {
         .run(new Date().toISOString(), step.id);
       this.threads.emit({ type: 'task.step_updated', taskId: task.id, runId, payload: this.getStep(step.id) });
 
-      // Prepare optional isolated git worktree for coding steps
-      let cwd = path.join(os.tmpdir(), 'duolawork-v2-steps', run.id, step.id);
+      // Prepare optional isolated git worktree for coding steps (remappable scratch dir for remote nodes)
+      let cwd =
+        worker.driverKind === 'remote-node'
+          ? path.join(os.tmpdir(), 'duolawork-v2-workspaces', `step-${run.id}-${step.id}`)
+          : path.join(os.tmpdir(), 'duolawork-v2-steps', run.id, step.id);
       let worktreePath = step.worktreePath;
       let worktreeBranch = step.worktreeBranch;
 
@@ -1158,7 +1161,10 @@ export class TaskEngine {
         stepId: step.id,
         member: lead,
         scopeKey: task.leadSessionKey,
-        cwd: path.join(os.tmpdir(), 'duolawork-v2-leads', task.id, run.id),
+        cwd:
+          lead.driverKind === 'remote-node'
+            ? path.join(os.tmpdir(), 'duolawork-v2-workspaces', `lead-${task.id}-${run.id}`)
+            : path.join(os.tmpdir(), 'duolawork-v2-leads', task.id, run.id),
         existingNativeSessionId: this.scopeNativeSession.get(task.leadSessionKey) ?? null,
         existingBridgeMeta: this.scopeBridgeMeta.get(task.leadSessionKey) ?? null,
         prompt: reviewPrompt,
