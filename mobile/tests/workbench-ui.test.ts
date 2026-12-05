@@ -83,7 +83,9 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
       if (proof) await page.screenshot({ path: path.join(proof, label + '.png') });
     };
     await page.goto(shellOrigin);
-    await page.getByRole('heading', { name: '连接你的 DuolaWork' }).waitFor();
+    await page.getByRole('heading', { name: '连接工作台' }).waitFor();
+    assert.equal(await page.locator('.connect-entry .connect-primary').count(), 1);
+    assert.equal(await page.getByRole('button', { name: '手动输入网址连接', exact: true }).count(), 0);
     assert.equal(await page.getByLabel('工作台名称').count(), 0);
     assert.equal(await page.getByRole('button', { name: '检测连通性' }).count(), 0);
     await capture('mobile-onboarding-light');
@@ -104,6 +106,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
 
     // Minimal manual URL entry has only one input ('工作台网址') and '继续' without name/connectivity clutter.
     await page.getByRole('button', { name: '切换工作台', exact: true }).click();
+    await page.getByRole('button', { name: '其他连接方式' }).click();
     await page.getByRole('button', { name: '手动输入网址连接', exact: true }).click();
     assert.equal(await page.getByLabel('工作台名称').count(), 0);
     assert.equal(await page.getByRole('button', { name: '检测连通性' }).count(), 0);
@@ -149,6 +152,16 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await page.locator('.mobile-sidebar-backdrop').click({ position: { x: 370, y: 170 } });
     const composer = page.locator('.chat-composer textarea');
     await composer.fill('请验证手机端的实时对话');
+    const back = () => page.evaluate(() => window.dispatchEvent(new Event('dw-native-back', { cancelable: true })));
+    assert.equal(await back(), false);
+    const openSidebar = page.locator('.communication.mobile-sidebar-open #workbench-sidebar');
+    await openSidebar.waitFor();
+    assert.equal(await back(), true);
+    assert.equal(await page.locator('.connect-screen').count(), 0);
+    assert.deepEqual(await stored(), activeStorage);
+    await openSidebar.locator('.channel-open-btn').filter({ hasText: '团队对话' }).click();
+    await openSidebar.waitFor({ state: 'hidden' });
+    assert.equal(await composer.inputValue(), '请验证手机端的实时对话');
     simulatedOutage = true;
     await page.context().setOffline(true);
     await page.getByText('网络暂时中断，恢复后将自动重连').waitFor();

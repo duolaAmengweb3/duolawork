@@ -4,6 +4,7 @@ import { App as NativeApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
 import { Preferences } from '@capacitor/preferences';
+import { ScanLine } from 'lucide-react';
 import type { PopoutTarget } from '../../src/web/lib/popout.js';
 import {
   clientRequest,
@@ -45,10 +46,12 @@ const lastProfileKey = 'lastActiveProfileId';
 const dismissedUpdateKey = 'dismissed-update-version-code-v1';
 const updateCheckInterval = 6 * 60 * 60_000;
 const native = Capacitor.isNativePlatform();
+const nativeScanner = QrScanner.isNativeAvailable();
 const expiredMessage = '此工作台的登录已失效，请重新登录';
 
 type IsCurrent = () => boolean;
-type EditorState = { mode: 'manual' | 'edit'; id: string; name: string; address: string };
+type EditorState = { id: string; name: string; address: string };
+type ConnectionOption = 'options' | 'paste' | 'manual' | null;
 
 async function readPreference(key: string) {
   return native ? (await Preferences.get({ key })).value : localStorage.getItem(key);
@@ -104,8 +107,8 @@ function MobileShell() {
   const [profiles, setProfiles] = useState<WorkbenchProfile[]>();
   const profileList = useRef<WorkbenchProfile[]>([]);
   const [editor, setEditor] = useState<EditorState | null>(null);
-  const [pasteMode, setPasteMode] = useState(false);
-  const [pasteInput, setPasteInput] = useState('');
+  const [connectionOption, setConnectionOption] = useState<ConnectionOption>(null);
+  const [connectionInput, setConnectionInput] = useState('');
   const [active, setActive] = useState<WorkbenchProfile>();
   const [reader, setReader] = useState<PopoutTarget>();
   const [login, setLogin] = useState<WorkbenchProfile>();
@@ -159,8 +162,8 @@ function MobileShell() {
 
   const resetOverlayStates = () => {
     setEditor(null);
-    setPasteMode(false);
-    setPasteInput('');
+    setConnectionOption(null);
+    setConnectionInput('');
   };
 
   const returnToProfiles = () => {
@@ -448,6 +451,57 @@ function MobileShell() {
     });
   };
 
+  const showConnectionOption = (option: ConnectionOption) => {
+    setConnectionOption(option);
+    setConnectionInput('');
+    setError('');
+  };
+
+  const renderConnectionControls = (adding: boolean) => {
+    if (connectionOption === 'paste' || connectionOption === 'manual') {
+      const manual = connectionOption === 'manual';
+      return (
+        <form className="connect-form" onSubmit={event => {
+          event.preventDefault();
+          void run(current => connectFromInput(connectionInput, current));
+        }}>
+          <label>
+            {manual ? '工作台网址' : '配对链接'}
+            <input value={connectionInput} onChange={event => setConnectionInput(event.target.value)}
+              inputMode={manual ? 'url' : 'text'} autoCapitalize="none" autoCorrect="off"
+              placeholder={manual ? 'work.example.com' : '粘贴从电脑复制的配对链接'} required />
+          </label>
+          <div className="connect-actions">
+            <button type="button" disabled={busy} onClick={() => showConnectionOption(nativeScanner ? 'options' : null)}>取消</button>
+            <button className="connect-primary" disabled={busy || !connectionInput.trim()}>继续</button>
+          </div>
+        </form>
+      );
+    }
+
+    return (
+      <div className="connect-entry">
+        <button type="button" className="connect-primary connect-full connect-scan" disabled={busy}
+          onClick={nativeScanner ? triggerQrScan : () => showConnectionOption('paste')}>
+          {nativeScanner && <ScanLine size={19} aria-hidden="true" />}
+          {nativeScanner ? (adding ? '扫码添加工作台' : '扫码连接') : '粘贴配对链接'}
+        </button>
+        <button type="button" className="connect-text-link" disabled={busy}
+          aria-expanded={connectionOption === 'options'} aria-controls="connect-options"
+          onClick={() => showConnectionOption(connectionOption === 'options' ? null : 'options')}>
+          其他连接方式
+        </button>
+        <div id="connect-options" className="connect-option-list" hidden={connectionOption !== 'options'}>
+          {nativeScanner && <>
+            <button type="button" disabled={busy} onClick={triggerPhotoScan}>从相册选二维码</button>
+            <button type="button" disabled={busy} onClick={() => showConnectionOption('paste')}>粘贴配对链接</button>
+          </>}
+          <button type="button" disabled={busy} onClick={() => showConnectionOption('manual')}>手动输入网址连接</button>
+        </div>
+      </div>
+    );
+  };
+
   useEffect(() => {
     void run(async current => {
       try {
@@ -713,14 +767,22 @@ function MobileShell() {
       else (document.activeElement ?? overlay).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       return;
     }
+    if (reader) {
+      setReader(undefined);
+      return;
+    }
     const event = new Event('dw-native-back', { cancelable: true });
     if (!window.dispatchEvent(event)) return;
-    if (active || login || editor || pasteMode || retry || restoring) {
+    if (connectionOption && !active && !login && !editor && !retry) {
+      showConnectionOption(connectionOption === 'options' ? null : nativeScanner ? 'options' : null);
+      return;
+    }
+    if (login || editor || retry) {
       returnToProfiles();
       return;
     }
-    if (native && Capacitor.getPlatform() === 'android' && window.confirm('退出 DuolaWork？')) {
-      void NativeApp.exitApp();
+    if (native && Capacitor.getPlatform() === 'android') {
+      void NativeApp.minimizeApp();
     }
   };
 
@@ -811,7 +873,6 @@ function MobileShell() {
     );
   }
 
-  const nativeScanner = QrScanner.isNativeAvailable();
   const hasSavedProfiles = Boolean(profiles?.length);
 
   return (
@@ -822,12 +883,7 @@ function MobileShell() {
       </header>
 
       {restoring ? (
-        <>
-          <h1>连接你的 DuolaWork</h1>
-          <p role="status" className="connect-feedback">
-            正在恢复工作台…
-          </p>
-        </>
+        <p role="status" className="connect-feedback">正在恢复工作台…</p>
       ) : retry ? (
         <>
           <h1>连接工作台</h1>
@@ -947,9 +1003,7 @@ function MobileShell() {
                     triggerQrScan();
                   } else {
                     setLogin(undefined);
-                    setPasteMode(true);
-                    setPasteInput('');
-                    setError('');
+                    showConnectionOption('paste');
                   }
                 }}
               >
@@ -961,7 +1015,7 @@ function MobileShell() {
             </div>
           </form>
         </>
-      ) : editor?.mode === 'edit' ? (
+      ) : editor ? (
         <>
           <h1>编辑工作台</h1>
           <form
@@ -1059,7 +1113,7 @@ function MobileShell() {
                     onClick={() => {
                       resetOverlayStates();
                       setError('');
-                      setEditor({ mode: 'edit', id: profile.id, name: profile.name, address: profile.address });
+                      setEditor({ id: profile.id, name: profile.name, address: profile.address });
                     }}
                   >
                     编辑
@@ -1078,123 +1132,9 @@ function MobileShell() {
             ))}
           </ul>
 
-          <div className="connect-stack">
-            {nativeScanner ? (
-              <button type="button" className="connect-primary connect-full" disabled={busy} onClick={triggerQrScan}>
-                扫一扫添加工作台
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="connect-primary connect-full"
-                disabled={busy}
-                onClick={() => {
-                  setEditor(null);
-                  setPasteMode(prev => !prev);
-                  setError('');
-                }}
-              >
-                粘贴配对链接
-              </button>
-            )}
-
-            <div className="connect-secondary-row">
-              {nativeScanner && (
-                <button type="button" disabled={busy} onClick={triggerPhotoScan}>
-                  从相册选二维码
-                </button>
-              )}
-              {nativeScanner && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setEditor(null);
-                    setPasteMode(prev => !prev);
-                    setError('');
-                  }}
-                >
-                  粘贴配对链接
-                </button>
-              )}
-              <button
-                type="button"
-                className="connect-text-link"
-                disabled={busy}
-                onClick={() => {
-                  setPasteMode(false);
-                  setError('');
-                  setEditor(prev => (prev?.mode === 'manual' ? null : { mode: 'manual', id: '', name: '', address: '' }));
-                }}
-              >
-                手动输入网址连接
-              </button>
-            </div>
-          </div>
-
-          {pasteMode && (
-            <form
-              className="connect-form"
-              onSubmit={event => {
-                event.preventDefault();
-                void run(current => connectFromInput(pasteInput, current));
-              }}
-            >
-              <label>
-                配对链接
-                <input
-                  value={pasteInput}
-                  onChange={event => setPasteInput(event.target.value)}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  placeholder="duolawork://connect?server=..."
-                  required
-                />
-              </label>
-              <div className="connect-actions">
-                <button type="button" onClick={() => setPasteMode(false)}>
-                  取消
-                </button>
-                <button className="connect-primary" disabled={busy || !pasteInput.trim()}>
-                  继续
-                </button>
-              </div>
-            </form>
-          )}
-
-          {editor?.mode === 'manual' && (
-            <form
-              className="connect-form"
-              onSubmit={event => {
-                event.preventDefault();
-                void run(current => connectFromInput(editor.address, current));
-              }}
-            >
-              <label>
-                工作台网址
-                <input
-                  value={editor.address}
-                  onChange={event => setEditor({ ...editor, address: event.target.value })}
-                  inputMode="url"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  autoComplete="url"
-                  placeholder="work.example.com"
-                  required
-                />
-              </label>
-              <div className="connect-actions">
-                <button type="button" onClick={() => setEditor(null)}>
-                  取消
-                </button>
-                <button className="connect-primary" disabled={busy || !editor.address.trim()}>
-                  继续
-                </button>
-              </div>
-            </form>
-          )}
+          {renderConnectionControls(true)}
           <footer className="connect-version-footer">
-            <span>DuolaWork v{installedApp?.versionName ?? '3.1.4'}</span>
+            <span>DuolaWork v{installedApp?.versionName ?? '3.1.5'}</span>
             <button
               type="button"
               className="connect-text-link"
@@ -1212,124 +1152,13 @@ function MobileShell() {
         </>
       ) : (
         <section className="connect-hero">
-          <h1>连接你的 DuolaWork</h1>
-          <p className="connect-subtitle">在电脑端点击左侧「连接手机」，扫一下即可登录</p>
-
-          <div className="connect-hero-card">
-            {nativeScanner ? (
-              <>
-                <button type="button" className="connect-primary connect-full" disabled={busy} onClick={triggerQrScan}>
-                  扫一扫登录
-                </button>
-                <div className="connect-hero-helpers">
-                  <button type="button" disabled={busy} onClick={triggerPhotoScan}>
-                    从相册选二维码
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setEditor(null);
-                      setPasteMode(prev => !prev);
-                      setError('');
-                    }}
-                  >
-                    粘贴配对链接
-                  </button>
-                </div>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="connect-primary connect-full"
-                disabled={busy}
-                onClick={() => {
-                  setEditor(null);
-                  setPasteMode(prev => !prev);
-                  setError('');
-                }}
-              >
-                粘贴配对链接
-              </button>
-            )}
-
-            {pasteMode && (
-              <form
-                className="connect-inline-form"
-                onSubmit={event => {
-                  event.preventDefault();
-                  void run(current => connectFromInput(pasteInput, current));
-                }}
-              >
-                <label>
-                  配对链接
-                  <input
-                    value={pasteInput}
-                    onChange={event => setPasteInput(event.target.value)}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    placeholder="duolawork://connect?server=..."
-                    required
-                  />
-                </label>
-                <div className="connect-actions">
-                  <button type="button" onClick={() => setPasteMode(false)}>
-                    取消
-                  </button>
-                  <button className="connect-primary" disabled={busy || !pasteInput.trim()}>
-                    继续
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-
-          <div className="connect-advanced">
-            <button
-              type="button"
-              className="connect-text-link"
-              disabled={busy}
-              onClick={() => {
-                setPasteMode(false);
-                setError('');
-                setEditor(prev => (prev?.mode === 'manual' ? null : { mode: 'manual', id: '', name: '', address: '' }));
-              }}
-            >
-              手动输入网址连接
-            </button>
-
-            {editor?.mode === 'manual' && (
-              <form
-                className="connect-form"
-                onSubmit={event => {
-                  event.preventDefault();
-                  void run(current => connectFromInput(editor.address, current));
-                }}
-              >
-                <label>
-                  工作台网址
-                  <input
-                    value={editor.address}
-                    onChange={event => setEditor({ ...editor, address: event.target.value })}
-                    inputMode="url"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    autoComplete="url"
-                    placeholder="work.example.com"
-                    required
-                  />
-                </label>
-                <div className="connect-actions">
-                  <button type="button" onClick={() => setEditor(null)}>
-                    取消
-                  </button>
-                  <button className="connect-primary" disabled={busy || !editor.address.trim()}>
-                    继续
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
+          <h1>连接工作台</h1>
+          <p className="connect-subtitle">
+            {nativeScanner
+              ? '在电脑端点击「连接手机」，扫描显示的二维码。'
+              : '在电脑端点击「连接手机」，复制配对链接。'}
+          </p>
+          {renderConnectionControls(false)}
         </section>
       )}
 

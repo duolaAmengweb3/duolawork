@@ -564,6 +564,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const sseBuildIdRef = useRef<string | null>(null);
   const sseHadDisconnectRef = useRef<boolean>(false);
   const pendingNewThreadRef = useRef<PendingNewThread | null>(null);
+  const sidebarOpenedByBack = useRef(false);
   const pendingThreadSeqRef = useRef(0);
   const pendingCreateAbortRef = useRef<AbortController | null>(null);
   const pendingQueuedSendRef = useRef<
@@ -1566,15 +1567,21 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     if (!mobileRuntime()) return;
     const back = (event: Event) => {
       if (event.defaultPrevented || document.querySelector('.native-reader')) return;
-      if (mobileSidebarOpen) setMobileSidebarOpen(false);
-      else if (spaceOpen) setSpaceOpen(false);
+      if (mobileSidebarOpen) {
+        if (__DW_NATIVE_SHELL__ && sidebarOpenedByBack.current) return;
+        setMobileSidebarOpen(false);
+      } else if (spaceOpen) setSpaceOpen(false);
+      else if (__DW_NATIVE_SHELL__ && openChatTask) setOpenChatTask(null);
       else if (viewMode !== 'thread') setViewMode('thread');
-      else return;
+      else if (__DW_NATIVE_SHELL__) {
+        sidebarOpenedByBack.current = true;
+        setMobileSidebarOpen(true);
+      } else return;
       event.preventDefault();
     };
     window.addEventListener('dw-native-back', back);
     return () => window.removeEventListener('dw-native-back', back);
-  }, [mobileSidebarOpen, spaceOpen, viewMode]);
+  }, [mobileSidebarOpen, spaceOpen, viewMode, __DW_NATIVE_SHELL__ ? openChatTask : null]);
 
   const handleCreateMate = async (rootId: string) => {
     if (creatingMateFor) return;
@@ -3125,7 +3132,10 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const mobileNavigation = (
     <button
       type="button"
-      onClick={() => setMobileSidebarOpen(true)}
+      onClick={() => {
+        if (__DW_NATIVE_SHELL__) sidebarOpenedByBack.current = false;
+        setMobileSidebarOpen(true);
+      }}
       className="dw-btn dw-btn-ghost dw-btn-icon mobile-nav-trigger"
       aria-label={L('打开侧边导航', 'Open navigation sidebar')}
       aria-controls="workbench-sidebar"
