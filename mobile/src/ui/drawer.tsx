@@ -29,7 +29,7 @@ export function VaulMobileSheet({
         <Drawer.Overlay className="dw-drawer-overlay fixed inset-0 z-[80] bg-black/45 backdrop-blur-[2px] data-[state=closed]:pointer-events-none" />
         <Drawer.Content
           className={cn(
-            'dw-drawer-content fixed inset-x-0 bottom-0 z-[81] mx-auto flex max-h-[85dvh] w-full max-w-[520px] flex-col rounded-t-[24px] border-t border-border bg-popover text-popover-foreground shadow-2xl outline-none data-[state=closed]:pointer-events-none',
+            'dw-drawer-content fixed inset-x-0 bottom-[var(--keyboard-inset,0px)] z-[81] mx-auto flex max-h-[min(85%,calc(var(--app-height,100dvh)-var(--native-top,0px)-12px))] w-full max-w-[520px] flex-col rounded-t-[24px] border-t border-border bg-popover text-popover-foreground shadow-2xl outline-none data-[state=closed]:pointer-events-none',
             className
           )}
         >
@@ -56,13 +56,13 @@ export function VaulMobileSheet({
           <div
             className={cn(
               'min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1',
-              footer ? 'pb-3' : 'pb-[calc(18px+env(safe-area-inset-bottom,0px))]'
+              footer ? 'pb-3' : 'pb-[calc(18px+var(--keyboard-open-bottom,0px))]'
             )}
           >
             {children}
           </div>
           {footer && (
-            <div className="shrink-0 border-t border-border/70 bg-popover px-4 pt-3 pb-[calc(14px+env(safe-area-inset-bottom,0px))]">
+            <div className="shrink-0 border-t border-border/70 bg-popover px-4 pt-3 pb-[calc(14px+var(--keyboard-open-bottom,0px))]">
               {footer}
             </div>
           )}

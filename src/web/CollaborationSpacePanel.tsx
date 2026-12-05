@@ -1392,7 +1392,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
             onClick={onToggleWide}
             aria-label={wideSpace ? L('标准协作空间宽度', 'Standard panel width') : L('展开协作空间宽度', 'Expand panel width')}
             title={wideSpace ? L('标准宽度', 'Standard width') : L('宽屏显示', 'Wide view')}
-            className="text-muted-foreground hover:text-foreground"
+            className="space-wide-toggle text-muted-foreground hover:text-foreground"
           >
             {wideSpace ? <Minimize2 size={13.5} /> : <Maximize2 size={13.5} />}
           </Button>
@@ -1428,8 +1428,8 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   onClick={() => onTabChange(key)}
                   className={
                     active
-                      ? 'active h-7 min-w-0 whitespace-nowrap rounded-md bg-background text-[11px] font-medium text-foreground shadow-xs/5 ring-1 ring-border/70'
-                      : 'h-7 min-w-0 whitespace-nowrap rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground'
+                      ? 'active inline-flex h-7 min-w-0 items-center justify-center whitespace-nowrap rounded-md bg-background text-[11px] font-medium leading-none text-foreground shadow-xs/5 ring-1 ring-border/70'
+                      : 'inline-flex h-7 min-w-0 items-center justify-center whitespace-nowrap rounded-md text-[11px] font-medium leading-none text-muted-foreground hover:text-foreground'
                   }
                 >
                   {label}{count > 0 && <span className="workbench-tab-count"> ({count})</span>}
@@ -1818,7 +1818,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={L('搜索资料…', 'Search materials…')}
                   aria-label={L('搜索协作空间资料', 'Search materials')}
-                  className="pl-7 [&_input]:pl-7"
+                  className="[&_input]:pl-8"
                 />
               </div>
 

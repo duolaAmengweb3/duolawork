@@ -22,8 +22,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AppUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
 
+        updateSystemBarAppearance(getResources().getConfiguration());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            updateSystemBarAppearance(getResources().getConfiguration());
             WebView webView = getBridge().getWebView();
             ViewCompat.setOnApplyWindowInsetsListener(webView, (view, windowInsets) -> {
                 Insets edges = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars()
@@ -43,16 +43,22 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            updateSystemBarAppearance(configuration);
-        }
+        updateSystemBarAppearance(configuration);
     }
 
     private void updateSystemBarAppearance(Configuration configuration) {
         boolean dark = (configuration.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        getWindow().setBackgroundDrawable(new ColorDrawable(Color.parseColor(dark ? "#0f0f11" : "#ffffff")));
+        applySystemBarAppearance(dark);
+    }
+
+    public void applySystemBarAppearance(boolean dark) {
+        getWindow().setBackgroundDrawable(new ColorDrawable(Color.parseColor(dark ? "#0c0c0e" : "#f5f5f7")));
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        controller.setAppearanceLightStatusBars(!dark);
-        controller.setAppearanceLightNavigationBars(!dark);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            controller.setAppearanceLightStatusBars(!dark);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            controller.setAppearanceLightNavigationBars(!dark);
+        }
     }
 }

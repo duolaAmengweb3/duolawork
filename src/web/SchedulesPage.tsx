@@ -400,7 +400,7 @@ function DesktopSchedulesPage({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={L('筛选任务标题或负责人…', 'Filter by task title or lead…')}
-              className="pl-7 [&_input]:pl-7"
+              className="[&_input]:pl-8"
             />
           </div>
         </div>

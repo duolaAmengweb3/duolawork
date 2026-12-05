@@ -1,14 +1,43 @@
 :root {
   --native-top: env(safe-area-inset-top, 0px);
   --native-bottom: env(safe-area-inset-bottom, 0px);
+  --keyboard-open-bottom: var(--native-bottom);
+  --app-height: 100%;
+  --keyboard-inset: 0px;
+  --phone-chrome: #f5f5f7;
+  --phone-bubble: #f2f2f4;
+  --phone-composer: #f3f3f5;
+}
+
+html[data-keyboard-open="true"] {
+  --keyboard-open-bottom: 0px;
+}
+
+.dark {
+  --phone-chrome: #0c0c0e;
+  --phone-bubble: #27272a;
+  --phone-composer: #222226;
 }
 
 html,
 body {
   padding: 0;
   margin: 0;
-  background: var(--background);
+  width: 100%;
+  height: 100% !important;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--phone-chrome);
   color: var(--foreground);
+}
+
+#root {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--app-height, 100%) !important;
+  overflow: hidden;
 }
 
 * {
@@ -25,12 +54,28 @@ body {
   outline-offset: 2px;
 }
 
+.native-workbench .chat-composer textarea:focus,
+.native-workbench .chat-composer textarea:focus-visible,
+.native-workbench .comm-search input:focus-visible,
+.native-workbench .phone-task-search input:focus-visible,
+.native-workbench [data-slot="input-control"] input:focus-visible,
+.connect-screen [data-slot="input-control"] input:focus-visible {
+  outline: none !important;
+}
+
+:is(.native-workbench, .connect-screen, [data-vaul-drawer])
+  :is([data-slot="input"], .dw-input, .dw-textarea, .comm-search input, .phone-task-search input) {
+  font-size: 16px;
+}
+
 .native-workbench {
-  height: 100dvh;
+  height: 100% !important;
+  max-height: 100% !important;
   display: flex;
   flex-direction: column;
-  padding: var(--native-top) 0 var(--native-bottom);
-  background: var(--background);
+  padding: var(--native-top) 0 var(--keyboard-open-bottom);
+  overflow: hidden;
+  background: var(--phone-chrome);
   color: var(--foreground);
 }
 
@@ -45,53 +90,88 @@ body {
 .native-content .communication,
 .native-reader .dw-reader-shell {
   height: 100% !important;
+  min-height: 0 !important;
   width: 100%;
-  background: var(--background);
+  background: var(--phone-chrome);
   color: var(--foreground);
 }
 
-.native-content :is(.comm-sidebar, .mobile-sidebar-backdrop, .space-pane, .collaboration-space, .artifact-pane) {
-  top: var(--native-top);
-  bottom: var(--native-bottom);
+.native-content .mobile-sidebar-backdrop {
+  top: 0;
+  bottom: 0;
 }
 
-.native-content :is(.comm-main, .comm-chat, .messages-scroll) {
+.native-content .comm-sidebar {
+  top: 0;
+  bottom: var(--keyboard-inset, 0px);
+}
+
+.native-content :is(.space-pane, .collaboration-space, .artifact-pane) {
+  top: 0;
+  bottom: var(--keyboard-inset, 0px);
+  padding-top: var(--native-top);
+  padding-bottom: var(--keyboard-open-bottom);
   background: var(--background);
+  border-left: 0;
+}
+
+.native-content .comm-main {
+  min-height: 0;
+  background: var(--phone-chrome);
   color: var(--foreground);
 }
 
-/* Conversation Header (T3-style compact frosted header) */
+/* Conversation Header (Exact T3 Mobile single clean row) */
 .native-content .comm-header {
   order: -1;
-  height: 58px;
-  min-height: 58px;
+  height: 54px;
+  min-height: 54px;
   padding-inline: 8px 10px;
   gap: 6px;
-  background: color-mix(in srgb, var(--background) 92%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-color: var(--border);
+  background: var(--phone-chrome);
+  border-bottom: 0;
+}
+
+.native-content .comm-main > .comm-body {
+  background: var(--background);
+  border-radius: 24px 24px 0 0;
+  overflow: hidden;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.native-content .comm-chat,
+.native-content .messages-scroll {
+  background: var(--background);
+  color: var(--foreground);
 }
 
 .native-content .comm-header h1 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 16.5px;
+  font-weight: 650;
   line-height: 1.25;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   color: var(--foreground);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.native-content .comm-header p {
-  font-size: 11px;
+.phone-header-subtitle {
+  margin: 1px 0 0;
+  font-size: 12px;
+  line-height: 1.25;
   color: var(--muted-foreground);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .native-content .comm-header .mobile-nav-trigger {
-  min-width: 40px;
-  min-height: 40px;
-  width: 40px;
-  height: 40px;
+  min-width: 38px;
+  min-height: 38px;
+  width: 38px;
+  height: 38px;
   border-radius: 10px;
   color: var(--foreground);
 }
@@ -108,10 +188,18 @@ body {
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  color: var(--muted-foreground);
+  color: var(--foreground);
+  opacity: 0.84;
 }
 
 .native-content .comm-header .comm-thread-actions button:active {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.native-content .comm-header .mobile-nav-trigger:hover:not(:disabled),
+.native-content .comm-header .comm-thread-actions button:hover:not(:disabled),
+.native-content .mobile-nav-bar .mobile-nav-trigger:hover:not(:disabled) {
   background: var(--accent);
   color: var(--foreground);
 }
@@ -137,72 +225,6 @@ body {
 
 .phone-conversation-identity form input {
   max-width: 100%;
-}
-
-.native-content .phone-conversation-identity h1 {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.native-content .phone-conversation-identity button[aria-label="重命名对话"],
-.native-content .phone-conversation-identity button[aria-label="Rename thread"] {
-  min-height: 24px;
-  min-width: 24px;
-  color: var(--muted-foreground);
-}
-
-/* Header Context Pills */
-.phone-conversation-controls {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  margin-top: 3px;
-}
-
-.phone-context-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  max-width: 55%;
-  height: 23px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--secondary);
-  color: var(--muted-foreground);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1;
-  transition: background-color 140ms ease, transform 120ms ease;
-}
-
-.phone-conversation-controls > .phone-context-pill:first-child {
-  color: var(--foreground);
-}
-
-.phone-context-pill > svg {
-  flex-shrink: 0;
-  opacity: 0.78;
-}
-
-.phone-context-pill .inline-availability {
-  margin-left: 0;
-  gap: 0;
-  flex-shrink: 0;
-}
-
-.phone-context-pill:active {
-  background: var(--accent);
-  color: var(--foreground);
-  transform: scale(0.98);
-}
-
-.phone-context-pill:disabled {
-  opacity: 0.55;
 }
 
 /* Secondary Pages Mobile Top Bar */
@@ -244,23 +266,22 @@ body {
   justify-content: center;
   gap: 6px;
   border: 0;
-  padding: 5px 12px 2px;
-  background: var(--background);
+  padding: 4px 12px 2px;
+  background: var(--phone-chrome);
 }
 
 .native-content .mobile-control button {
-  min-height: 28px;
+  min-height: 26px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--card);
   color: var(--foreground);
-  padding: 0 11px;
-  font-size: 12px;
+  padding: 0 10px;
+  font-size: 11.5px;
   font-weight: 500;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
-/* Slide-Over Sidebar Drawer (Restores full mobile readability over <600px desktop resets) */
+/* Slide-Over Sidebar Drawer */
 .native-content .mobile-sidebar-backdrop {
   background: rgba(0, 0, 0, 0.42);
   backdrop-filter: blur(2px);
@@ -271,7 +292,7 @@ body {
   background: var(--sidebar);
   color: var(--foreground);
   border-right: 1px solid var(--border);
-  padding: 14px 12px 12px;
+  padding: calc(var(--native-top) + 12px) 12px calc(var(--keyboard-open-bottom) + 10px) !important;
   box-shadow: 12px 0 36px rgba(0, 0, 0, 0.16);
 }
 
@@ -450,14 +471,14 @@ body {
   color: var(--muted-foreground);
 }
 
-/* Conversation Stream & Messages (T3 Code editorial hierarchy) */
+/* Conversation Stream & Messages (Exact T3 Mobile flow) */
 .native-content .messages-scroll {
   padding: 14px 16px 16px;
 }
 
 .native-content .chat-message {
   gap: 0;
-  padding: 10px 0;
+  padding: 8px 0;
 }
 
 .native-content .chat-message:not(.owner-message) .message-content > header {
@@ -499,20 +520,25 @@ body {
   max-width: 85%;
 }
 
-.native-content .owner-message .message-content > header:empty {
-  display: none;
-}
-
 .native-content .owner-message .message-markdown {
-  background: var(--secondary);
+  background: var(--phone-bubble);
   color: var(--foreground);
-  border: 1px solid var(--border);
-  border-radius: 20px 20px 6px 20px;
-  padding: 10px 14px;
+  border: 0;
+  border-radius: 20px;
+  padding: 11px 15px;
+  font-size: 15.5px;
+  line-height: 1.5;
 }
 
-.dark .native-content .owner-message .message-markdown {
-  background: var(--muted);
+.phone-user-meta {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding-inline: 4px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
 }
 
 .native-content .message-markdown {
@@ -556,11 +582,37 @@ body {
   color: var(--muted-foreground);
 }
 
+/* T3-style borderless inline tool trace rows */
 .native-content .turn-tool-trace {
-  border-color: var(--border);
-  background: var(--card);
-  border-radius: 12px;
-  margin-bottom: 8px;
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+  padding: 2px 0;
+  margin-bottom: 6px;
+}
+
+.native-content .turn-tool-summary {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.native-content .turn-tool-summary-text {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.native-content .turn-tool-chevron {
+  order: 2;
+  margin-left: auto;
+  color: var(--muted-foreground);
 }
 
 .native-content .shared-media-card {
@@ -591,27 +643,27 @@ body {
   min-height: 30px;
 }
 
-/* Floating Pill Composer (T3 / Claude style, <= 56px single line) */
+/* T3 Mobile Bottom Soft Pill Composer ([+] [问点什么] [Icon▾] [Send/Stop]) */
 .native-content .chat-composer {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: end;
   gap: 6px;
-  padding: 5px 6px;
-  margin: 4px 12px 10px;
-  border: 1px solid var(--input);
+  padding: 6px 8px;
+  margin: 6px 12px 10px;
+  border: 0;
   border-radius: 26px;
-  background: var(--card);
-  box-shadow: 0 4px 20px -6px rgba(0, 0, 0, 0.08);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
-}
-
-.dark .native-content .chat-composer {
-  box-shadow: 0 6px 24px -6px rgba(0, 0, 0, 0.45);
+  background: var(--phone-composer);
+  box-shadow: none;
 }
 
 .native-content .chat-composer:focus-within {
-  border-color: var(--ring);
+  border: 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+html[data-keyboard-open="true"] .native-content .chat-composer {
+  margin-bottom: 6px;
 }
 
 .native-content .chat-composer > :not(textarea, .mobile-compose-more, .composer-toolbar) {
@@ -619,12 +671,12 @@ body {
 }
 
 .native-content .chat-composer > textarea {
-  min-height: 38px;
+  min-height: 36px;
   max-height: 132px;
   field-sizing: content;
   resize: none;
   align-self: center;
-  padding: 8px 2px;
+  padding: 7px 2px;
   font-size: 16px;
   line-height: 22px;
   color: var(--foreground);
@@ -638,17 +690,17 @@ body {
 .native-content .mobile-compose-more {
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 9999px;
-  background: var(--muted);
+  background: transparent;
   color: var(--foreground);
   transition: background-color 140ms ease, transform 120ms ease;
 }
 
 .native-content .mobile-compose-more:active {
-  background: var(--accent);
-  transform: scale(0.95);
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  transform: scale(0.94);
 }
 
 .native-content .composer-toolbar {
@@ -660,9 +712,56 @@ body {
   gap: 4px;
 }
 
+.phone-composer-model-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 34px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  color: var(--muted-foreground);
+  transition: background-color 140ms ease, transform 120ms ease;
+}
+
+.phone-composer-model-btn:active:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  transform: scale(0.95);
+}
+
+.phone-composer-model-btn:disabled {
+  opacity: 0.45;
+}
+
+.phone-composer-model-btn .avatar-availability {
+  display: inline-flex;
+}
+
+.phone-composer-model-btn .agent-avatar.small {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  border-radius: 7px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.phone-composer-model-btn .agent-avatar.small img {
+  width: 19px;
+  height: 19px;
+}
+
+.phone-composer-model-btn .avatar-availability > i {
+  width: 7px;
+  height: 7px;
+  right: -1px;
+  bottom: -1px;
+  border-width: 1.5px;
+}
+
 .native-content .composer-toolbar .dw-send-btn {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 9999px;
   background: var(--primary);
   color: var(--primary-foreground);
@@ -670,14 +769,41 @@ body {
 }
 
 .native-content .composer-toolbar .dw-send-btn:active:not(:disabled) {
-  transform: scale(0.95);
+  transform: scale(0.94);
 }
 
 .native-content .composer-toolbar .dw-send-btn:disabled {
-  opacity: 0.28;
+  opacity: 0.25;
 }
 
-/* Native Tasks View (Coss UI + T3 clean surface) */
+.phone-stop-btn {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  background: rgba(239, 68, 68, 0.14);
+  color: #dc2626;
+  transition: transform 120ms ease, background-color 140ms ease;
+}
+
+.dark .phone-stop-btn {
+  background: rgba(248, 113, 113, 0.22);
+  color: #f87171;
+}
+
+.phone-stop-btn:active {
+  transform: scale(0.94);
+}
+
+.phone-stop-btn > span {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: currentColor;
+}
+
+/* Native Tasks View */
 .phone-tasks {
   display: flex;
   flex: 1;
@@ -922,6 +1048,126 @@ body {
   padding: 56px 12px;
   color: var(--muted-foreground);
   font-size: 14px;
+}
+
+/* Collaboration Space Mobile Sheet Polish */
+.native-content .space-wide-toggle {
+  display: none !important;
+}
+
+.native-content .collaboration-space .space-header {
+  position: relative;
+  height: 52px;
+  min-height: 52px;
+  padding-inline: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+}
+
+.native-content .collaboration-space .space-header:not(:has(.space-back)) > div:first-child > strong {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  max-width: calc(100% - 104px);
+  text-align: center;
+}
+
+.native-content .collaboration-space .space-header button:not(.space-back) {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 10px;
+}
+
+.native-content .collaboration-space .space-header button:not(.space-back) svg {
+  width: 17px;
+  height: 17px;
+}
+
+.native-content .collaboration-space .space-header .space-back {
+  min-height: 36px;
+  padding-inline: 8px;
+  font-size: 14px;
+}
+
+.native-content .collaboration-space .space-tabs {
+  padding: 10px 14px;
+  background: var(--background);
+}
+
+.native-content .collaboration-space .workbench-space-tabs {
+  padding: 3px;
+  gap: 3px;
+  border-radius: 11px;
+  background: var(--muted);
+}
+
+.native-content .collaboration-space .workbench-space-tabs > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.native-content .collaboration-space .space-content[data-space-overview="true"] {
+  padding: 12px 14px 16px;
+}
+
+.native-content .collaboration-space .material-library [data-slot="input-control"] {
+  height: 36px;
+  border-radius: 10px;
+}
+
+.native-content .collaboration-space .material-library [data-slot="input-control"] input {
+  height: 100%;
+  line-height: 34px;
+}
+
+.native-content .collaboration-space .material-library > div:has([data-slot="input-control"]) > .relative > button {
+  height: 36px;
+  min-height: 36px;
+  border-radius: 10px;
+}
+
+.native-content .collaboration-space .material-view-switch,
+.native-content .collaboration-space .task-overview .material-view-switch {
+  padding: 3px;
+  border-radius: 9px;
+}
+
+.native-content .collaboration-space .material-view-switch button {
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.native-content .collaboration-space .material-row,
+.native-content .collaboration-space .material-folder-row {
+  padding: 10px 6px;
+}
+
+.native-content .collaboration-space .material-trash {
+  min-height: 40px;
+  font-size: 13px;
 }
 
 /* Vaul overlay slide-up transition polish (snappy 180ms + non-blocking exit) */

@@ -922,7 +922,7 @@ export function MembersUsagePage({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={L('搜索成员名称或平台…', 'Search members or platforms…')}
-                className="pl-7 [&_input]:pl-7"
+                className="[&_input]:pl-8"
               />
               {query && (
                 <button

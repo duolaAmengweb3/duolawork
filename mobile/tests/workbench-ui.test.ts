@@ -35,6 +35,8 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
   const chat = addConversation(first, 'mobile-team', '团队对话');
   first.db.upsertMember({ id: 'mobile-codex', name: 'Codex', platformId: 'codex', location: 'local', driverKind: 'mock',
     config: {}, capabilities: caps, status: 'ready', statusMessage: '在线' });
+  first.db.upsertMember({ id: 'mobile-claude', name: 'Claude', platformId: 'claude', location: 'local', driverKind: 'claude-cli',
+    config: {}, capabilities: caps, status: 'ready', statusMessage: '在线' });
   const workspaceRoot = await fs.realpath(temp);
   const projectPath = path.join(workspaceRoot, '项目目录');
   await fs.mkdir(projectPath);
@@ -102,8 +104,12 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.equal(await page.getByRole('button', { name: '检测连通性' }).count(), 0);
     await capture('mobile-onboarding-light');
     await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
+    await page.waitForTimeout(180);
     await capture('mobile-onboarding-dark');
     await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
+    await page.waitForTimeout(180);
 
     // Expired pairing link preserves the workbench profile and falls back smoothly to password sign-in.
     expectingExpiredPair401 = true;
@@ -160,12 +166,39 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.equal(await sheet.getByRole('button', { name: /切换.*成员/ }).count(), 0);
     await capture('mobile-tools');
     await sheet.getByRole('button', { name: '关闭对话工具' }).click();
+    await page.route('**/members/mobile-claude/inference*', async route => {
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON() as { model: string; effort: string | null };
+        return route.fulfill({ json: { preference: { model: body.model, effort: body.effort } } });
+      }
+      if (route.request().url().includes('catalog=1')) {
+        return route.fulfill({
+          json: {
+            catalog: {
+              defaultModel: 'claude-sonnet-4-6',
+              models: [
+                { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+                { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', efforts: ['medium', 'high', 'max'], defaultEffort: 'high' }
+              ]
+            },
+            preference: { model: 'claude-sonnet-4-6', effort: 'medium' }
+          }
+        });
+      }
+      return route.fulfill({ json: { preference: { model: 'claude-sonnet-4-6', effort: 'medium' } } });
+    });
     const composer = page.locator('.chat-composer textarea');
     await composer.fill('请验证手机端的实时对话');
-    const member = (name: string) => page.getByRole('button', { name: `切换成员，当前为 ${name}` });
-    const members = page.getByRole('dialog', { name: '切换成员' });
+    assert.equal(await page.locator('.comm-header').getByRole('button', { name: /切换成员/ }).count(), 0);
+    const member = (name: string) => page.locator('.chat-composer').getByRole('button', { name: `切换成员，当前为 ${name}` });
+    const members = page.getByRole('dialog', { name: '模型与成员' });
     await member('测试成员').click();
     assert.equal(await members.getByRole('button', { name: /测试成员/ }).getAttribute('aria-current'), 'true');
+    await members.getByRole('button', { name: 'Claude', exact: true }).click();
+    await member('Claude').waitFor();
+    await member('Claude').click();
+    await members.getByRole('button', { name: 'Claude Opus 4.6', exact: true }).click();
+    await members.getByRole('group', { name: '推理强度' }).getByRole('button', { name: '高', exact: true }).waitFor();
     if (proof) await capture('mobile-member-picker');
     await members.getByRole('button', { name: 'Codex', exact: true }).click();
     await member('Codex').waitFor();
@@ -181,7 +214,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await capture('mobile-workspace-picker');
     await folders.getByRole('button', { name: '使用此目录' }).click();
     await folders.waitFor({ state: 'hidden' });
-    assert.equal(await pickWorkspace.innerText(), '项目目录');
+    await page.locator('.phone-header-subtitle').filter({ hasText: '项目目录' }).waitFor();
     assert.equal(first.threads.getThread(chat.id)?.workspacePath, projectPath);
     await member('Codex').click();
     await members.getByRole('button', { name: /测试成员/ }).click();
@@ -230,8 +263,75 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.ok(mediaAuthorization);
     await capture('mobile-chat-media');
     await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
+    await page.waitForTimeout(180);
+    const darkNavLuma = await page.locator('.comm-header .mobile-nav-trigger').evaluate(el => {
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      ctx.fillStyle = getComputedStyle(el).color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return (r + g + b) / 3;
+    });
+    assert.ok(darkNavLuma > 180, `Expected bright header icon color in dark mode, got luma=${darkNavLuma}`);
     await capture('mobile-chat-dark');
     await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
+    await page.waitForTimeout(180);
+
+    // Collaboration Space mobile sheet: centered title, balanced tab pills, single search padding, no desktop wide toggle.
+    await page.getByRole('button', { name: '展开协作空间' }).click();
+    const space = page.getByRole('complementary', { name: '协作空间' });
+    await space.waitFor();
+    assert.equal(await space.locator('.space-wide-toggle').isVisible(), false);
+    const headerBox = await space.locator('.space-header').boundingBox();
+    const titleBox = await space.locator('.space-header strong', { hasText: '协作空间' }).boundingBox();
+    assert.ok(headerBox && titleBox);
+    assert.ok(Math.abs((headerBox.x + headerBox.width / 2) - (titleBox.x + titleBox.width / 2)) <= 4);
+    assert.ok(Math.abs((headerBox.y + headerBox.height / 2) - (titleBox.y + titleBox.height / 2)) <= 3);
+    const tabMetrics = await space.locator('.workbench-space-tabs > button.active').evaluate(el => {
+      const s = getComputedStyle(el);
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const rect = range.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return {
+        paddingTop: parseFloat(s.paddingTop),
+        paddingBottom: parseFloat(s.paddingBottom),
+        midDeltaY: Math.abs((rect.top + rect.bottom) / 2 - (box.top + box.height / 2))
+      };
+    });
+    assert.equal(tabMetrics.paddingTop, tabMetrics.paddingBottom);
+    assert.ok(tabMetrics.midDeltaY <= 3, `Expected centered tab label, delta=${tabMetrics.midDeltaY}`);
+    const searchPadLeft = await space.getByLabel('搜索协作空间资料', { exact: true }).evaluate(
+      el => parseFloat(getComputedStyle(el).paddingLeft)
+    );
+    assert.ok(searchPadLeft >= 26 && searchPadLeft <= 38, `Expected single icon paddingLeft, got ${searchPadLeft}`);
+    await capture('mobile-collab-space');
+    await space.getByRole('button', { name: '收起协作空间', exact: true }).click();
+    await space.waitFor({ state: 'hidden' });
+
+    // Composer focus outline suppression and viewport-shrink keyboard non-overlap.
+    await composer.click();
+    assert.equal(await composer.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+    await page.setViewportSize({ width: 390, height: 500 });
+    await page.waitForFunction(() => document.documentElement.hasAttribute('data-keyboard-open'));
+    const kbState = await page.evaluate(() => {
+      const header = document.querySelector('.comm-header')?.getBoundingClientRect();
+      const comp = document.querySelector('.chat-composer')?.getBoundingClientRect();
+      return {
+        keyboardOpen: document.documentElement.getAttribute('data-keyboard-open'),
+        headerTop: header?.top ?? -1,
+        composerTop: comp?.top ?? -1,
+        composerBottom: comp?.bottom ?? 9999
+      };
+    });
+    assert.equal(kbState.keyboardOpen, 'true');
+    assert.ok(kbState.headerTop >= 0, `Expected header pinned at top, got ${kbState.headerTop}`);
+    assert.ok(kbState.composerTop >= 0 && kbState.composerBottom <= 500, `Expected composer above keyboard, got ${JSON.stringify(kbState)}`);
+    await capture('mobile-keyboard-open');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-keyboard-open'));
+
     const download = page.waitForEvent('download');
     await imageCard.getByRole('button', { name: '保存到本地' }).click();
     const copy = await download;

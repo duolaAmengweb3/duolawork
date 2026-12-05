@@ -387,7 +387,7 @@ export function ConnectorsPage({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={L('搜索连接器名称或平台…', 'Search connectors or providers…')}
-              className="pl-7 [&_input]:pl-7"
+              className="[&_input]:pl-8"
             />
           </div>
         </div>

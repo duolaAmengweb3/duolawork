@@ -159,6 +159,75 @@ function MobileShell() {
   const requestId = useRef(0);
   const running = useRef(false);
 
+  // Keep Android system bar backgrounds and icon contrast synchronized with `.dark`.
+  useEffect(() => {
+    const sync = () => {
+      void SecureSession.setAppearance(document.documentElement.classList.contains('dark'));
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
+
+  // Synchronize `--app-height`, `--keyboard-inset`, and `data-keyboard-open` so soft keyboards
+  // push the composer and sheets up cleanly without overlapping inputs on Android & iOS.
+  useEffect(() => {
+    let baselineHeight = Math.round(window.visualViewport?.height ?? window.innerHeight);
+    let wasKeyboardOpen = false;
+    let scrollRaf = 0;
+
+    const syncViewport = () => {
+      const innerH = window.innerHeight;
+      const vv = window.visualViewport;
+      const vvH = Math.round(vv?.height ?? innerH);
+      const clampedH = Math.max(200, Math.min(innerH, vvH));
+      if (clampedH > baselineHeight) baselineHeight = clampedH;
+      const keyboardInset = Math.max(0, innerH - clampedH);
+      const keyboardOpen = baselineHeight - clampedH > 110 || keyboardInset > 80;
+      const root = document.documentElement;
+      root.style.setProperty('--app-height', `${clampedH}px`);
+      root.style.setProperty('--keyboard-inset', `${keyboardInset}px`);
+      root.toggleAttribute('data-keyboard-open', keyboardOpen);
+      if (keyboardOpen) root.setAttribute('data-keyboard-open', 'true');
+      else root.removeAttribute('data-keyboard-open');
+
+      if ((vv?.offsetTop ?? 0) > 0) {
+        window.scrollTo(0, 0);
+      }
+
+      if (keyboardOpen && !wasKeyboardOpen) {
+        const scroller = document.querySelector<HTMLElement>('.messages-scroll');
+        if (scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140) {
+          cancelAnimationFrame(scrollRaf);
+          scrollRaf = requestAnimationFrame(() => {
+            scroller.scrollTop = scroller.scrollHeight;
+          });
+        }
+      }
+      wasKeyboardOpen = keyboardOpen;
+    };
+
+    const handleOrientationChange = () => {
+      baselineHeight = Math.round(window.visualViewport?.height ?? window.innerHeight);
+      requestAnimationFrame(syncViewport);
+    };
+
+    syncViewport();
+    const vv = window.visualViewport;
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', handleOrientationChange);
+    vv?.addEventListener('resize', syncViewport);
+    vv?.addEventListener('scroll', syncViewport);
+    return () => {
+      cancelAnimationFrame(scrollRaf);
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', handleOrientationChange);
+      vv?.removeEventListener('resize', syncViewport);
+      vv?.removeEventListener('scroll', syncViewport);
+    };
+  }, []);
+
   // Keep Coss UI Tailwind `.dark` class synchronized with system appearance on ConnectScreen.
   useEffect(() => {
     if (active) return;
@@ -859,7 +928,7 @@ function MobileShell() {
 
   if (active) {
     const drawerFooter = (
-      <div className="native-drawer-settings flex flex-col gap-2.5 border-t border-border/70 pt-3">
+      <div className="native-drawer-settings flex flex-col gap-2.5 pt-1">
         <button
           type="button"
           className="native-workbench-link flex w-full items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3 py-2.5 text-left shadow-2xs transition-colors hover:bg-accent active:bg-accent"
@@ -881,7 +950,7 @@ function MobileShell() {
         </button>
 
         <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-muted-foreground">
-          <span>DuolaWork v{installedApp?.versionName ?? '3.2.0'}</span>
+          <span>DuolaWork v{installedApp?.versionName ?? '3.2.1'}</span>
           {availableUpdate && updateDismissed && !availableUpdate.mandatory ? (
             <button
               type="button"
@@ -962,7 +1031,7 @@ function MobileShell() {
             }
           >
             <div className="native-content" hidden={Boolean(reader)}>
-              <Workbench key={active.address} mobileSidebarFooter={drawerFooter} />
+              <Workbench key={active.address} mobileSidebarFooter={drawerFooter} mobileWorkbenchName={active.name} />
             </div>
             {reader && (
               <div className="native-reader">
@@ -984,8 +1053,8 @@ function MobileShell() {
         : '其他连接方式';
 
   return (
-    <main className="connect-screen min-h-dvh bg-sidebar text-foreground">
-      <div className="mx-auto flex min-h-dvh w-full max-w-[440px] flex-col px-5 pt-[calc(var(--native-top)+20px)] pb-[calc(var(--native-bottom)+20px)]">
+    <main className="connect-screen h-full overflow-y-auto overscroll-y-contain bg-[var(--phone-chrome)] text-foreground">
+      <div className="mx-auto flex min-h-full w-full max-w-[440px] flex-col px-5 pt-[calc(var(--native-top)+20px)] pb-[calc(var(--keyboard-open-bottom)+24px)]">
         <header className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <img
@@ -1064,8 +1133,8 @@ function MobileShell() {
                 }}
                 className={
                   method === 'password'
-                    ? 'h-9 rounded-lg bg-card text-[13.5px] font-semibold text-foreground shadow-xs transition'
-                    : 'h-9 rounded-lg text-[13.5px] font-medium text-muted-foreground transition hover:text-foreground'
+                    ? 'inline-flex h-9 items-center justify-center rounded-lg bg-card text-[13.5px] font-semibold text-foreground shadow-xs transition'
+                    : 'inline-flex h-9 items-center justify-center rounded-lg text-[13.5px] font-medium text-muted-foreground transition hover:text-foreground'
                 }
               >
                 密码登录
@@ -1081,8 +1150,8 @@ function MobileShell() {
                 }}
                 className={
                   method === 'code'
-                    ? 'h-9 rounded-lg bg-card text-[13.5px] font-semibold text-foreground shadow-xs transition'
-                    : 'h-9 rounded-lg text-[13.5px] font-medium text-muted-foreground transition hover:text-foreground'
+                    ? 'inline-flex h-9 items-center justify-center rounded-lg bg-card text-[13.5px] font-semibold text-foreground shadow-xs transition'
+                    : 'inline-flex h-9 items-center justify-center rounded-lg text-[13.5px] font-medium text-muted-foreground transition hover:text-foreground'
                 }
               >
                 登录码
@@ -1139,7 +1208,7 @@ function MobileShell() {
                         onChange={event => setCredential(event.target.value)}
                         type={showPassword ? 'text' : 'password'}
                         autoComplete="current-password"
-                        className="pr-10"
+                        className="[&_input]:pr-10"
                         required
                       />
                       <button
@@ -1337,7 +1406,7 @@ function MobileShell() {
             {renderConnectionControls(true)}
 
             <footer className="mt-auto flex items-center justify-between gap-3 pt-8 text-[12px] text-muted-foreground">
-              <span>DuolaWork v{installedApp?.versionName ?? '3.2.0'}</span>
+              <span>DuolaWork v{installedApp?.versionName ?? '3.2.1'}</span>
               <Button
                 type="button"
                 variant="ghost"

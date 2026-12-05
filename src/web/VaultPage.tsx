@@ -538,7 +538,7 @@ export function VaultPage({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={L('搜索凭证名称或服务…', 'Search secrets or services…')}
-                  className="pl-7 [&_input]:pl-7"
+                  className="[&_input]:pl-8"
                 />
               </div>
               <div className="w-full sm:w-40">

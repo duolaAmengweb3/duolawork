@@ -8,6 +8,7 @@ const native = registerPlugin<{
   removeToken(options: SessionKey): Promise<void>;
   clearAll(): Promise<void>;
   getDeviceInfo(): Promise<{ deviceName: string }>;
+  setAppearance(options: { dark: boolean }): Promise<void>;
 }>('SecureSession');
 
 const previewPrefix = 'dw-mobile-session-v1:';
@@ -38,5 +39,10 @@ export const SecureSession = {
   async getDeviceInfo() {
     if (Capacitor.isNativePlatform()) return native.getDeviceInfo();
     return { deviceName: 'DuolaWork 浏览器预览' };
+  },
+  async setAppearance(dark: boolean) {
+    if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+      await native.setAppearance({ dark }).catch(() => {});
+    }
   }
 };

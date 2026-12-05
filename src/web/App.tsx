@@ -4,7 +4,7 @@ import type { MobileTarget } from '../shared/notification-types.js';
 import { ViewCache, ViewCacheContext, useViewCache, useViewData } from './view-cache.js';
 import { Toaster } from 'sonner';
 import { ModelPicker } from './ModelPicker.js';
-import { NativeConversationControls } from './NativeConversationControls.js';
+import { NativeComposerPicker, NativeWorkspaceAction } from './NativeConversationControls.js';
 import { WorkMateControls, WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
 import { WorkMateForward } from './WorkMateForward.js';
 import type { WorkMateConflict } from './WorkMateConflicts.js';
@@ -317,7 +317,7 @@ function ComposerImage({ source, name }: { source: string; name: string }) {
   return <img src={useWorkbenchMedia(source)} alt={name} />;
 }
 
-export function App(props: { mobileSidebarFooter?: React.ReactNode }): React.JSX.Element {
+export function App(props: { mobileSidebarFooter?: React.ReactNode; mobileWorkbenchName?: string }): React.JSX.Element {
   const [session, setSession] = useState(0);
   const cache = useMemo(() => new ViewCache(), [session]);
   const reset = useCallback(() => setSession(n => n + 1), []);
@@ -330,7 +330,7 @@ type DocumentView = {artifact: ArtifactRecord; versions: ArtifactVersionRecord[]
 
 declare const __DW_NATIVE_SHELL__: boolean;
 
-function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: React.ReactNode }): React.JSX.Element {
+function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: React.ReactNode; mobileWorkbenchName?: string }): React.JSX.Element {
   const { resetSession } = props;
   const views = useViewCache();
   const { locale, toggleLocale, t, L } = useI18n();
@@ -3161,7 +3161,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       aria-controls="workbench-sidebar"
       aria-expanded={mobileSidebarOpen}
     >
-      <Menu size={18} />
+      {__DW_NATIVE_SHELL__ && viewMode === 'thread' ? <ArrowLeft size={20} /> : <Menu size={18} />}
     </button>
   );
 
@@ -3423,14 +3423,40 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         </div>
 
         <div className="sidebar-footer">
-          {__DW_NATIVE_SHELL__ && props.mobileSidebarFooter}
-          <button type="button" onClick={() => setArchivesOpen((o) => !o)}>
-            <span className="inline-flex items-center gap-1.5" style={{ marginLeft: 0 }}>
-              {archivesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-              <FolderArchive size={12} />
-              <span>{t('legacyArchives', { n: archives.length })}</span>
-            </span>
-          </button>
+          {__DW_NATIVE_SHELL__ ? (
+            <>
+              {props.mobileSidebarFooter}
+              <div className="flex items-center justify-between gap-2 pt-1.5">
+                <button
+                  type="button"
+                  onClick={() => setArchivesOpen((o) => !o)}
+                  className="inline-flex items-center gap-1.5 py-1 text-[12px] text-muted-foreground"
+                >
+                  {archivesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <FolderArchive size={12} />
+                  <span>{t('legacyArchives', { n: archives.length })}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="locale-toggle"
+                  onClick={toggleLocale}
+                  className="inline-flex h-6 items-center justify-center rounded-md border border-border/70 bg-background/70 px-2 font-mono text-[10px] font-medium text-muted-foreground"
+                  aria-label={L('切换语言', 'Switch language')}
+                  title="中 / EN"
+                >
+                  {locale === 'zh' ? 'EN' : '中'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <button type="button" onClick={() => setArchivesOpen((o) => !o)}>
+              <span className="inline-flex items-center gap-1.5" style={{ marginLeft: 0 }}>
+                {archivesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                <FolderArchive size={12} />
+                <span>{t('legacyArchives', { n: archives.length })}</span>
+              </span>
+            </button>
+          )}
           {archivesOpen && (
             <div className="mb-2 flex flex-col gap-0.5 max-h-32 overflow-y-auto coss-scroll">
               {archives.length === 0 ? (
@@ -3455,25 +3481,27 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               )}
             </div>
           )}
-          <div>
-            <i />
-            <em className="not-italic truncate">{L('DuolaWork 工作台', 'DuolaWork')}</em>
-            <span className="inline-flex items-center gap-1.5 shrink-0">
-              <small className="text-[10px] opacity-80" title={buildId}>
-                v3.0
-              </small>
-              <button
-                type="button"
-                data-testid="locale-toggle"
-                onClick={toggleLocale}
-                className="inline-flex h-5 items-center justify-center rounded-[5px] border border-border/70 bg-background/70 px-1.5 font-mono text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
-                aria-label={L('切换语言', 'Switch language')}
-                title="中 / EN"
-              >
-                {locale === 'zh' ? 'EN' : '中'}
-              </button>
-            </span>
-          </div>
+          {!__DW_NATIVE_SHELL__ && (
+            <div>
+              <i />
+              <em className="not-italic truncate">{L('DuolaWork 工作台', 'DuolaWork')}</em>
+              <span className="inline-flex items-center gap-1.5 shrink-0">
+                <small className="text-[10px] opacity-80" title={buildId}>
+                  v3.0
+                </small>
+                <button
+                  type="button"
+                  data-testid="locale-toggle"
+                  onClick={toggleLocale}
+                  className="inline-flex h-5 items-center justify-center rounded-[5px] border border-border/70 bg-background/70 px-1.5 font-mono text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
+                  aria-label={L('切换语言', 'Switch language')}
+                  title="中 / EN"
+                >
+                  {locale === 'zh' ? 'EN' : '中'}
+                </button>
+              </span>
+            </div>
+          )}
         </div>
       </aside>
       <ColumnDivider side="sidebar" />
@@ -3631,37 +3659,40 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     </form>
                   ) : (
                     <div className="flex items-center gap-1.5">
-                      <h1>{activeThread.title}</h1>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setThreadTitleDraft(activeThread.title);
-                          setEditingThreadTitle(true);
-                        }}
-                        className="p-1 opacity-55 hover:opacity-100"
-                        aria-label={L('重命名对话', 'Rename thread')}
-                      >
-                        <Pencil size={12} />
-                      </button>
+                      {__DW_NATIVE_SHELL__ ? (
+                        <h1
+                          onClick={() => {
+                            setThreadTitleDraft(activeThread.title);
+                            setEditingThreadTitle(true);
+                          }}
+                        >
+                          {activeThread.title}
+                        </h1>
+                      ) : (
+                        <>
+                          <h1>{activeThread.title}</h1>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setThreadTitleDraft(activeThread.title);
+                              setEditingThreadTitle(true);
+                            }}
+                            className="p-1 opacity-55 hover:opacity-100"
+                            aria-label={L('重命名对话', 'Rename thread')}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                   {__DW_NATIVE_SHELL__ ? (
-                    <NativeConversationControls key={activeThread.id}
-                      thread={activeThread} members={members}
-                      ownerName={currentOwner?.name || activeThread.activeOwnerMemberId}
-                      ownerDriver={ownerDriver ? String(ownerDriver) : undefined}
-                      statusText={ownerStatusLabel} statusClass={ownerStatusClass}
-                      switching={switchingThreads.has(activeThread.id)}
-                      workspaceAvailable={isLocalCodingMember(currentOwner) && !isPendingThreadId(activeThread.id)}
-                      permissionMode={activeThread.permissionMode ?? 'full_access'}
-                      controlsEnabled={controlsEnabled}
-                      inferenceSupported={!isPendingThreadId(activeThread.id) && Boolean(currentOwner) && ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(String(ownerDriver))}
-                      onSwitch={memberId => void handleSwitchOwner(memberId)}
-                      onPermissionChange={mode => void setThreadPermission(activeThread.id, mode)}
-                      onWorkspace={workspace => {
-                        setThreads(previous => previous.map(thread => thread.id === mainThreadId ? { ...thread, ...workspace } : thread));
-                      }}
-                    />
+                    <p className="phone-header-subtitle">
+                      {[
+                        activeThread.workspacePath ? activeThread.workspacePath.split(/[/\\]/).filter(Boolean).at(-1) : '',
+                        props.mobileWorkbenchName || currentOwner?.name || ''
+                      ].filter(Boolean).join(' · ')}
+                    </p>
                   ) : <p className="flex items-center gap-2">
                     <span>{currentOwner?.name || activeThread.activeOwnerMemberId}</span>
                     <span className={`inline-availability ${ownerStatusClass}`}>
@@ -3685,6 +3716,16 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               </div>
 
               <div className="comm-thread-actions">
+                {__DW_NATIVE_SHELL__ && (
+                  <NativeWorkspaceAction
+                    thread={activeThread}
+                    workspaceAvailable={isLocalCodingMember(currentOwner) && !isPendingThreadId(activeThread.id)}
+                    disabled={switchingThreads.has(activeThread.id)}
+                    onWorkspace={workspace => {
+                      setThreads(previous => previous.map(thread => thread.id === mainThreadId ? { ...thread, ...workspace } : thread));
+                    }}
+                  />
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -4222,6 +4263,16 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                 <MarkdownView text={displayBody} imageActions={chatImageActions} spaceResolver={chatSpaceResolver} />
                               </div>
                             )}
+                            {__DW_NATIVE_SHELL__ && isUser && (
+                              <div className="phone-user-meta">
+                                <time>
+                                  {new Date(m.createdAt).toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', {
+                                    hour: '2-digit',
+                                    minute: '2-digit'
+                                  })}
+                                </time>
+                              </div>
+                            )}
                             {['failed', 'canceled'].includes(m.turnStatus) && m.id === lastConversationTurn?.id && !isUser && !m.continuedByMessageId && !hasRunningTurn && (
                               <button type="button" className="turn-materials-link turn-resume" disabled={Boolean(resumingMessage)}
                                 onClick={() => void continueTurn(m)}>
@@ -4599,7 +4650,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         void handleSendMessage();
                       }
                     }}
-                    placeholder={__DW_NATIVE_SHELL__ ? L('发消息…', 'Message…') : t('sendPlaceholder', { name: currentOwner?.name || L('负责人', 'Lead') })}
+                    placeholder={__DW_NATIVE_SHELL__ ? L('问点什么', 'Ask anything…') : t('sendPlaceholder', { name: currentOwner?.name || L('负责人', 'Lead') })}
                   />
 
                   <div className="composer-toolbar">
@@ -4769,28 +4820,56 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       </div>
                     )}
 
-                    <div className="flex items-center gap-2">
-                      {hasRunningTurn && (
-                        <button type="button" onClick={() => void handleAbortTurn()} className="dw-btn dw-btn-outline dw-btn-sm">
-                          <Square size={11} />
-                          <span>{L('停止', 'Stop')}</span>
-                        </button>
+                    <div className="flex items-center gap-1.5">
+                      {__DW_NATIVE_SHELL__ && (
+                        <NativeComposerPicker
+                          key={activeThread.id}
+                          thread={activeThread}
+                          members={members}
+                          ownerName={currentOwner?.name || activeThread.activeOwnerMemberId}
+                          ownerDriver={ownerDriver ? String(ownerDriver) : undefined}
+                          switching={switchingThreads.has(activeThread.id)}
+                          permissionMode={activeThread.permissionMode ?? 'full_access'}
+                          controlsEnabled={controlsEnabled}
+                          inferenceSupported={!isPendingThreadId(activeThread.id) && Boolean(currentOwner) && ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(String(ownerDriver))}
+                          onSwitch={memberId => void handleSwitchOwner(memberId)}
+                          onPermissionChange={mode => void setThreadPermission(activeThread.id, mode)}
+                        />
                       )}
-                      <button
-                        type="submit"
-                        aria-label={waitingForTurn || activeQueue?.items.length ? L('排队发送', 'Queue message') : L('发送消息', 'Send message')}
-                        disabled={
-                          switchingThreads.has(activeThread.id) ||
-                          sending ||
-                          queuedPendingSendTempId === activeThread.id ||
-                          (!activeDraft.trim() &&
-                            activeRefs.length === 0 &&
-                            (draftImagesByThread[activeThread.id] || []).length === 0)
-                        }
-                        className="dw-send-btn"
-                      >
-                        <ArrowUp size={17} />
-                      </button>
+                      {hasRunningTurn && __DW_NATIVE_SHELL__ ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleAbortTurn()}
+                          aria-label={L('停止', 'Stop')}
+                          className="phone-stop-btn"
+                        >
+                          <span aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <>
+                          {hasRunningTurn && (
+                            <button type="button" onClick={() => void handleAbortTurn()} className="dw-btn dw-btn-outline dw-btn-sm">
+                              <Square size={11} />
+                              <span>{L('停止', 'Stop')}</span>
+                            </button>
+                          )}
+                          <button
+                            type="submit"
+                            aria-label={waitingForTurn || activeQueue?.items.length ? L('排队发送', 'Queue message') : L('发送消息', 'Send message')}
+                            disabled={
+                              switchingThreads.has(activeThread.id) ||
+                              sending ||
+                              queuedPendingSendTempId === activeThread.id ||
+                              (!activeDraft.trim() &&
+                                activeRefs.length === 0 &&
+                                (draftImagesByThread[activeThread.id] || []).length === 0)
+                            }
+                            className="dw-send-btn"
+                          >
+                            <ArrowUp size={17} />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </form>

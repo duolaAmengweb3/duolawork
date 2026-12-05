@@ -62,11 +62,15 @@
 }
 
 .material-view-switch button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 49px;
   padding: 3px 9px;
   border-radius: 5px;
   color: var(--muted-foreground);
   font-size: 12px;
+  line-height: 1.2;
 }
 
 .material-view-switch button[aria-pressed="true"] {

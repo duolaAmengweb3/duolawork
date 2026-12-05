@@ -69,7 +69,7 @@ export function EmptyThreadWelcome({
           {L('有什么可以帮你？', 'How can I help?')}
         </h2>
         <p className="m-0 mb-5 text-[13px] leading-relaxed text-muted-foreground">
-          {L(`当前由 ${ownerName} 负责 · 可在顶部切换成员或目录`, `Handled by ${ownerName} · Switch agent or folder above`)}
+          {L(`当前由 ${ownerName} 负责 · 可在右下角切换成员与模型`, `Handled by ${ownerName} · Switch model & agent below`)}
         </p>
 
         <div className="w-full divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card text-left shadow-xs/5">

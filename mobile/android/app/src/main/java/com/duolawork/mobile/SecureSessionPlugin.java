@@ -107,4 +107,13 @@ public final class SecureSessionPlugin extends Plugin {
         info.put("deviceName", "DuolaWork Android (" + Build.MODEL + ")");
         call.resolve(info);
     }
+
+    @PluginMethod
+    public void setAppearance(PluginCall call) {
+        boolean dark = Boolean.TRUE.equals(call.getBoolean("dark", false));
+        if (getActivity() instanceof MainActivity) {
+            getActivity().runOnUiThread(() -> ((MainActivity) getActivity()).applySystemBarAppearance(dark));
+        }
+        call.resolve();
+    }
 }
