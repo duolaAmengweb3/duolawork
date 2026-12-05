@@ -290,8 +290,8 @@ html, body { padding: 0; margin: 0; }
 .native-content :is(.comm-main, .comm-chat, .messages-scroll, .comm-sidebar) { background: var(--phone-paper); }
 .native-content .comm-header {
   order: -1;
-  height: 56px;
-  min-height: 56px;
+  height: 72px;
+  min-height: 72px;
   padding-inline: 8px 12px;
   gap: 4px;
   background: var(--phone-paper);
@@ -305,6 +305,40 @@ html, body { padding: 0; margin: 0; }
 .native-content .comm-header .thread-assign,
 .native-content .comm-header .thread-wake { display: none; }
 .native-content .comm-header .comm-thread-actions button { min-width: 44px; }
+.native-content .comm-header:has(.phone-conversation-header) > .phone-conversation-header {
+  min-width: 0;
+  flex: 1;
+  gap: 5px;
+}
+.phone-conversation-identity { flex: 1; min-width: 0; }
+.phone-conversation-identity form input { max-width: 100%; }
+.native-content .phone-conversation-identity h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.native-content .phone-conversation-identity button[aria-label="重命名对话"],
+.native-content .phone-conversation-identity button[aria-label="Rename thread"] { min-height: 32px; }
+.phone-conversation-controls { display: flex; gap: 6px; min-width: 0; }
+.native-content .comm-header .phone-conversation-controls > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 7px;
+  border: 1px solid var(--phone-line);
+  border-radius: 9px;
+  background: var(--phone-panel);
+  color: var(--phone-ink);
+  font-size: 12px;
+  line-height: 1.2;
+}
+.phone-conversation-controls > button > span:not(.inline-availability) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.phone-conversation-controls > button :is(svg, .inline-availability) { flex-shrink: 0; }
+.phone-conversation-controls > button .inline-availability { gap: 0; }
+.native-content .comm-header .phone-conversation-controls > button:active { background: var(--phone-bubble); }
+.phone-conversation-controls > button:disabled { opacity: .6; }
 .native-content .mobile-control {
   order: 0;
   justify-content: center;
@@ -591,9 +625,53 @@ html, body { padding: 0; margin: 0; }
   min-width: 0; width: 100%; min-height: 48px; display: flex; align-items: center; gap: 8px;
   padding: 8px 10px; border-radius: 11px; text-align: left; background: var(--phone-bubble); font-size: 14px;
 }
-.native-content .mobile-compose-sheet > .mention-picker {
-  position: static; grid-column: 1 / -1; min-width: 0; max-height: 200px; box-shadow: none;
-  border-color: var(--phone-line); background: var(--phone-panel);
+.native-content .phone-conversation-sheet[open] { display: flex; flex-direction: column; }
+.phone-conversation-sheet h2 { margin: 0; font-size: 17px; font-weight: 650; }
+.phone-conversation-options {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
-.native-content .mobile-compose-sheet .mention-picker button { min-height: 44px; }
+.phone-conversation-options li + li { border-top: 1px solid var(--phone-line); }
+.native-content .phone-conversation-sheet .phone-conversation-options button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 8px;
+  text-align: left;
+  gap: 9px;
+}
+.phone-conversation-options button:active { background: var(--phone-bubble); }
+.phone-conversation-options button[aria-current="true"] { font-weight: 650; }
+.phone-conversation-options button > span:not(.avatar-availability) {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.phone-conversation-options button > svg { flex: none; }
+.native-content .phone-conversation-sheet .phone-workspace-path {
+  margin: 0;
+  padding: 7px 8px;
+  color: var(--phone-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.phone-workspace-nav { display: flex; gap: 8px; }
+.phone-workspace-nav button {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding-inline: 8px; min-height: 38px; border-radius: 8px; background: var(--phone-bubble);
+}
+.native-content .phone-conversation-sheet .phone-workspace-commit {
+  justify-content: center;
+  flex: none;
+  background: var(--phone-ink);
+  color: var(--phone-panel);
+  font-weight: 620;
+}
+.phone-workspace-commit:disabled { opacity: .45; }
+.phone-workspace-error { color: var(--destructive-foreground); overflow-wrap: anywhere; padding-inline: 8px; }
+.phone-workspace-error button { color: var(--info-foreground); min-height: 36px; }
 .native-content .mobile-compose-sheet :is(.conversation-permission, .model-picker-trigger) { min-height: 44px; }

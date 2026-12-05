@@ -33,6 +33,13 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     return server.threads.createThread({ title, activeOwnerMemberId: id });
   };
   const chat = addConversation(first, 'mobile-team', '团队对话');
+  first.db.upsertMember({ id: 'mobile-codex', name: 'Codex', platformId: 'codex', location: 'local', driverKind: 'mock',
+    config: {}, capabilities: caps, status: 'ready', statusMessage: '在线' });
+  const workspaceRoot = await fs.realpath(temp);
+  const projectPath = path.join(workspaceRoot, '项目目录');
+  await fs.mkdir(projectPath);
+  await fs.writeFile(path.join(projectPath, 'workspace-marker.txt'), 'selected-from-mobile');
+  first.threads.updateThread(chat.id, { workspacePath: workspaceRoot });
   addConversation(second, 'mobile-local', '本机对话');
   const bases = await Promise.all([first.listen(0), second.listen(0)]);
   const api = 'fixture-mobile-admin';
@@ -51,7 +58,11 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
   const { file } = await upload.json();
   first.auth.revokeSession(seed.session.id);
   const assetUrl = '/api/v2/space/files/' + file.id;
-  first.registry.mockDriver.handlers.set('mobile-team', async () => ({ text: '移动端实时回传通过\n\n![回执图片](' + assetUrl + ')' }));
+  first.registry.mockDriver.handlers.set('mobile-team', async input => {
+    const marker = await fs.readFile(path.join(input.cwd, 'workspace-marker.txt'), 'utf8');
+    await fs.writeFile(path.join(input.cwd, 'workspace-result.txt'), marker);
+    return { text: '移动端实时回传通过\n\n![回执图片](' + assetUrl + ')' };
+  });
 
   const browser = await chromium.launch({ channel: 'chrome' });
   try {
@@ -137,21 +148,44 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.equal(first.auth.listSessions()[0].id, activeSession.id);
     assert.equal(await page.locator('.comm-header h1').evaluate(el => getComputedStyle(el.parentElement!).display), 'flex');
     assert.equal(await page.locator('.native-workbench-nav').count(), 0);
-    assert.equal(await page.locator('.comm-header').evaluate(el => el.getBoundingClientRect().height), 56);
+    assert.equal(await page.locator('.comm-header').evaluate(el => el.getBoundingClientRect().height), 72);
     const composerBounds = await page.locator('.chat-composer').boundingBox();
     assert.ok(composerBounds && composerBounds.height <= 64);
     await page.getByRole('button', { name: '对话工具', exact: true }).click();
     const sheet = page.getByRole('dialog', { name: '对话工具' });
     await sheet.getByRole('button', { name: '拍照' }).waitFor();
-    await sheet.getByRole('button', { name: '切换对接成员' }).click();
-    await sheet.getByLabel('选择对接成员').waitFor();
+    assert.equal(await sheet.getByRole('button', { name: /切换.*成员/ }).count(), 0);
     await capture('mobile-tools');
     await sheet.getByRole('button', { name: '关闭对话工具' }).click();
+    const composer = page.locator('.chat-composer textarea');
+    await composer.fill('请验证手机端的实时对话');
+    const member = (name: string) => page.getByRole('button', { name: `切换成员，当前为 ${name}` });
+    const members = page.getByRole('dialog', { name: '切换成员' });
+    await member('测试成员').click();
+    assert.equal(await members.getByRole('button', { name: /测试成员/ }).getAttribute('aria-current'), 'true');
+    if (proof) await capture('mobile-member-picker');
+    await members.getByRole('button', { name: 'Codex', exact: true }).click();
+    await member('Codex').waitFor();
+    assert.equal(first.threads.getThread(chat.id)?.activeOwnerMemberId, 'mobile-codex');
+    const pickWorkspace = page.getByRole('button', { name: '选择工作目录' });
+    await pickWorkspace.click();
+    const folders = page.getByRole('dialog', { name: '选择工作目录' });
+    await folders.getByRole('button', { name: '项目目录', exact: true }).click();
+    await folders.getByText('这里没有子目录', { exact: true }).waitFor();
+    await folders.getByRole('button', { name: '上一级' }).click();
+    await folders.getByRole('button', { name: '项目目录', exact: true }).click();
+    await folders.getByText(projectPath, { exact: true }).waitFor();
+    await folders.getByRole('button', { name: '使用此目录' }).click();
+    await folders.waitFor({ state: 'hidden' });
+    assert.equal(await pickWorkspace.innerText(), '项目目录');
+    assert.equal(first.threads.getThread(chat.id)?.workspacePath, projectPath);
+    await member('Codex').click();
+    await members.getByRole('button', { name: /测试成员/ }).click();
+    await member('测试成员').waitFor();
+    assert.equal(await composer.inputValue(), '请验证手机端的实时对话');
     await page.getByRole('button', { name: '打开侧边导航' }).click();
     assert.equal(await page.getByTestId('sidebar-connect-phone-btn').count(), 0);
     await page.locator('.mobile-sidebar-backdrop').click({ position: { x: 370, y: 170 } });
-    const composer = page.locator('.chat-composer textarea');
-    await composer.fill('请验证手机端的实时对话');
     const back = () => page.evaluate(() => window.dispatchEvent(new Event('dw-native-back', { cancelable: true })));
     assert.equal(await back(), false);
     const openSidebar = page.locator('.communication.mobile-sidebar-open #workbench-sidebar');
@@ -179,6 +213,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
         messages:first.threads.listMessages(chat.id).map(m => ({status:m.turnStatus,body:m.body.slice(0,200)})) }));
       throw error;
     });
+    assert.equal(await fs.readFile(path.join(projectPath, 'workspace-result.txt'), 'utf8'), 'selected-from-mobile');
     const imageCard = page.getByTestId('chat-image-card');
     const image = imageCard.locator('img');
     await image.waitFor();

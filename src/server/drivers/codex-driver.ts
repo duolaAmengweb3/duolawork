@@ -541,6 +541,7 @@ export class CodexAppServerDriver implements AgentDriver {
         }
         const started = await rpc.call('turn/start', {
           threadId: sessionId,
+          cwd: input.cwd,
           ...(input.permissionMode === 'read_only' ? {
             approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalsReviewer: 'user'
           } : input.permissionMode === 'approval_required' ? {

@@ -13,6 +13,8 @@ test('From the composer to the native turn, model and effort belong to each memb
     command,
     `#!${process.execPath}
 const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const send = value => process.stdout.write(JSON.stringify(value)+'\\n');
 const models = ['standard','deep','fixed'].map((model,index)=>({model,displayName:model,isDefault:index===0,
   supportedReasoningEfforts: index===2 ? [] : ['low','high'].map(reasoningEffort=>({reasoningEffort})),defaultReasoningEffort:index===2?null:'low'}));
@@ -24,7 +26,9 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   if (method==='turn/start') {
     const {threadId,model,effort}=params,turnId=randomUUID();
     send({id,result:{turn:{id:turnId}}});
-    send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',id:'final',phase:'final_answer',text:'执行端收到 '+model+' / '+effort}}});
+    const marker = path.join(params.cwd, 'workspace-marker.txt');
+    const suffix = fs.existsSync(marker) ? ' · '+fs.readFileSync(marker,'utf8') : '';
+    send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',id:'final',phase:'final_answer',text:'执行端收到 '+model+' / '+effort+suffix}}});
     return send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'completed'}}});
   }
   send({id,result:{}});
@@ -89,6 +93,13 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       model: 'deep',
       effort: 'high'
     });
+    const repo = path.join(dir, 'selected-repository');
+    fs.mkdirSync(repo);
+    fs.writeFileSync(path.join(repo, 'workspace-marker.txt'), '目录切换生效');
+    app.threads.updateThread(first.id, { workspacePath: repo });
+    await page.locator('.chat-composer textarea').fill('确认后续执行目录');
+    await page.getByRole('button', { name: '发送消息', exact: true }).click();
+    await page.getByText('执行端收到 deep / high · 目录切换生效', { exact: true }).waitFor();
     let releaseSwitch!: () => void;
     const delayedOwner = new Promise<void>(resolve => {releaseSwitch = resolve;});
     await page.route('**/threads/*/owner', async route => {await delayedOwner; await route.continue();}, {times:1});

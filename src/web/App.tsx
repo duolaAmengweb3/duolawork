@@ -3,6 +3,7 @@ import type { MobileTarget } from '../shared/notification-types.js';
 import { ViewCache, ViewCacheContext, useViewCache, useViewData } from './view-cache.js';
 import { Toaster } from 'sonner';
 import { ModelPicker } from './ModelPicker.js';
+import { NativeConversationControls } from './NativeConversationControls.js';
 import { WorkMateControls, WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
 import { WorkMateForward } from './WorkMateForward.js';
 import type { WorkMateConflict } from './WorkMateConflicts.js';
@@ -3561,14 +3562,14 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         ) : viewMode === 'thread' && activeThread ? (
           <>
             <header className="comm-header">
-              <div>
+              <div className={__DW_NATIVE_SHELL__ ? 'phone-conversation-header' : undefined}>
                 {mobileNavigation}
                 {!__DW_NATIVE_SHELL__ && <AgentAvatar
                   small
                   name={currentOwner?.name || activeThread.activeOwnerMemberId}
                   platformId={currentOwner?.platformId}
                 />}
-                <div>
+                <div className={__DW_NATIVE_SHELL__ ? 'phone-conversation-identity' : undefined}>
                   {editingThreadTitle ? (
                     <form
                       onSubmit={(e) => {
@@ -3602,12 +3603,24 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       </button>
                     </div>
                   )}
-                  <p className="flex items-center gap-2">
+                  {__DW_NATIVE_SHELL__ ? (
+                    <NativeConversationControls key={activeThread.id + ':' + activeThread.activeOwnerMemberId}
+                      thread={activeThread} members={members}
+                      ownerName={currentOwner?.name || activeThread.activeOwnerMemberId}
+                      statusText={ownerStatusLabel} statusClass={ownerStatusClass}
+                      switching={switchingThreads.has(activeThread.id)}
+                      workspaceAvailable={isLocalCodingMember(currentOwner) && !isPendingThreadId(activeThread.id)}
+                      onSwitch={memberId => void handleSwitchOwner(memberId)}
+                      onWorkspace={workspace => {
+                        setThreads(previous => previous.map(thread => thread.id === mainThreadId ? { ...thread, ...workspace } : thread));
+                      }}
+                    />
+                  ) : <p className="flex items-center gap-2">
                     <span>{currentOwner?.name || activeThread.activeOwnerMemberId}</span>
                     <span className={`inline-availability ${ownerStatusClass}`}>
                       {ownerStatusLabel}
                     </span>
-                    {!__DW_NATIVE_SHELL__ && showWorkspaceBinding && (
+                    {showWorkspaceBinding && (
                       <button
                         type="button"
                         onClick={() => void handleChooseThreadWorkspace()}
@@ -3620,7 +3633,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         </span>
                       </button>
                     )}
-                  </p>
+                  </p>}
                 </div>
               </div>
 
@@ -4478,8 +4491,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   <div className="composer-toolbar">
                     <ComposerTools {...(__DW_NATIVE_SHELL__ ? {
                       className: 'mobile-compose-sheet',
-                      'aria-label': L('对话工具', 'Conversation tools'),
-                      onClose: () => setOwnerMenuOpen(false)
+                      'aria-label': L('对话工具', 'Conversation tools')
                     } : {})} onClick={(e) => e.stopPropagation()}>
                       {__DW_NATIVE_SHELL__ && <div className="mobile-sheet-heading">
                         <strong>{L('对话工具', 'Conversation tools')}</strong>
@@ -4541,7 +4553,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         <Paperclip size={16} />
                         {__DW_NATIVE_SHELL__ && L('上传文件', 'Upload files')}
                       </button>
-                      <button
+                      {!__DW_NATIVE_SHELL__ && <button
                         type="button"
                         onClick={() => setOwnerMenuOpen((o) => !o)}
                         className="dw-btn dw-btn-ghost dw-btn-icon"
@@ -4549,8 +4561,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         title={L('切换成员', 'Switch member')}
                       >
                         <AtSign size={16} />
-                        {__DW_NATIVE_SHELL__ && L('切换成员', 'Switch agent')}
-                      </button>
+                      </button>}
                       <button
                         type="button"
                         onClick={event => {
@@ -4570,10 +4581,10 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         {!isPendingThreadId(activeThreadId) && <button type="button" onClick={event => { closeComposerTools(event.currentTarget); setWakeControlsOpen(value => !value); }}><Clock size={16} />{L('唤醒', 'Wake-ups')}</button>}
                         {controlsEnabled && <PermissionPicker value={activeThread.permissionMode ?? 'full_access'} member={currentOwner} onChange={mode => void setThreadPermission(activeThread.id, mode)} />}
                       </>}
-                      {ownerMenuOpen && (
+                      {!__DW_NATIVE_SHELL__ && ownerMenuOpen && (
                         <div className="mention-picker" aria-label={L('选择对接成员', 'Select member')}>
                           {members.map((m) => (
-                            <button key={m.id} type="button" onClick={__DW_NATIVE_SHELL__ ? event => { closeComposerTools(event.currentTarget); void handleSwitchOwner(m.id); } : () => void handleSwitchOwner(m.id)}>
+                            <button key={m.id} type="button" onClick={() => void handleSwitchOwner(m.id)}>
                               <AgentAvatar small name={m.name} platformId={m.platformId} />
                               <span>
                                 {m.name}
