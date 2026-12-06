@@ -749,7 +749,7 @@ export class ExecutionNodeHub {
       if (!callId || !turn?.onApproval || turn.nodeId !== nodeId || !live.supportsTurnControls) return;
       if (turn.approvalCalls.has(callId)) return;
       const request = msg.request;
-      if (!['command', 'file_change', 'permission', 'secret', 'mcp_connection'].includes(request?.kind) ||
+      if (!['command', 'file_change', 'permission', 'secret', 'mcp_connection','browser'].includes(request?.kind) ||
         typeof request.title !== 'string' || typeof request.summary !== 'string' || !Array.isArray(request.options)) return;
       turn.approvalCalls.add(callId);
       const value = await turn.onApproval(request).catch(() => null);

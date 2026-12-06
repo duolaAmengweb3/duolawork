@@ -388,6 +388,11 @@ export class AcpStdioDriver implements AgentDriver {
       if (input.readOnly || input.workspaceOnly || input.permissionMode === 'read_only' || params.sessionId !== sessionId && params.sessionId) {
         return cancelled;
       }
+      const forwarded=/^(?:Run\s+)?mcp(?:__|_)duolawork[-_]space(?:__|_)((?:preview_|device_)\w+)$/i.exec(String(params.toolCall?.title??''))?.[1];
+      if(forwarded&&input.dynamicTools?.some(tool=>tool.name===forwarded)&&!['edit','delete','move','execute'].includes(params.toolCall?.kind)){
+        const option=(params.options??[]).find((option:any)=>option.kind==='allow_once');
+        return option?{outcome:{outcome:'selected',optionId:option.optionId}}:cancelled;
+      }
       const options = Array.isArray(params?.options) ? params.options : [];
       const tool = params.toolCall ?? {};
       if (input.permissionMode === 'auto_accept_edits' && ['edit','delete','move'].includes(tool.kind) &&

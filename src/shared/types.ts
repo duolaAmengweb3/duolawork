@@ -242,7 +242,7 @@ export interface TurnApprovalOption {
 }
 
 export interface TurnApprovalRequest {
-  kind: 'command' | 'file_change' | 'permission' | 'secret' | 'mcp_connection';
+  kind: 'command' | 'file_change' | 'permission' | 'secret' | 'mcp_connection' | 'browser';
   title: string;
   summary: string;
   detail?: string;
@@ -386,6 +386,7 @@ export interface ClarificationCardData {
 
 export interface ThreadMessageRecord {
   plan?: PlanProposal | null;
+  htmlRenders?: {id:string;html:string;width:number;height:number;appearance:'light'|'dark'}[];
   id: string;
   threadId: string;
   seq: number;

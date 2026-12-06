@@ -153,12 +153,15 @@ export class ClaudeStreamClient {
    const input=active.input,tool=String(request.tool_name),args=request.input??{};
    const file=args.file_path??args.notebook_path??args.path;
    const inside=isPathInWorkspace(input.cwd,file??input.cwd);
+   const forwarded=/^mcp__duolawork[-_]space__((?:preview_|device_)\w+)$/.exec(tool)?.[1];
+   const hostControlled=Boolean(forwarded&&input.dynamicTools?.some(definition=>definition.name===forwarded));
    const reading=readTools.has(tool)&&(!['Read','Glob','Grep'].includes(tool)||inside)||
     Boolean(input.dynamicTools?.some(definition=>definition.name==='submit_plan')&&/^mcp__duolawork[-_]space__submit_plan$/.test(tool));
    const editing=fileTools.has(tool)&&isPathInWorkspace(input.cwd,file);
    const scope=createHash('sha256').update(JSON.stringify([tool,file??args])).digest('hex');
    let choice:string|null|undefined;
    if(input.readOnly||input.permissionMode==='read_only')choice=reading?'allow_once':null;
+   else if(hostControlled)choice='allow_once';
    else if(input.workspaceOnly)choice=reading||editing?'allow_once':null;
    else if(input.permissionMode==='auto_accept_edits'&&(reading||editing))choice='allow_once';
    else if(!input.permissionMode||input.permissionMode==='full_access'||this.sessionGrants.has(scope))choice='allow_once';

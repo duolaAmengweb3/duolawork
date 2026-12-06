@@ -1,3 +1,7 @@
+import {Terminals} from './terminals.js';
+import {Devices} from './devices.js';
+import {HtmlRenders} from './html-render.js';
+import {DebugTools,DEBUG_TOOL_NAMES} from './debug-tools.js';
 import { NodeUpgradePackages } from './node-upgrade.js';
 import { NODE_BUNDLE_PATH } from '../node-runner/updater.js';
 import { MOBILE_RELEASE_DOWNLOAD_PATH, MobileReleaseStore } from './mobile-releases.js';
@@ -113,7 +117,7 @@ export class DuolaWorkApp {
     const runningTasks = this.db.sqlite.prepare("SELECT COUNT(*) AS count FROM v2_task_runs WHERE status='running'").get() as { count: number };
     return { pid: process.pid, uptimeMs: Date.now() - this.startedAt, buildId: this.buildInfo.id,
       serverSha256: this.buildInfo.serverSha256, draining: this.draining,
-      activeTurnCount: active.count + runningTasks.count + this.activeControls, activeTerminalCount: 0,
+      activeTurnCount: active.count + runningTasks.count + this.activeControls, activeTerminalCount: this.terminals?.activeCount??0,
       desktopConnected: this.desktopHost?.connected ?? this.desktopClientView.ready,
       theme: this.db.getSetting('ui_theme', 'light'),
       stopOnQuit: this.db.getSetting('desktop.stop_daemon_on_quit', false) };
@@ -135,6 +139,10 @@ export class DuolaWorkApp {
   public readonly worktrees: WorktreeManager;
   public readonly pullRequests: PullRequests;
   public readonly issues: Issues;
+  public readonly terminals:Terminals;
+  public readonly devices:Devices;
+  public readonly html:HtmlRenders;
+  public readonly debugging:DebugTools;
   public readonly development: DevelopmentTools;
   public readonly projectScripts: ProjectScripts;
   public readonly threads: ThreadEngine;
@@ -211,7 +219,10 @@ export class DuolaWorkApp {
     this.issues = new Issues(this.db, this.threads, this.pullRequests.run);
     this.development = new DevelopmentTools(this.threads, this.pullRequests, this.issues);
     this.threads.development = this.development;
-    this.projectScripts = new ProjectScripts(this.db, this.threads);
+    this.terminals=new Terminals(this.db,this.threads,this.auth);
+    this.devices=new Devices();this.html=new HtmlRenders(this.db,options.previewNative);
+    this.debugging=new DebugTools(this.threads,this.devices,this.html);this.threads.debugging=this.debugging;
+    this.projectScripts = new ProjectScripts(this.db, this.threads,this.terminals);
     this.threads.onWorkspaceCreated = thread => this.projectScripts.run(thread, 'create');
     this.pullRequests.onSettle = threadId => {
       const thread = this.threads.getThread(threadId);
@@ -807,6 +818,14 @@ export class DuolaWorkApp {
     args: Record<string, unknown>
   ): Promise<unknown> {
     const step = claims.principalKind === 'task_worker' ? claims.stepId : null;
+    if(DEBUG_TOOL_NAMES.has(toolName)){
+      if(claims.principalKind!=='thread_owner'||claims.toolPolicy==='none')throw new SandboxForbiddenError('forbidden_debug','仅会话负责人可操作调试工具');
+      const thread=this.threads.getThread(claims.threadId);const message=this.threads.activeTurnMessage(claims.threadId);
+      if(!thread||thread.interactionMode==='plan'||message?.attemptId!==claims.attemptId)throw new SandboxForbiddenError('forbidden_debug','原回合不可操作调试工具');
+      const mode=thread.permissionMode??'full_access';
+      return this.debugging.tool(thread.id,message.id,toolName,args,mode,request=>this.threads.approvals.request({threadId:thread.id,messageId:message.id,attemptId:claims.attemptId},request),
+        ()=>this.threads.activeTurnMessage(thread.id)?.attemptId===claims.attemptId&&(this.threads.getThread(thread.id)?.permissionMode??'full_access')===mode);
+    }
     if (DEVELOPMENT_TOOL_NAMES.has(toolName)) {
       if (claims.principalKind !== 'thread_owner' || claims.toolPolicy === 'none') throw new SandboxForbiddenError('forbidden_project', '仅会话负责人可操作项目');
       const thread = this.threads.getThread(claims.threadId);
@@ -1299,6 +1318,7 @@ export class DuolaWorkApp {
     this.httpServer = server;
     this.nodeHub.attachToServer(server);
     this.desktopHost?.attach(server);
+    this.terminals.attach(server);
 
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -1410,6 +1430,9 @@ export class DuolaWorkApp {
     this.workmates.close();
     this.pullRequests.close();
     await this.projectScripts.close();
+    await this.terminals.close();
+    this.devices.close();
+    await this.preview.close();
     this.desktopHost?.close();
     this.threads.queue.close();
     this.threads.approvals.close();
@@ -1548,7 +1571,7 @@ export class DuolaWorkApp {
       if (this.draining && ['POST','PATCH','PUT'].includes(method) && !/\/(abort|approvals|cancel-all|cancel)(?:\/|$)/.test(pathname)) {
         return sendJson(res, 503, { message: '后台正在准备更新，请稍后重试', error: 'draining' });
       }
-      if (['POST','PATCH','PUT'].includes(method) && (/\/(git|development|worktree-handoff|worktree-select)(?:\/|$)/.test(pathname) || pathname === '/api/v2/threads')) {
+      if (['POST','PATCH','PUT'].includes(method) && (/\/(git|development|worktree-handoff|worktree-select|devices|terminals|preview)(?:\/|$)/.test(pathname) || pathname === '/api/v2/threads')) {
         this.activeControls++;
         countedControl = true;
       }
@@ -2708,11 +2731,19 @@ export class DuolaWorkApp {
         return sendJson(res, 201, { thread, messages: this.threads.listMessages(thread.id) });
       }
 
-      const previewMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/preview(?:\/(snapshot))?$/);
+      const previewMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/preview(?:\/(snapshot|recording|control))?$/);
       if (previewMatch) {
         const threadId = decodeURIComponent(previewMatch[1]);
         if (!this.threads.getThread(threadId)) return sendJson(res, 404, { error: '对话不存在' });
-        if (method === 'GET' && previewMatch[2]) {
+        if(method==='POST'&&previewMatch[2]==='control'){
+          const body=await readJsonBody(req,128*1024);
+          return sendJson(res,200,await this.preview.tool(threadId,String(body.tool),body.arguments??{},'full_access',async()=> 'allow',()=>true,true));
+        }
+        if(method==='GET'&&previewMatch[2]==='recording'){
+          const bytes=await this.preview.recording(threadId,url.searchParams.get('id'));if(!bytes)return sendJson(res,404,{error:'录制已过期'});
+          res.writeHead(200,{'Content-Type':'video/webm','Content-Length':bytes.length,'Content-Disposition':'attachment; filename="preview.webm"','Cache-Control':'no-store'});res.end(bytes);return;
+        }
+        if (method === 'GET' && previewMatch[2]==='snapshot') {
           const bytes = this.preview.snapshot(threadId, url.searchParams.get('id'));
           if (!bytes) return sendJson(res, 404, { error: '预览截图已失效' });
           res.writeHead(200, {
@@ -2726,6 +2757,28 @@ export class DuolaWorkApp {
         if (method === 'PATCH' && !previewMatch[2]) return sendJson(res, 200,
           this.preview.update(threadId, await readJsonBody(req, 16 * 1024)));
       }
+
+      if(pathname==='/api/v2/terminals'){
+        if(method==='GET')return sendJson(res,200,{terminals:this.terminals.list(url.searchParams.get('threadId')??undefined,url.searchParams.get('projectId')??undefined)});
+        if(method==='POST')return sendJson(res,201,{terminal:await this.terminals.create(await readJsonBody(req,32*1024))});
+      }
+      const terminalMatch=pathname.match(/^\/api\/v2\/terminals\/([^/]+)(?:\/(resize|ticket|output|input))?$/);
+      if(terminalMatch){const id=decodeURIComponent(terminalMatch[1]);
+        if(method==='DELETE'&&!terminalMatch[2])return sendJson(res,200,await this.terminals.stop(id));
+        if(method==='GET'&&terminalMatch[2]==='output')return sendJson(res,200,this.terminals.output(id,url.searchParams.has('since')?Number(url.searchParams.get('since')):undefined));
+        if(method==='POST'&&terminalMatch[2]==='ticket')return sendJson(res,200,this.terminals.issueTicket(id,req,forceAuth));
+        if(method==='POST'){const body=await readJsonBody(req,24*1024);
+          if(terminalMatch[2]==='resize')return sendJson(res,200,this.terminals.resize(id,body.cols,body.rows));
+          if(terminalMatch[2]==='input')return sendJson(res,200,this.terminals.input(id,body.data));
+        }
+      }
+      if(pathname==='/api/v2/devices'&&method==='GET')return sendJson(res,200,await this.devices.list());
+      const deviceImage=pathname.match(/^\/api\/v2\/devices\/screenshot\/([\w-]+)$/);
+      if(deviceImage&&method==='GET'){const bytes=this.devices.image(deviceImage[1]);if(!bytes)return sendJson(res,404,{error:'截图已过期，请重新截图'});
+        res.writeHead(200,{'Content-Type':'image/png','Content-Length':bytes.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(bytes);return;
+      }
+      const deviceMatch=pathname.match(/^\/api\/v2\/devices\/([^/]+)\/(open|close|screenshot)$/);
+      if(deviceMatch&&method==='POST'){const id=decodeURIComponent(deviceMatch[1]);return sendJson(res,200,deviceMatch[2]==='open'?await this.devices.open(id):deviceMatch[2]==='close'?await this.devices.stop(id):await this.devices.screenshot(id,false));}
 
       const developmentMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/(development|pull-requests|issues)$/);
       if (developmentMatch) {

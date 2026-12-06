@@ -1,10 +1,11 @@
 import { useWorkbenchMedia } from './lib/mobile-runtime.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ChevronDown, ExternalLink, RotateCw, Square } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChevronDown, ExternalLink, RotateCw, Square, Plus, X, Circle, Download } from 'lucide-react';
 import type { PreviewState, PreviewTheme, PreviewViewport } from '../shared/preview-protocol.js';
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from './components/ui/menu.js';
 import { useI18n } from './lib/i18n.js';
 import { useViewCache, useViewData } from './view-cache.js';
+import {MobileSheet} from './lib/mobile-sheet.js';
 import { workMateRequest } from './WorkMatePanel.js';
 
 type Rect = { x: number; y: number; width: number; height: number; visible: boolean };
@@ -14,7 +15,7 @@ type PreviewBridge = {
   previewCommand: (threadId: string, action: string, args?: object) => Promise<PreviewState>;
   onPreviewState: (callback: (state: PreviewState & { threadId: string }) => void) => () => void;
 };
-type Shared = { url: string; agentAvailable: boolean; agentEnabled: boolean; snapshotUrl: string | null };
+type Shared = { url: string; agentAvailable: boolean; agentEnabled: boolean; snapshotUrl: string | null;recordings?:{id:string;url:string}[] };
 const layers = '[role=menu],[role=listbox],[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open],:popover-open,' +
   '[data-preview-overlay],[data-slot$="-popup"],.chat-context-menu,.inference-panel,.dw-inline-panel,.mobile-sidebar-backdrop,.workmate-forward form';
 const empty: PreviewState = { url: '', loading: false, canGoBack: false, canGoForward: false, errorCount: 0, detached: false };
@@ -32,6 +33,8 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
   const [viewport, setViewport] = useState<PreviewViewport>('fit');
   const [theme, setTheme] = useState<PreviewTheme>('system');
   const [error, setError] = useState('');
+  const [customSize,setCustomSize]=useState(false);const [dimensions,setDimensions]=useState({width:728,height:844});
+  const [newProfile,setNewProfile]=useState(false);const [profileName,setProfileName]=useState('');const [recordingUrl,setRecordingUrl]=useState('');const [recordingBusy,setRecordingBusy]=useState(false);
   const restored = useRef(false);
   const addressEdited = useRef(false);
 
@@ -134,10 +137,12 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
       addressEdited.current = false;
     } catch (error) { setError((error as Error).message); }
   };
+  const recordingMedia=useWorkbenchMedia(recordingUrl||shared?.recordings?.at(-1)?.url);
+  const record=async()=>{setRecordingBusy(true);setError('');try{const result=await workMateRequest<any>(endpoint+'/control','POST',{tool:state.recording?'preview_recording_stop':'preview_recording_start',arguments:{tabId:state.activeTabId}});if(result.downloadUrl)setRecordingUrl(result.downloadUrl);}catch(error){setError((error as Error).message);}finally{setRecordingBusy(false);}};
   const snapshot = useWorkbenchMedia(shared?.snapshotUrl ?? undefined);
   const savedAddress = state.url || shared?.url || '';
   const target = /^https?:\/\//i.test(savedAddress) ? savedAddress : null;
-  const viewLabels = { fit: L('自适应','Fit'), desktop: L('桌面 1280','Desktop 1280'), mobile: L('手机 390','Mobile 390') };
+  const viewLabels:Record<PreviewViewport,string> = { tablet:L('平板 768','Tablet 768'),'iphone-se':'iPhone SE','iphone-16':'iPhone 16','pixel-9':'Pixel 9','ipad-pro':'iPad Pro',freeform:L('自定义','Custom'),fit: L('自适应','Fit'), desktop: L('桌面 1280','Desktop 1280'), mobile: L('手机 390','Mobile 390') };
   const themeLabels = { system: L('跟随系统','System'), light: L('浅色','Light'), dark: L('深色','Dark') };
 
   return <section className="preview-pane workbench-tool" aria-label={L('网页预览','Web preview')}>
@@ -149,6 +154,11 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
         title={L('弹出预览窗口','Pop out preview')} aria-label={L('弹出预览窗口','Pop out preview')}
         onClick={() => action('popout')}><ExternalLink size={14} /></button>}
     </form>
+    {desktop&&<div className="preview-tabs" role="group" aria-label={L('预览标签页','Preview tabs')}>{state.tabs?.map(tab=><div key={tab.id} data-active={tab.id===state.activeTabId}>
+      <button title={tab.url||tab.title} onClick={()=>{addressEdited.current=false;action('select-tab',{tabId:tab.id});}}>{tab.title||L('新标签','New tab')}</button>
+      <button aria-label={L('关闭预览标签 '+tab.title,'Close preview tab '+tab.title)} onClick={()=>action('close-tab',{tabId:tab.id})}><X size={11}/></button></div>)}
+      <button className="preview-icon" aria-label={L('新建预览标签','New preview tab')} onClick={()=>action('new-tab')}><Plus size={13}/></button>
+    </div>}
     {desktop && <div className="workbench-tool-line flex-wrap">
       <button type="button" className="preview-icon" aria-label={L('后退','Back')} disabled={!state.canGoBack} onClick={() => action('back')}><ArrowLeft size={14} /></button>
       <button type="button" className="preview-icon" aria-label={L('前进','Forward')} disabled={!state.canGoForward} onClick={() => action('forward')}><ArrowRight size={14} /></button>
@@ -157,15 +167,20 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
         {state.loading ? <Square size={13} /> : <RotateCw size={13} />}
       </button>
       <Menu>
-        <MenuTrigger render={<button className="preview-icon" type="button" aria-label={L('预览尺寸','Preview size')}>{viewLabels[viewport]}<ChevronDown size={11} /></button>} />
-        <MenuPopup align="start">{(['fit','desktop','mobile'] as const).map(value => <MenuItem key={value}
-          onClick={() => { setViewport(value); action('viewport', { value }); }}>{viewLabels[value]}</MenuItem>)}</MenuPopup>
+        <MenuTrigger render={<button className="preview-icon" type="button" aria-label={L('预览尺寸','Preview size')}>{viewLabels[state.viewport??viewport]}<ChevronDown size={11} /></button>} />
+        <MenuPopup align="start">{(['fit','desktop','mobile','tablet','iphone-se','iphone-16','pixel-9','ipad-pro','freeform'] as const).map(value => <MenuItem key={value}
+          onClick={() => {if(value==='freeform'){setDimensions(state.viewportSpec??{width:728,height:844});setCustomSize(true);}else{setViewport(value); action('resize', {preset:value==='fit'?'fill':value});} }}>{viewLabels[value]}</MenuItem>)}</MenuPopup>
       </Menu>
       <Menu>
         <MenuTrigger render={<button className="preview-icon" type="button" aria-label={L('预览主题','Preview theme')}>{themeLabels[theme]}<ChevronDown size={11} /></button>} />
         <MenuPopup>{(['system','light','dark'] as const).map(value => <MenuItem key={value}
           onClick={() => { setTheme(value); action('theme', { value }); }}>{themeLabels[value]}</MenuItem>)}</MenuPopup>
       </Menu>
+      {state.viewportSpec&&<button className="preview-icon" aria-label={L('旋转预览','Rotate preview')} onClick={()=>action('resize',{preset:'freeform',width:state.viewportSpec!.height,height:state.viewportSpec!.width})}><RotateCw size={12}/></button>}
+      <Menu><MenuTrigger render={<button className="preview-icon" aria-label={L('预览登录配置','Preview login profile')}>{state.profileId==='default'||!state.profileId?L('默认配置','Default profile'):state.profileId}<ChevronDown size={11}/></button>}/>
+        <MenuPopup>{(state.profiles??['default']).map(profile=><MenuItem key={profile} disabled={profile===state.profileId} onClick={()=>action('new-tab',{profileId:profile,url:state.url||undefined})}>{profile==='default'?L('默认配置','Default profile'):profile}</MenuItem>)}<MenuItem onClick={()=>{setProfileName('');setNewProfile(true);}}><Plus size={12}/>{L('新建登录配置','New login profile')}</MenuItem></MenuPopup></Menu>
+      <button className="preview-icon" disabled={!state.url||recordingBusy} aria-label={state.recording?L('停止录制','Stop recording'):L('开始录制','Start recording')} onClick={()=>void record()}>{state.recording?<Square size={12}/>:<Circle size={12}/>}</button>
+      {recordingMedia&&<a className="preview-icon" href={recordingMedia} download="preview.webm" aria-label={L('下载录制','Download recording')}><Download size={12}/></a>}
       {state.errorCount > 0 && <span className="preview-errors">{L(`报错 ${state.errorCount}`, `${state.errorCount} errors`)}</span>}
     </div>}
     {(error || state.error) && <p className="workbench-tool-error" role="alert">{error || state.error}</p>}
@@ -183,5 +198,7 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
           .then(data => views.put(endpoint, data)).catch(err => setError(err.message));
       }} />{L('允许 Agent 操作此对话的预览','Let the agent use this conversation preview')}
     </label>}
+    <MobileSheet open={customSize} onOpenChange={setCustomSize} title={L('自定义预览尺寸','Custom viewport')}><form className="preview-size-form" onSubmit={event=>{event.preventDefault();action('resize',{preset:'freeform',...dimensions});setViewport('freeform');setCustomSize(false);}}><label>{L('宽度','Width')}<input className="dw-input" type="number" min="200" max="3840" value={dimensions.width} onChange={event=>setDimensions({...dimensions,width:Number(event.target.value)})}/></label><label>{L('高度','Height')}<input className="dw-input" type="number" min="200" max="3840" value={dimensions.height} onChange={event=>setDimensions({...dimensions,height:Number(event.target.value)})}/></label><button className="dw-btn dw-btn-primary">{L('应用','Apply')}</button></form></MobileSheet>
+    <MobileSheet open={newProfile} onOpenChange={setNewProfile} title={L('新建登录配置','New login profile')}><form className="preview-size-form" onSubmit={event=>{event.preventDefault();action('new-tab',{profileId:profileName.trim(),url:state.url||undefined});setNewProfile(false);}}><label>{L('配置名称','Profile name')}<input className="dw-input" value={profileName} maxLength={64} required onChange={event=>setProfileName(event.target.value)}/></label><p>{L('每个配置单独保存登录状态。请在预览窗口内亲自登录。','Each profile keeps its own sign-ins. Sign in manually in the preview window.')}</p><button className="dw-btn dw-btn-primary" disabled={!profileName.trim()}>{L('创建','Create')}</button></form></MobileSheet>
   </section>;
 }

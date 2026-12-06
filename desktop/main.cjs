@@ -396,7 +396,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('dw2:preview-command', async (event, id, action, args) => {
     if (!isPreviewSender(event) || typeof id !== 'string' ||
-      !['navigate','back','forward','reload','stop','viewport','theme','popout','status'].includes(action)) {
+      !['navigate','back','forward','reload','stop','viewport','theme','popout','status','resize','new-tab','select-tab','close-tab'].includes(action)) {
       return { error: '预览请求无效' };
     }
     try { return await previewRuntime.command(id, action, args); }

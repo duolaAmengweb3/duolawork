@@ -638,6 +638,8 @@ export class DriverRegistry {
       } : undefined;
       let planSubmitted=false;
       const planOnly=Boolean(input.readOnly&&dynamicTools?.some(tool=>tool.name==='submit_plan'));
+      const canRender=Boolean(dynamicTools?.some(tool=>tool.name==='html_render'));
+      let htmlSubmitted=false;
       const callTool = input.onToolCall ? async (name: string, args: Record<string, unknown>) => {
         if (timedOutReleased || cancelReason) throw new Error('ATTEMPT_CANCELED');
         noteProgress();
@@ -650,6 +652,7 @@ export class DriverRegistry {
           }
           const result=await input.onToolCall!(name, secrets.args(args), attemptId, ask);
           if(planOnly&&name==='submit_plan')planSubmitted=true;
+          if(canRender&&name==='html_render')htmlSubmitted=true;
           return result;
         } finally {
           noteProgress();
@@ -663,7 +666,7 @@ export class DriverRegistry {
       const execPromise = runWithChatImages(driver,
         {
           attemptId,
-          allowEmptyReply: input.targetKind !== 'thread_message'||planOnly,
+          allowEmptyReply: input.targetKind !== 'thread_message'||planOnly||canRender,
           member: input.member,
           scopeKey: input.scopeKey,
           cwd: input.cwd,
@@ -752,7 +755,7 @@ export class DriverRegistry {
       if (cancelReason) {
         throw new Error(cancelReason);
       }
-      if(planSubmitted&&!res.text.trim())res.text='方案已生成';
+      if((planSubmitted||htmlSubmitted)&&!res.text.trim())res.text=planSubmitted?'方案已生成':'已生成可视内容';
       if (input.targetKind === 'thread_message') requireTurnReply(res.text);
 
       const settledPrompt = res.sessionReset && fallbackFullPrompt ? fallbackFullPrompt : activePrompt;

@@ -68,7 +68,7 @@ test('Electron isolates and lays out the preview, hides it for overlays, and ren
     const preview = tabs.getByRole('button',{name:'预览',exact:true});
     const changes = tabs.getByRole('button',{name:'改动',exact:true});
     await changes.waitFor();
-    assert.equal(await tabs.getByRole('button').count(),5);
+    assert.equal(await tabs.getByRole('button').count(),7);
     await preview.click();
     const address = panel.getByRole('textbox',{name:'预览地址'});
     await address.fill(':' + port);
@@ -167,7 +167,7 @@ test('Electron isolates and lays out the preview, hides it for overlays, and ren
         await changes.click();
         await panel.getByRole('button',{name:/summary\.md/}).first().click();
         await panel.getByText('+After',{exact:true}).waitFor();
-        assert.equal(await native(),null);
+        assert.equal((await native())?.visible??false,false);
         assert.ok(await panel.locator('.space-content').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
         await capture(`changes-${width}-${dark?'dark':'light'}`);
       }
@@ -205,8 +205,9 @@ test('Electron isolates and lays out the preview, hides it for overlays, and ren
         bridge.previewCommand(threadId,'navigate',{url})));
     });
     assert.ok(unsafe.every((result:any)=>Boolean(result.error)));
+    const windowsBeforePopup=await app.evaluate(({BaseWindow})=>BaseWindow.getAllWindows().length);
     await app.evaluate(async ({webContents},id) => webContents.fromId(id)!.executeJavaScript('window.open("about:blank");null'),current.contentsId);
-    assert.equal(await app.evaluate(({BaseWindow})=>BaseWindow.getAllWindows().length),1);
+    assert.equal(await app.evaluate(({BaseWindow})=>BaseWindow.getAllWindows().length),windowsBeforePopup);
 
     await panel.getByRole('button',{name:'预览主题'}).click();
     await panel.getByRole('menuitem',{name:'深色',exact:true}).click();
@@ -227,10 +228,11 @@ test('Electron isolates and lays out the preview, hides it for overlays, and ren
     }
     await panel.getByRole('button',{name:'弹出预览窗口'}).click();
     await check(async () => (await native())?.windowId !== current.windowId);
-    await app.evaluate(({BaseWindow},mainId)=>BaseWindow.getAllWindows().find(w=>w.id!==mainId)?.close(),current.windowId);
+    const popoutId = (await native())?.windowId;
+    await app.evaluate(({BaseWindow},id)=>BaseWindow.getAllWindows().find(w=>w.id===id)?.close(),popoutId);
     await check(async () => (await native())?.windowId===current.windowId);
     await panel.getByRole('button',{name:'收起协作空间'}).click();
-    await check(async () => (await native())===null);
+    await check(async () => ((await native())?.visible ?? false) === false);
 
     const browser = await chromium.launch({channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium'});
     try {

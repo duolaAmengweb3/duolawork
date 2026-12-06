@@ -14,7 +14,8 @@ export default defineConfig({
   build: {
     outDir: path.join(rootDir, 'dist/web'),
     emptyOutDir: true,
-    assetsInlineLimit: 4096
+    assetsInlineLimit: 4096,
+    rollupOptions:{output:{manualChunks(id){if(id.includes('/node_modules/@xterm/'))return 'xterm';}}}
   },
   server: {
     port: 5178,

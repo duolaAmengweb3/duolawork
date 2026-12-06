@@ -1,3 +1,4 @@
+import {DEBUG_TOOL_NAMES} from '../debug-tools.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import { DEVELOPMENT_TOOL_NAMES } from '../development-tools.js';
@@ -32,7 +33,7 @@ export class ScopedTurnMcp {
     tools?: readonly DynamicToolDefinition[] }): Promise<McpHttpServerConfig | null> {
     const tools = (input.tools ?? []).filter(tool =>
       SPACE_TOOL_NAMES.has(tool.name) || THREAD_TASK_TOOL_NAMES.has(tool.name) || externalTools.has(tool.name) ||
-      tool.name === 'user_secret_request' || tool.name === 'submit_plan' || tool.name.startsWith('preview_') || DEVELOPMENT_TOOL_NAMES.has(tool.name));
+      tool.name === 'user_secret_request' || tool.name === 'submit_plan' || tool.name.startsWith('preview_') || DEVELOPMENT_TOOL_NAMES.has(tool.name) || DEBUG_TOOL_NAMES.has(tool.name));
     if (!tools.length) return null;
     const port = await this.listen();
     const key = createHash('sha256').update(JSON.stringify([input.memberId, input.scopeKey, input.cwd, tools])).digest('hex');
@@ -151,6 +152,11 @@ export class ScopedTurnMcp {
         const out = await invoke(tool.name, msg.params?.arguments ?? {});
         if (process.env.DUOLAWORK_ACP_DIAGNOSTICS === '1' && THREAD_TASK_TOOL_NAMES.has(tool.name)) {
           console.info('[duolawork/mcp] tools/call', { attemptId: lease.attemptId, tool: tool.name });
+        }
+        const image=out&&typeof out==='object'?(out as any).image:null;
+        if(image?.mimeType==='image/png'&&typeof image.base64==='string'){
+          const {image:_,...metadata}=out as any;
+          return {...base,result:{content:[{type:'text',text:JSON.stringify(metadata)},{type:'image',mimeType:'image/png',data:image.base64}]}};
         }
         return { ...base, result: { content: [{ type: 'text', text: JSON.stringify(out ?? null) }] } };
       } catch (error) {

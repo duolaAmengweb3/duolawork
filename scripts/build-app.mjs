@@ -67,7 +67,7 @@ await esbuild({
   format: 'esm',
   target: 'node24',
   banner: esmNodeBanner,
-  external: ['node:*', 'electron', 'bufferutil', 'utf-8-validate'],
+  external: ['node:*', 'electron', 'node-pty', 'bufferutil', 'utf-8-validate'],
   sourcemap: false,
   logLevel: 'silent'
 });
@@ -80,7 +80,7 @@ await esbuild({
   format: 'esm',
   target: 'node24',
   banner: esmNodeBanner,
-  external: ['node:*', 'electron', 'bufferutil', 'utf-8-validate'],
+  external: ['node:*', 'electron', 'node-pty', 'bufferutil', 'utf-8-validate'],
   sourcemap: false,
   logLevel: 'silent'
 });
@@ -94,7 +94,7 @@ await esbuild({
   format: 'esm',
   target: 'node24',
   banner: esmNodeBanner,
-  external: ['node:*', 'electron', 'bufferutil', 'utf-8-validate'],
+  external: ['node:*', 'electron', 'node-pty', 'bufferutil', 'utf-8-validate'],
   sourcemap: false,
   logLevel: 'silent'
 });
@@ -112,16 +112,21 @@ const buildInfoPath = path.join(rootDir, 'dist', 'build-info.json');
 fs.writeFileSync(buildInfoPath, JSON.stringify(buildInfo, null, 2) + '\n');
 
 const distWebAssetsDir = path.join(rootDir, 'dist', 'web', 'assets');
-let totalJsGzipBytes = 0;
+let totalJsGzipBytes = 0;let coreJsGzipBytes=0;
+const builtHtml=fs.readFileSync(path.join(rootDir,'dist/web/index.html'),'utf8');
+const entryName=path.basename(builtHtml.match(/<script[^>]+type="module"[^>]+src="([^"]+)"/)?.[1]??'');
 if (fs.existsSync(distWebAssetsDir)) {
   for (const file of fs.readdirSync(distWebAssetsDir)) {
     if (file.endsWith('.js')) {
       const gz = zlib.gzipSync(fs.readFileSync(path.join(distWebAssetsDir, file)));
       totalJsGzipBytes += gz.length;
+      if(/^(xterm|terminal-vendor)-/.test(file)){if(builtHtml.includes(file))throw new Error('xterm must load only on demand');}else coreJsGzipBytes+=gz.length;
+      if(file===entryName&&gz.length>=160*1024)throw new Error('Entry JavaScript exceeds 160 KiB');
     }
   }
 }
 
+if(coreJsGzipBytes>=280*1024)throw new Error('Core JavaScript exceeds 280 KiB: '+coreJsGzipBytes);
 console.log(
-  `[build] ready version=${buildInfo.version} buildId=${buildInfo.id} jsGzipKB=${(totalJsGzipBytes / 1024).toFixed(2)}`
+  `[build] coreGzipKB=${(coreJsGzipBytes/1024).toFixed(2)} ready version=${buildInfo.version} buildId=${buildInfo.id} jsGzipKB=${(totalJsGzipBytes / 1024).toFixed(2)}`
 );

@@ -22,6 +22,7 @@ export default defineConfig({
     __DW_MOBILE_VERSION_CODE__: versionCode
   },
   publicDir: fileURLToPath(new URL('../src/web/public/', import.meta.url)),
+  build:{rollupOptions:{output:{manualChunks(id){if(id.includes('/node_modules/@xterm/'))return 'xterm';}}}},
   resolve: { dedupe: ['react', 'react-dom'] },
   server: { fs: { allow: [searchForWorkspaceRoot(workspace)] } }
 });

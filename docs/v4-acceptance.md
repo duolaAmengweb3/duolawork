@@ -26,8 +26,7 @@ HTTP、SQLite、定时任务和远程中继改为独立后台进程，桌面通�
 
 ## 待完成
 
-- M3 真实 Claude 账号验收与 51,000 个全部跟踪文件的 3 秒压力目标；功能实现与其他验收见下节。
-- M4 终端、完整预览、设备与内联 HTML。
+- M3 51,000 个全部跟踪文件的 3 秒压力目标；功能实现与其他验收见下节。
 - M5 全文检索、受控委托、历史导入和完整发布验收。
 
 ## M3 实施与验收
@@ -40,7 +39,20 @@ HTTP、SQLite、定时任务和远程中继改为独立后台进程，桌面通�
 - 真实 Codex 0.172.0：批准/拒绝编辑、自动编辑拦命令、Plan 调研后批准执行、运行中插话均通过。原生 `thread/fork` 返回独立会话 ID。只读会话的原生 DuolaBase MCP 可执行工具数为 0，避免文件只读但外部工具仍可写。
 - **已验证并修正手册映射假设**：Codex `on-request + workspace-write` 会直接运行工作区内命令，不能实现界面描述的命令确认。因此自动编辑采用 `untrusted + workspace-write`，人工审批采用 `untrusted + read-only`，由原生 fileChange/commandExecution 回调逐次确认。工作树内自动编辑不弹卡，命令拒绝后未写入文件。官方应用服务协议参考：https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md 。
 - 真实 Agy：编辑批准/拒绝、自动编辑后拦命令、只读 Plan 提交与批准执行、运行中插话均通过。修复了只读权限误拒绝 `submit_plan` 以及只有结构化方案、无末尾正文时被当成空回复的问题。拒绝原生操作时 ACP 会终止当前回合并显示拒绝原因。
-- Claude 真实模型验收被本机登录状态阻断：CLI 明确返回 `OAuth token revoked`，已向用户请求重新登录。持久进程、审批允许/拒绝、自动编辑范围、只读工具、插话双结果和方案批准的受控协议测试已通过；这些不替代真实 Claude 账号验收。
+- Claude 真实模型验收按用户 2026-12-06 明确指示取消：没有 Claude 账号，不再要求登录，也不作为交付阻断。持久进程、审批允许/拒绝、自动编辑范围、只读工具、插话双结果和方案批准的受控协议测试已通过；这些不替代真实 Claude 账号验收。
 - **工作树性能实测范围**：`/Users/duola/Desktop/applestore` 顶层并非 Git 仓库，不能按手册直接创建工作树。其有效子仓库 `apps/live/35_Mealry` 创建约 79ms、迁出约 60ms，保持原目录改动；HTTP 健康约 1ms。另加的 51,000 个全部跟踪文件压力夹具，在开启 Git 并行检出后约 3.98s/3.94s，未达到 3s 目标；服务健康约 8ms，未阻塞。保留完整检出，不通过删文件或稀疏检出来掩盖耗时。
 
-上述账号阻断与大仓压力耗时仍需在最终签收中明确列出，不标为全部真实验收完成。
+Claude 不列为待办；大仓压力耗时仍需在最终签收中明确列出，不将未达标压力指标标为通过。
+
+
+## M4 已完成（2026-12-06）
+
+- 内置终端使用真实 node-pty N-API 与懒加载 xterm。终端支持交互输入、尺寸调整、64 KiB 断线回放、项目脚本与本机端口预览；原始输出不写入聊天历史或 SSE。
+- 原生预览包含多标签、隔离命名 Profile、完整 AX 树与 iframe、全部动作、64 KiB 求值、等待、对话框、PNG 和 WebM 录制。验证码与私密输入的拒绝路径已验证。录制结果写入本地并可重新下载。
+- 原生集成发现并修复：在新 WebContentsView 尚未建立 renderer 时调用原生尺寸仿真，会导致 Electron SIGSEGV；现在在导航就绪后应用尺寸。验收同时覆盖对话框后新建标签、录屏后新建标签及独立 Profile Cookie 隔离。
+- iOS 与 Android 真正启动、PNG 截图及右侧面板显示均通过。测试线程绑定 `/Users/duola/Desktop/applestore`。复用已启动的 iPhone 17 Pro Max；创建专用 Android `DuolaWork_V4_QA`，验收后关闭，未关闭用户原有 iOS 模拟器。
+- 内联 HTML 已验证隔离脚本、自然高度、浅深色同步和分叉保留；原生 html_preview 返回实际高度与 PNG。
+- 主项目 `npm run build && npm test`：168 PASS / 0 FAIL / 0 SKIP。补充真实 xterm 命令输入断言后，原生全工具套件再次通过。手机 typecheck/build/test：11 PASS / 0 FAIL / 0 SKIP。
+- `npm run package:mac`：ad-hoc 签名成功，两次隔离冷启动、状态保留、打包版 PTY `pwd && node -v`、刷新回放全部通过。包体 core gzip 259.62 KiB，入口约 71.63 KiB，xterm 未预加载。
+- 录屏经 ffprobe 独立解码为 VP8，12 帧有效。证据保存在本机 `release/v4/m4/` 的 full-tests.log、mobile.log、package-mac.log、native-cdp.log、devices-live.log 及截图/WebM。真实 iOS/Android 面板截图已人工查看。
+- 此阶段只完成构建、隔离验收和源码提交，生产激活留在 M5 总验收之后。

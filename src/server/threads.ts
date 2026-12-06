@@ -1,3 +1,4 @@
+import {DEBUG_TOOL_NAMES,type DebugTools} from './debug-tools.js';
 import { actionBlocks } from './action-blocks.js';
 import { outcomeSchema } from './task-outcomes.js';
 import { chatTimeoutMessage } from '../shared/turn-timeout.js';
@@ -146,6 +147,7 @@ export class ThreadEngine {
   private readonly pendingInlineTaskManagement = new Map<string, Promise<string>>();
   private activityRevision = 0;
   public space?: SpaceStore;
+  public debugging?:DebugTools;
   public preview?: PreviewWorkspace;
   public development?: DevelopmentTools;
   public onWorkspaceCreated?: (thread: ThreadRecord) => void;
@@ -461,8 +463,10 @@ export class ThreadEngine {
           }
           return copiedImages.has(id) ? prefix + copiedImages.get(id) : ref;
         });
-        insert.run('msg_' + randomUUID(), created.id, message.seq, message.authorKind,
+        const copiedMessageId='msg_'+randomUUID();
+        insert.run(copiedMessageId, created.id, message.seq, message.authorKind,
           message.authorId, message.targetMemberId, body, message.createdAt, created.updatedAt);
+        this.debugging?.html.copy(message.id,copiedMessageId,created.id);
       }
       return created;
     });
@@ -525,6 +529,8 @@ export class ThreadEngine {
       .all(...args) as Record<string, unknown>[];
     return rows.flatMap((row) => {
       const msg = mapMessageRow(row);
+      const renders=this.debugging?.html.forMessage(msg.id);
+      if(renders?.length)msg.htmlRenders=renders;
       if (row.continued_by) msg.continuedByMessageId = String(row.continued_by);
       const live = msg.turnStatus === 'running' && this.liveTurns.get(msg.id);
       if (live) {
@@ -1451,6 +1457,8 @@ export class ThreadEngine {
       if (userCanEnterSecret) dynamicTools.push(SECRET_REQUEST_TOOL);
       const previewTools = interactive && !readOnly ? this.preview?.tools(thread.id) ?? [] : [];
       dynamicTools.push(...previewTools);
+      const debugTools=interactive&&!readOnly?this.debugging?.tools(thread.id)??[]:[];
+      dynamicTools.push(...debugTools);
       const promptForDriver = formatPromptForDriver(initialPacket);
 
       // Extract any user-attached chat/space images referenced in this message for multimodal delivery
@@ -1552,7 +1560,7 @@ export class ThreadEngine {
         permissionMode,
         ...(humanTurn ? {
           onApproval: (request: import('../shared/types.js').TurnApprovalRequest) =>
-            (request.kind === 'secret' ? userCanEnterSecret : request.kind === 'mcp_connection' ||
+            (request.kind === 'secret' ? userCanEnterSecret : request.kind === 'mcp_connection' || request.kind === 'browser' ||
               permissionMode === 'approval_required' || permissionMode === 'auto_accept_edits')
               ? this.approvals.request({ threadId: thread.id, attemptId, messageId: placeholderAgentMsg.id }, request)
               : Promise.resolve(null),
@@ -1572,6 +1580,11 @@ export class ThreadEngine {
             return this.development.tool(thread.id, toolName, args, permissionMode, approve,
               () => this.getMessage(placeholderAgentMsg.id)?.turnStatus === 'running' &&
                 (this.getThread(thread.id)?.permissionMode ?? 'full_access') === permissionMode);
+          }
+          if(DEBUG_TOOL_NAMES.has(toolName)){
+            if(!debugTools.some(tool=>tool.name===toolName))throw new Error('当前回合没有调试工具权限');
+            return this.debugging!.tool(thread.id,placeholderAgentMsg.id,toolName,args,permissionMode,approve,
+              ()=>this.getMessage(placeholderAgentMsg.id)?.turnStatus==='running'&&(this.getThread(thread.id)?.permissionMode??'full_access')===permissionMode);
           }
           if (toolName.startsWith('preview_')) {
             if (!previewTools.some(tool => tool.name === toolName)) throw new Error('当前回合没有预览浏览器权限');
@@ -2895,7 +2908,11 @@ export class ThreadEngine {
     const row = this.db.sqlite
       .prepare(`SELECT * FROM v2_thread_messages WHERE id = ?`)
       .get(id) as Record<string, unknown> | undefined;
-    return row ? mapMessageRow(row) : null;
+    if(!row)return null;
+    const message=mapMessageRow(row);
+    const renders=this.debugging?.html.forMessage(id);
+    if(renders?.length)message.htmlRenders=renders;
+    return message;
   }
 
   private nextMessageSeq(threadId: string): number {

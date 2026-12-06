@@ -77,7 +77,7 @@ async function startServerClient({ rootDir, execPath, profile, buildInfo, connec
       bridge.close();
       const current = await admin('status').catch(() => null);
       const stopOnQuit = profile.testing || process.env.DUOLAWORK_STOP_DAEMON_ON_QUIT === '1' || current?.stopOnQuit;
-      if (!stopOnQuit || !current || current.activeTurnCount) return;
+      if (!stopOnQuit || !current || current.activeTurnCount || current.activeTerminalCount) return;
       await request(url, runtime.bridgeToken, '/api/v2/admin/shutdown', {});
       const deadline = Date.now() + 7000;
       while (alive(runtime.pid) && Date.now() < deadline) await delay(50);

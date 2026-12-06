@@ -108,7 +108,7 @@ test('Preview service tracks opt-in, asks before external actions, rechecks scop
     } });
   t.after(async () => { await app.close(); await fs.rm(root,{recursive:true,force:true}); });
   app.db.upsertMember(member);
-  const thread = app.threads.createThread({title:'Workspace',activeOwnerMemberId:member.id});
+  const thread = app.threads.createThread({title:'Workspace',activeOwnerMemberId:member.id,permissionMode:'approval_required'});
   const base = (await app.listen(0,'127.0.0.1')).url + '/api/v2/threads/' + thread.id;
   const preview = app.preview;
   assert.equal(preview.tools(thread.id).length,0);
@@ -116,7 +116,7 @@ test('Preview service tracks opt-in, asks before external actions, rechecks scop
   const settings = await fetch(base + '/preview',{method:'PATCH',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({agentEnabled:true,url:url + '?token=private&tab=1'})}).then(response => response.json());
   assert.equal(settings.url,url + '?tab=1');
-  assert.equal(preview.tools(thread.id).length,4);
+  assert.equal(preview.tools(thread.id).length,12);
   const action = {action:'click',targetId:'p_1'};
   await assert.rejects(preview.tool(thread.id,'preview_act',action,'approval_required',async ()=>'deny'),/未获批准/);
   assert.equal(commands.some(item=>item.op==='act'),false);
@@ -130,7 +130,7 @@ test('Preview service tracks opt-in, asks before external actions, rechecks scop
   assert.equal(commands.at(-1)?.args.targetStamp,'exact-target');
   assert.equal(commands.at(-1)?.args.revision,7);
   url = 'http://localhost:3000/';
-  await preview.tool(thread.id,'preview_act',action,'approval_required',async () => { throw Error('unexpected approval'); });
+  await preview.tool(thread.id,'preview_act',action,'full_access',async () => { throw Error('unexpected approval'); });
   const result = await preview.tool(thread.id,'preview_snapshot',{screenshot:true},'full_access');
   assert.ok(result.screenshotUrl);
   const image = await fetch(new URL(String(result.screenshotUrl),base));
@@ -166,7 +166,7 @@ test('ACP receives preview tools through the scoped MCP bridge and waits for the
       body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})})).json();
     const catalog = await request('tools/list');
     assert.deepEqual(catalog.result.tools.map((tool:{name:string})=>tool.name).filter((name:string)=>name.startsWith('preview_')).sort(),
-      ['preview_act','preview_navigate','preview_snapshot','preview_status']);
+      ['preview_act','preview_dialog','preview_evaluate','preview_navigate','preview_open','preview_recording_start','preview_recording_stop','preview_resize','preview_set_appearance','preview_snapshot','preview_status','preview_wait_for']);
     const result = await request('tools/call',{name:'preview_act',arguments:{action:'click',targetId:'p_1'}});
     assert.ok(!result.result.isError);
     return {text:'Action approved'};

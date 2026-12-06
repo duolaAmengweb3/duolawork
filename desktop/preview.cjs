@@ -1,273 +1,79 @@
-const { BaseWindow, WebContentsView, session } = require('electron');
-const { inspectPreview } = require('./preview-dom.cjs');
-
-const PARTITION = 'persist:duolawork-preview';
-
-function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previewIsLoopback, shareablePreviewUrl }) {
-  const storage = session.fromPartition(PARTITION);
-  const entries = new Map();
-  let activeThreadId = '';
-  let geometry = null;
-
-  function allow(value) {
-    const url = normalizePreviewUrl(value);
-    if (!url) return false;
-    const appUrl = getAppUrl();
-    if (!appUrl) return true;
-    const [target, trusted] = [new URL(url), new URL(appUrl)];
-    if (target.origin === trusted.origin) return false;
-    // The local control plane does not require the Electron session cookie.
-    return !(previewIsLoopback(url) && previewIsLoopback(appUrl) && target.port === trusted.port);
-  }
-
-  storage.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  storage.setPermissionCheckHandler(() => false);
-  storage.setDevicePermissionHandler(() => false);
-  storage.on('will-download', event => event.preventDefault());
-  storage.webRequest.onBeforeRequest((request, callback) => {
-    if (request.resourceType === 'mainFrame') return callback({ cancel: !allow(request.url) });
-    const target = request.url.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
-    if (/^(data|blob):/.test(target)) return callback({ cancel: false });
-    const entry = [...entries.values()].find(item => item.view.webContents.id === request.webContentsId);
-    const top = entry?.view.webContents.getURL() || entry?.pendingUrl || '';
-    // A public site must not make requests to local services using the preview network session.
-    callback({ cancel: !allow(target) || (previewIsLoopback(target) && !previewIsLoopback(top)) });
-  });
-
-  function wc(entry) { return entry.view.webContents; }
-  function state(entry) {
-    if (!entry || wc(entry).isDestroyed()) return { url: '', loading: false, errorCount: 0, detached: false,
-      canGoBack: false, canGoForward: false, revision: 0 };
-    return {
-      url: shareablePreviewUrl(wc(entry).getURL()) || shareablePreviewUrl(entry.pendingUrl) || '',
-      loading: wc(entry).isLoadingMainFrame(), errorCount: entry.errors.length, detached: Boolean(entry.popout),
-      canGoBack: wc(entry).navigationHistory.canGoBack(), canGoForward: wc(entry).navigationHistory.canGoForward(),
-      revision: entry.revision, error: entry.error || undefined
-    };
-  }
-  function publish(entry) {
-    if (entry.id === activeThreadId) layout();
-    const window = getWindow();
-    if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-      window.webContents.send('dw2:preview-state', { threadId: entry.id, ...state(entry) });
-    }
-  }
-
-  function place(entry, host, bounds, visible) {
-    if (entry.host !== host) {
-      if (entry.host && !entry.host.isDestroyed()) entry.host.contentView.removeChildView(entry.view);
-      entry.host = host;
-      if (host && !host.isDestroyed()) host.contentView.addChildView(entry.view);
-    }
-    if (host && visible) entry.view.setBounds(bounds);
-    entry.view.setVisible(Boolean(host && visible));
-    if (!host || !visible) return;
-    const width = entry.viewport === 'mobile' ? 390 : 1280;
-    const key = [bounds.width, bounds.height, entry.viewport].join(':');
-    if (entry.emulation === key) return;
-    entry.emulation = key;
-    if (entry.viewport === 'fit') wc(entry).disableDeviceEmulation();
-    else {
-      const scale = Math.min(1, bounds.width / width);
-      const height = Math.round(bounds.height / scale);
-      wc(entry).enableDeviceEmulation({ screenPosition: 'desktop',
-        screenSize: { width, height }, viewSize: { width, height }, deviceScaleFactor: 1, scale });
-    }
-  }
-
-  function layout() {
-    const window = getWindow();
-    for (const entry of entries.values()) {
-      if (entry.popout && !entry.popout.isDestroyed()) {
-        const { width, height } = entry.popout.getContentBounds();
-        place(entry, entry.popout, { x: 0, y: 0, width, height }, true);
-      } else if (entry.id === activeThreadId && geometry && window && !window.isDestroyed()) {
-        const [width, height] = window.getContentSize();
-        const { x, y } = geometry;
-        const bounds = { x, y, width: Math.min(geometry.width, width - x), height: Math.min(geometry.height, height - y) };
-        place(entry, window, bounds, geometry.visible && bounds.width > 0 && bounds.height > 0 &&
-          Boolean(wc(entry).getURL() || entry.pendingUrl));
-      } else {
-        place(entry, null, null, false);
-      }
-    }
-  }
-
-  function destroy(entry) {
-    entries.delete(entry.id);
-    place(entry, null, null, false);
-    if (entry.popout && !entry.popout.isDestroyed()) entry.popout.destroy();
-    if (!wc(entry).isDestroyed()) wc(entry).close();
-  }
-
-  function entryFor(id) {
-    const existing = entries.get(id);
-    if (existing) return existing;
-    if (entries.size >= 6) {
-      const oldest = [...entries.values()].find(entry => !entry.popout && entry.id !== activeThreadId);
-      if (!oldest) throw new Error('请关闭一个预览窗口后再打开');
-      destroy(oldest);
-    }
-    const view = new WebContentsView({ webPreferences: {
-      session: storage, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
-      navigateOnDragDrop: false, webviewTag: false
-    } });
-    view.setVisible(false);
-    const entry = { id, view, host: null, popout: null, viewport: 'fit', emulation: '', revision: 0,
-      errors: [], pendingUrl: '', error: '', theme: 'system' };
-    entries.set(id, entry);
-    const contents = wc(entry);
-    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    contents.on('will-attach-webview', event => event.preventDefault());
-    for (const name of ['will-navigate','will-redirect','will-frame-navigate']) {
-      contents.on(name, (event, url) => { if (!allow(typeof url === 'string' ? url : event.url)) event.preventDefault(); });
-    }
-    contents.on('did-start-navigation', details => {
-      if (details.isMainFrame) {
-        entry.revision++;
-        if (!details.isSameDocument) {
-          entry.errors = [];
-          entry.error = '';
-          entry.pendingUrl = details.url;
-        }
-        publish(entry);
-      }
-    });
-    contents.on('did-stop-loading', () => { entry.pendingUrl = ''; publish(entry); });
-    contents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
-      if (isMainFrame && code !== -3) {
-        entry.pendingUrl = '';
-        entry.error = '无法加载此地址';
-        publish(entry);
-      }
-    });
-    contents.on('console-message', event => {
-      if (event.level !== 'error') return;
-      if (entry.errors.length < 999) entry.errors.push('页面脚本报错');
-      publish(entry);
-    });
-    contents.on('render-process-gone', () => { entry.errors.push('预览页已中断'); entry.error = '请刷新预览页'; publish(entry); });
-    return entry;
-  }
-
-  async function theme(entry, value) {
-    if (!['system','light','dark'].includes(value)) throw new Error('无效的预览主题');
-    const debug = wc(entry).debugger;
-    if (value === 'system' && !debug.isAttached()) return;
-    if (!debug.isAttached()) debug.attach('1.3');
-    await debug.sendCommand('Emulation.setEmulatedMedia',
-      { features: value === 'system' ? [] : [{ name: 'prefers-color-scheme', value }] });
-    entry.theme = value;
-  }
-
-  async function navigate(entry, url) {
-    if (!allow(url)) throw new Error('此地址无法在预览中打开');
-    entry.pendingUrl = normalizePreviewUrl(url);
-    entry.error = '';
-    entry.revision++;
-    publish(entry);
-    try { await wc(entry).loadURL(entry.pendingUrl); }
-    catch (error) {
-      if (error.code !== 'ERR_ABORTED') {
-        entry.error = '无法加载此地址';
-        entry.pendingUrl = '';
-        publish(entry);
-        throw new Error(entry.error);
-      }
-    }
-    return state(entry);
-  }
-
-  async function command(id, action, args = {}) {
-    if (!id || id !== activeThreadId && !entries.get(id)?.popout) throw new Error('请先打开此对话的预览标签');
-    const entry = entryFor(id);
-    const contents = wc(entry);
-    if (action === 'navigate') return navigate(entry, args.url);
-    if (action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
-    else if (action === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
-    else if (action === 'reload') contents.reload();
-    else if (action === 'stop') contents.stop();
-    else if (action === 'viewport' && ['fit','desktop','mobile'].includes(args.value)) { entry.viewport = args.value; layout(); }
-    else if (action === 'theme') await theme(entry, args.value);
-    else if (action === 'popout') {
-      if (!entry.popout) {
-        const window = new BaseWindow({ title: 'DuolaWork · 网页预览', width: 1100, height: 760 });
-        entry.popout = window;
-        window.on('resize', layout);
-        window.once('closed', () => {
-          entry.popout = null;
-          if (!contents.isDestroyed()) { layout(); publish(entry); }
-        });
-        layout();
-      }
-      entry.popout.show();
-      entry.popout.focus();
-    }
-    publish(entry);
-    return state(entry);
-  }
-
-  async function agent(id, operation, args) {
-    const entry = entries.get(id);
-    if (operation === 'status') return state(entry);
-    if (!entry || id !== activeThreadId && !entry.popout) throw new Error('请先打开此对话的预览标签');
-    const contents = wc(entry);
-    if (operation === 'navigate') {
-      if (contents.getURL()) await inspect(entry, { operation: 'inspect', action: 'scroll' });
-      return navigate(entry, args.url);
-    }
-    if (!allow(contents.getURL()) || contents.isLoadingMainFrame()) throw new Error('预览页尚未就绪');
-    if (args.revision !== undefined && args.revision !== entry.revision) throw new Error('预览页面已变化，请重新获取快照');
-    const revision = entry.revision;
-    const text = typeof args.text === 'string' ? args.text : '';
-    if (args.action === 'type' && (text.length > 2000 ||
-      /(?:\bsk-|\bghp_|\bgithub_pat_|\bAIza|\bBearer\s+|password|credential|secret|access[_ -]?token|密码|验证码|密钥)/i.test(text))) {
-      throw new Error('请手动输入私密内容');
-    }
-    const result = await inspect(entry, { operation, action: args.action, targetId: args.targetId, targetStamp: args.targetStamp,
-      text, deltaY: Math.max(-1800, Math.min(1800, Number(args.deltaY) || 0)) });
-    if (operation !== 'act' && revision !== entry.revision) throw new Error('预览页面已变化，请重试');
-    if (operation === 'snapshot') {
-      if (args.screenshot && !result.sensitive && !result.captureBlocked) {
-        const image = await contents.capturePage();
-        // Inspect again after capture to reject a navigation or a newly displayed private form.
-        const after = await inspect(entry, { operation: 'snapshot' });
-        if (revision !== entry.revision || after.sensitive || after.captureBlocked) throw new Error('预览页面已变化，请重试');
-        result.targets = after.targets;
-        if (!image.isEmpty()) result.screenshotBase64 = image.toPNG().toString('base64');
-      }
-      result.errors = entry.errors.slice(-5);
-    }
-    return { ...result, url: state(entry).url, revision };
-  }
-
-  async function inspect(entry, args) {
-    const input = JSON.stringify(args);
-    const result = await wc(entry).executeJavaScriptInIsolatedWorld(1005,
-      [{ code: '(' + inspectPreview.toString() + ')(' + input + ')' }]);
-    if (result?.error) throw new Error(result.error);
-    return result;
-  }
-
-  return {
-    command, agent, state: id => state(entries.get(id)),
-    geometry(id, value) {
-      if (id && !/^[\w-]{1,160}$/.test(id)) return;
-      if (!id || value == null) {
-        if (!id || activeThreadId === id) { activeThreadId = ''; geometry = null; layout(); }
-        return;
-      }
-      const fields = ['x','y','width','height'];
-      if (fields.some(field => !Number.isFinite(value[field]))) return;
-      activeThreadId = id;
-      geometry = Object.fromEntries(fields.map(field => [field, Math.max(0, Math.floor(value[field]))]));
-      geometry.visible = value.visible === true;
-      entryFor(id);
-      layout();
-    },
-    hide(id) { if (id === activeThreadId && geometry) { geometry.visible = false; layout(); } },
-    close() { for (const entry of [...entries.values()]) destroy(entry); }
-  };
+const {BaseWindow,WebContentsView,session,app}=require('electron');const {randomUUID,createHash}=require('node:crypto');const fs=require('node:fs');const path=require('node:path');
+const CDP=require('./preview-cdp.cjs');
+const PARTITION='persist:duolawork-preview';
+const presets={desktop:[1280,800],mobile:[390,844],tablet:[768,1024],'iphone-se':[375,667],'iphone-16':[402,874],'pixel-9':[412,915],'ipad-pro':[1024,1366]};
+function createPreviewRuntime({getWindow,getAppUrl,normalizePreviewUrl,previewIsLoopback,shareablePreviewUrl}){
+ const entries=new Map();const activeTabs=new Map();const profiles=new Set(['default']);const storages=new Map();let activeThreadId='';let geometry=null;let hiddenHost;
+ const profilesFile=path.join(app.getPath('userData'),'preview-profiles.json');try{for(const name of JSON.parse(fs.readFileSync(profilesFile,'utf8')))if(typeof name==='string'&&name.length<=64&&!/[\0\r\n]/.test(name))profiles.add(name);}catch{}
+ function allow(value){const url=normalizePreviewUrl(value);if(!url)return false;const appUrl=getAppUrl();if(!appUrl)return true;const[target,trusted]=[new URL(url),new URL(appUrl)];return target.origin!==trusted.origin&&!(previewIsLoopback(url)&&previewIsLoopback(appUrl)&&target.port===trusted.port);}
+ function storageFor(profileId){if(typeof profileId!=='string'||!profileId.trim()||profileId.length>64||/[\0\r\n]/.test(profileId))throw new Error('登录配置名称无效');if(storages.has(profileId))return storages.get(profileId);
+  profiles.add(profileId);try{fs.mkdirSync(path.dirname(profilesFile),{recursive:true});fs.writeFileSync(profilesFile,JSON.stringify([...profiles]),{mode:0o600});}catch{}
+  const safe=profileId.replace(/[^\w-]/g,'-').slice(0,32)+'-'+createHash('sha256').update(profileId).digest('hex').slice(0,12);const storage=session.fromPartition(profileId==='default'?PARTITION:PARTITION+'-'+safe);storages.set(profileId,storage);
+  storage.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));storage.setPermissionCheckHandler(()=>false);storage.setDevicePermissionHandler(()=>false);storage.on('will-download',event=>event.preventDefault());
+  storage.webRequest.onBeforeRequest((request,callback)=>{if(request.resourceType==='mainFrame')return callback({cancel:!allow(request.url)});const target=request.url.replace(/^wss:/,'https:').replace(/^ws:/,'http:');if(/^(data|blob):/.test(target))return callback({cancel:false});
+   const entry=[...entries.values()].find(item=>item.view.webContents.id===request.webContentsId);const top=entry?.view.webContents.getURL()||entry?.pendingUrl||'';callback({cancel:!allow(target)||(previewIsLoopback(target)&&!previewIsLoopback(top))});});return storage;
+ }
+ const wc=entry=>entry.view.webContents;const current=id=>entries.get(id+':'+(activeTabs.get(id)||'default'));const isActive=entry=>entry.threadId===activeThreadId&&entry.tabId===(activeTabs.get(entry.threadId)||'default');
+ function state(entry,threadId=entry?.threadId){const tabs=[...entries.values()].filter(item=>item.threadId===threadId).map(item=>({id:item.tabId,profileId:item.profileId,title:CDP.redact(wc(item).getTitle()).slice(0,150)||'New tab',url:shareablePreviewUrl(wc(item).getURL())||''}));
+  const base={tabs,activeTabId:activeTabs.get(threadId)||'default',profiles:[...profiles]};if(!entry||wc(entry).isDestroyed())return{...base,url:'',loading:false,errorCount:0,detached:false,canGoBack:false,canGoForward:false,revision:0};
+  return{...base,tabId:entry.tabId,profileId:entry.profileId,url:shareablePreviewUrl(wc(entry).getURL())||shareablePreviewUrl(entry.pendingUrl)||'',loading:wc(entry).isLoadingMainFrame(),errorCount:entry.errors.length,detached:Boolean(entry.popout),canGoBack:wc(entry).navigationHistory.canGoBack(),canGoForward:wc(entry).navigationHistory.canGoForward(),revision:entry.revision,error:entry.error||undefined,recording:Boolean(entry.recording),dialog:entry.dialog?{type:entry.dialog.type,message:entry.dialog.message}:undefined,viewport:entry.viewport,viewportSpec:entry.viewportSpec};
+ }
+ function publish(entry){if(isActive(entry))layout();const window=getWindow();if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('dw2:preview-state',{threadId:entry.threadId,...state(entry)});}
+ function hidden(){if(!hiddenHost||hiddenHost.isDestroyed())hiddenHost=new BaseWindow({show:false,width:1440,height:1000});return hiddenHost;}
+ function place(entry,host,bounds,visible){if(!host){host=hidden();const size=entry.viewportSpec??{width:1280,height:800};bounds={x:0,y:0,width:size.width,height:size.height};visible=false;}
+  if(entry.host!==host){if(entry.host&&!entry.host.isDestroyed())entry.host.contentView.removeChildView(entry.view);entry.host=host;if(host&&!host.isDestroyed())host.contentView.addChildView(entry.view);}
+  if(host&&bounds)entry.view.setBounds(bounds);entry.view.setVisible(Boolean(host&&visible));// A new WebContentsView has no renderer before loadURL. Native device
+  // emulation on that uninitialized view crashes Electron instead of rejecting.
+  if(!host||!wc(entry).getURL()||wc(entry).isLoadingMainFrame())return;
+  const spec=entry.viewportSpec??(entry.viewport==='mobile'?{width:390,height:844}:entry.viewport==='desktop'?{width:1280,height:800}:null);const key=[bounds.width,bounds.height,entry.viewport,JSON.stringify(spec)].join(':');if(entry.emulation===key)return;entry.emulation=key;
+  if(!spec||entry.viewport==='fit')wc(entry).disableDeviceEmulation();else{const scale=Math.min(1,bounds.width/spec.width,bounds.height/spec.height);wc(entry).enableDeviceEmulation({screenPosition:'desktop',screenSize:spec,viewSize:spec,deviceScaleFactor:1,scale});}
+ }
+ function layout(){const window=getWindow();for(const entry of entries.values()){
+  if(entry.popout&&!entry.popout.isDestroyed()){const{width,height}=entry.popout.getContentBounds();place(entry,entry.popout,{x:0,y:0,width,height},true);}
+  else if(isActive(entry)&&geometry&&window&&!window.isDestroyed()){const[width,height]=window.getContentSize();const{x,y}=geometry;const bounds={x,y,width:Math.max(1,Math.min(geometry.width,width-x)),height:Math.max(1,Math.min(geometry.height,height-y))};if(geometry.visible&&bounds.width>1&&bounds.height>1&&Boolean(wc(entry).getURL()||entry.pendingUrl))place(entry,window,bounds,true);else place(entry,null,null,false);}
+  else place(entry,null,null,false);
+ }}
+ function destroy(entry){entries.delete(entry.id);CDP.dispose(entry);if(entry.host&&!entry.host.isDestroyed())entry.host.contentView.removeChildView(entry.view);entry.host=null;if(entry.popout&&!entry.popout.isDestroyed())entry.popout.destroy();if(!wc(entry).isDestroyed())wc(entry).close();}
+ function entryFor(threadId,tabId=activeTabs.get(threadId)||'default',profileId='default'){
+  if(!/^[\w-]{1,160}$/.test(threadId)||!/^[\w-]{1,100}$/.test(tabId))throw new Error('预览标签无效');const key=threadId+':'+tabId;const existing=entries.get(key);if(existing)return existing;
+  if([...entries.values()].filter(item=>item.threadId===threadId).length>=8)throw new Error('每个对话最多打开 8 个预览标签');
+  if(entries.size>=24){const oldest=[...entries.values()].find(item=>!item.popout&&!isActive(item)&&!item.recording);if(!oldest)throw new Error('请先关闭一个预览标签');destroy(oldest);}
+  const view=new WebContentsView({webPreferences:{session:storageFor(profileId),contextIsolation:true,sandbox:true,nodeIntegration:false,webSecurity:true,navigateOnDragDrop:false,webviewTag:false,backgroundThrottling:false}});view.setVisible(false);
+  const entry={id:key,threadId,tabId,profileId,view,host:null,popout:null,viewport:'fit',emulation:'',revision:0,errors:[],pendingUrl:'',error:'',theme:'system'};entries.set(key,entry);if(!activeTabs.has(threadId))activeTabs.set(threadId,tabId);
+  const contents=wc(entry);contents.setWindowOpenHandler(()=>({action:'deny'}));contents.on('will-attach-webview',event=>event.preventDefault());
+  for(const name of ['will-navigate','will-redirect','will-frame-navigate'])contents.on(name,(event,url)=>{if(!allow(typeof url==='string'?url:event.url))event.preventDefault();});
+  contents.on('did-start-navigation',details=>{if(details.isMainFrame){entry.revision++;entry.axTargets?.clear();if(!details.isSameDocument){entry.errors=[];entry.error='';entry.pendingUrl=details.url;}publish(entry);}});
+  contents.on('did-stop-loading',()=>{entry.pendingUrl='';publish(entry);});contents.on('did-fail-load',(_event,code,_description,_url,isMainFrame)=>{if(isMainFrame&&code!==-3){entry.pendingUrl='';entry.error='无法加载此地址';publish(entry);}});
+  contents.on('console-message',event=>{if(event.level==='error'){if(entry.errors.length<100)entry.errors.push(CDP.redact(event.message).slice(0,1000));publish(entry);}});
+  contents.on('render-process-gone',()=>{entry.errors.push('预览页已中断');entry.error='请刷新预览页';publish(entry);});layout();return entry;
+ }
+ async function theme(entry,value){if(!['system','light','dark'].includes(value))throw new Error('无效的预览主题');const debug=wc(entry).debugger;if(!debug.isAttached())debug.attach('1.3');await debug.sendCommand('Emulation.setEmulatedMedia',{features:value==='system'?[]:[{name:'prefers-color-scheme',value}]});entry.theme=value;}
+ async function navigate(entry,value){if(!allow(value))throw new Error('此地址无法在预览中打开');entry.pendingUrl=normalizePreviewUrl(value);entry.error='';entry.revision++;publish(entry);const hidden=!entry.view.getVisible();if(hidden)entry.view.setVisible(true);try{const loading=wc(entry).loadURL(entry.pendingUrl);loading.catch(()=>{});await CDP.prepare(entry);await CDP.raceDialog(entry,'navigate',()=>loading);}catch(error){if(error.code!=='ERR_ABORTED'){entry.error='无法加载此地址';entry.pendingUrl='';publish(entry);throw new Error(entry.error);}}finally{if(hidden&&!wc(entry).isDestroyed())entry.view.setVisible(false);}return state(entry);}
+ function resize(entry,args){const preset=args.mode==='fill'?'fill':args.preset??'freeform';if(preset==='fill'){entry.viewport='fit';entry.viewportSpec=null;}else{const original=presets[preset]??[Number(args.width)||728,Number(args.height)||844];let[width,height]=original;if(width<200||width>3840||height<200||height>3840)throw new Error('预览尺寸应在 200–3840 之间');if(args.orientation==='landscape'&&width<height||args.orientation==='portrait'&&width>height)[width,height]=[height,width];entry.viewport=preset;entry.viewportSpec={width:Math.round(width),height:Math.round(height)};}entry.emulation='';layout();publish(entry);return state(entry);}
+ async function open(threadId,args){const tabId=args.tabId||(![...entries.values()].some(entry=>entry.threadId===threadId)?'default':'tab_'+randomUUID());const profileId=args.profileId||current(threadId)?.profileId||'default';const entry=entryFor(threadId,tabId,profileId);activeTabs.set(threadId,tabId);if(args.url)await navigate(entry,args.url);layout();publish(entry);return state(entry);}
+ async function command(threadId,action,args={}){
+  if(action==='new-tab')return open(threadId,args);
+  if(action==='select-tab'){const entry=entries.get(threadId+':'+args.tabId);if(!entry)throw new Error('预览标签不存在');activeTabs.set(threadId,entry.tabId);layout();publish(entry);return state(entry);}
+  if(action==='close-tab'){const entry=entries.get(threadId+':'+args.tabId);if(entry)destroy(entry);const next=[...entries.values()].find(item=>item.threadId===threadId);if(next)activeTabs.set(threadId,next.tabId);else activeTabs.delete(threadId);layout();return state(next,threadId);}
+  if(!threadId||threadId!==activeThreadId&&!current(threadId)?.popout)throw new Error('请先打开此对话的预览标签');const entry=entryFor(threadId);const contents=wc(entry);
+  if(action==='navigate')return navigate(entry,args.url);if(action==='resize')return resize(entry,args);
+  if(action==='back'&&contents.navigationHistory.canGoBack())contents.navigationHistory.goBack();else if(action==='forward'&&contents.navigationHistory.canGoForward())contents.navigationHistory.goForward();else if(action==='reload')contents.reload();else if(action==='stop')contents.stop();else if(action==='viewport'&&['fit','desktop','mobile','tablet'].includes(args.value))return resize(entry,{preset:args.value==='fit'?'fill':args.value});else if(action==='theme')await theme(entry,args.value);
+  else if(action==='popout'){if(!entry.popout){entry.popout=new BaseWindow({title:'DuolaWork · 网页预览',width:1100,height:760});entry.popout.on('resize',layout);entry.popout.once('closed',()=>{entry.popout=null;if(!contents.isDestroyed()){layout();publish(entry);}});layout();}entry.popout.show();entry.popout.focus();}
+  publish(entry);return state(entry);
+ }
+ async function agent(threadId,operation,args={}){
+  if(operation==='html_preview')return CDP.htmlPreview(args);
+  if(operation==='status'){const entry=args.tabId?entries.get(threadId+':'+args.tabId):current(threadId);return state(entry,threadId);}
+  if(operation==='open'){if(current(threadId)&&wc(current(threadId)).getURL())await CDP.guards(current(threadId));return open(threadId,args);}
+  const entry=args.tabId?entries.get(threadId+':'+args.tabId):current(threadId);if(!entry)throw new Error('请先打开预览地址');const contents=wc(entry);
+  if(operation==='navigate'){if(contents.getURL())await CDP.guards(entry);return navigate(entry,args.url);}
+  if(!allow(contents.getURL())||operation!=='dialog'&&contents.isLoadingMainFrame())throw new Error('预览页尚未就绪');if(args.revision!==undefined&&args.revision!==entry.revision)throw new Error('预览页面已变化，请重新获取快照');
+  if(operation==='resize'){await CDP.guards(entry);return resize(entry,args);}if(operation==='set_appearance'){await CDP.guards(entry);await theme(entry,args.appearance);return state(entry);}
+  const revision=entry.revision;const hidden=entry.host!==getWindow()&&!entry.view.getVisible();if(hidden)entry.view.setVisible(true);
+  try{const result=await CDP.operate(entry,operation,args);if(!['act','dialog','wait_for'].includes(operation)&&revision!==entry.revision)throw new Error('预览页面已变化，请重试');publish(entry);return{...result,url:state(entry).url,tabId:entry.tabId,revision};}
+  finally{if(hidden&&!contents.isDestroyed())entry.view.setVisible(false);}
+ }
+ return{command,agent,state:id=>state(current(id),id),geometry(id,value){if(id&&!/^[\w-]{1,160}$/.test(id))return;if(!id||value==null){if(!id||activeThreadId===id){activeThreadId='';geometry=null;layout();}return;}
+  const fields=['x','y','width','height'];if(fields.some(field=>!Number.isFinite(value[field])))return;activeThreadId=id;geometry=Object.fromEntries(fields.map(field=>[field,Math.max(0,Math.floor(value[field]))]));geometry.visible=value.visible===true;entryFor(id);layout();},hide(id){if(id===activeThreadId&&geometry){geometry.visible=false;layout();}},close(){for(const entry of [...entries.values()])destroy(entry);if(hiddenHost&&!hiddenHost.isDestroyed())hiddenHost.destroy();}};
 }
-
-module.exports = { createPreviewRuntime, PARTITION };
+module.exports={createPreviewRuntime,PARTITION};

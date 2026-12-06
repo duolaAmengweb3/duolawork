@@ -42,7 +42,7 @@ const app = new DuolaWorkApp({
   previewNative: (threadId, operation, args) => bridge.call('preview.agent', { threadId, operation, args })
 });
 bridge.onConnection = connected => {
-  if (!connected) { app.setDesktopReady(null); return; }
+  if (!connected) { app.setDesktopReady(null); app.preview.desktopDisconnected(); return; }
   void bridge.call('desktop.syncPowerSaveBlocker', powerPolicy).catch(() => {});
   void bridge.call('desktop.setTheme', { theme: app.db.getSetting('ui_theme', 'light') }).catch(() => {});
 };

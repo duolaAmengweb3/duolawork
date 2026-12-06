@@ -129,6 +129,7 @@ const SchedulesPage = React.lazy(() =>
 const VaultPage = React.lazy(() =>
   import('./VaultPage.js').then((m) => ({ default: m.VaultPage }))
 );
+const HtmlRenderFrame=React.lazy(()=>import('./HtmlRenderFrame.js'));
 const PlanCard = React.lazy(() => import('./PlanCard.js'));
 const ThreadProjectBar = React.lazy(() => import('./ThreadProjectBar.js'));
 import type {PullRequestTarget} from './ThreadProjectBar.js';
@@ -1181,6 +1182,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       try {
         const parsed = JSON.parse(ev.data);
         const cur = liveViewRef.current;
+        if (['terminal.updated','project.script_started','project.script_error'].includes(parsed.type)) {window.dispatchEvent(new CustomEvent('dw-terminal-state',{detail:parsed}));return;}
         if (['thread.pr_updated','thread.git_updated','thread.pr_error'].includes(parsed.type)) {
           window.dispatchEvent(new CustomEvent('dw-project-state',{detail:parsed}));
           return;
@@ -4183,6 +4185,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                   </div>
                                 );
                               })()}
+                            {m.htmlRenders?.map(render=><React.Suspense key={render.id} fallback={null}><HtmlRenderFrame render={render}/></React.Suspense>)}
                             {displayBody && (
                               <div className="message-markdown">
                                 {m.plan ? <React.Suspense fallback={null}><PlanCard key={m.id} message={m} thread={activeThread} running={hasRunningTurn} onApproved={()=>void loadThread(activeThread.id,true)}/></React.Suspense> : <MarkdownView text={displayBody} imageActions={chatImageActions} spaceResolver={chatSpaceResolver} />}

@@ -1,3 +1,4 @@
+import {workMateRequest} from './WorkMatePanel.js';
 import { useWorkbenchMedia } from './lib/mobile-runtime.js';
 import { useViewCache, useViewData } from './view-cache.js';
 import { outcomeStatus } from '../shared/task-progress.js';
@@ -98,9 +99,11 @@ export interface SpaceReferenceChip {
 export type WorkbenchNavPage = 'connectors' | 'vault' | 'members' | 'schedules';
 
 const PreviewPane = React.lazy(() => import('./PreviewPane.js'));
+const TerminalPane=React.lazy(()=>import('./TerminalPane.js'));
+const DevicesPane=React.lazy(()=>import('./DevicesPane.js'));
 const ChangesPane = React.lazy(() => import('./ChangesPane.js'));
 
-export type CollaborationSpaceTab = 'documents' | 'tasks' | 'resources' | 'preview' | 'changes';
+export type CollaborationSpaceTab = 'documents' | 'tasks' | 'resources' | 'preview' | 'changes' | 'terminal' | 'devices';
 
 export interface CollaborationSpacePanelProps {
   workMateConflicts?: WorkMateConflict[];
@@ -1422,6 +1425,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
               ['tasks', L('任务', 'Tasks'), threadTasks.length],
               ['resources', L('资源', 'Resources'), 0],
               ['preview', L('预览', 'Preview'), 0],
+              ...(executionThread?.workspacePath ? [['terminal', L('终端','Terminal'),0],['devices',L('设备','Devices'),0]] as const : []),
               ...(gitStatus?.isRepo && executionThread?.workspacePath ? [['changes', L('改动', 'Changes'), 0] as const] : [])
             ] as const).map(([key, label, count]) => {
               const active = tab === key;
@@ -1801,6 +1805,12 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
           </div>
         ) : tab === 'preview' ? (
           thread && <React.Suspense fallback={null}><PreviewPane key={previewThreadId ?? thread.id} threadId={previewThreadId ?? thread.id} /></React.Suspense>
+        ) : tab === 'terminal' ? (
+          executionThread && <React.Suspense fallback={null}><TerminalPane key={executionThread.id} thread={executionThread} onPreview={url=>{
+            void workMateRequest('/api/v2/threads/'+encodeURIComponent(executionThread.id)+'/preview','PATCH',{url}).then(()=>onTabChange('preview'));
+          }}/></React.Suspense>
+        ) : tab === 'devices' ? (
+          <React.Suspense fallback={null}><DevicesPane key={executionThread?.id}/></React.Suspense>
         ) : tab === 'changes' ? (
           executionThread && gitStatus?.isRepo && <React.Suspense fallback={null}>
             <ChangesPane key={executionThread.id + ':' + executionThread.workspacePath} threadId={executionThread.id} status={gitStatus} refresh={readGit} pullRequestRequest={props.pullRequestRequest} />

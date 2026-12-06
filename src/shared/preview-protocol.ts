@@ -1,4 +1,4 @@
-export type PreviewViewport = 'fit' | 'desktop' | 'mobile';
+export type PreviewViewport = 'fit' | 'desktop' | 'mobile' | 'tablet' | 'iphone-se' | 'iphone-16' | 'pixel-9' | 'ipad-pro' | 'freeform';
 export type PreviewTheme = 'system' | 'light' | 'dark';
 
 export function normalizePreviewUrl(value: unknown): string | null {
@@ -35,6 +35,8 @@ export function shareablePreviewUrl(value: unknown): string | null {
 }
 
 export type PreviewState = {
+  tabs?: {id:string;title:string;url:string;profileId:string}[];
+  activeTabId?:string;profileId?:string;profiles?:string[];recording?:boolean;tabId?:string;viewport?:PreviewViewport;viewportSpec?:{width:number;height:number};dialog?:{type:string;message:string};
   url: string;
   loading: boolean;
   canGoBack: boolean;

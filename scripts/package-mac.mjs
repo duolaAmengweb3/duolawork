@@ -217,6 +217,19 @@ for (const entry of fs.readdirSync(distSrcDir)) {
   fs.cpSync(path.join(distSrcDir, entry), path.join(embeddedDistDir, entry), { recursive: true });
 }
 fs.cpSync(path.join(rootDir, 'desktop'), path.join(embeddedAppDir, 'desktop'), { recursive: true });
+// node-pty 1.1 uses N-API. Ship the tested target platform binary and helper,
+// without headers, compilers or the rest of the root dependency tree.
+const ptySource=path.join(rootDir,'node_modules','node-pty');
+const ptyTarget=path.join(embeddedAppDir,'node_modules','node-pty');
+fs.mkdirSync(ptyTarget,{recursive:true});
+fs.cpSync(path.join(ptySource,'lib'),path.join(ptyTarget,'lib'),{recursive:true,filter:source=>!source.endsWith('.map')&&!source.endsWith('.test.js')});
+for(const name of ['package.json','LICENSE'])fs.copyFileSync(path.join(ptySource,name),path.join(ptyTarget,name));
+const nativePlatform=process.platform+'-'+process.arch;
+const ptyNative=path.join(ptyTarget,'prebuilds',nativePlatform);
+fs.mkdirSync(ptyNative,{recursive:true});
+for(const name of ['pty.node','spawn-helper'])fs.copyFileSync(path.join(ptySource,'prebuilds',nativePlatform,name),path.join(ptyNative,name));
+fs.chmodSync(path.join(ptyNative,'spawn-helper'),0o755);
+
 fs.writeFileSync(
   path.join(embeddedAppDir, 'package.json'),
   JSON.stringify(
@@ -363,6 +376,16 @@ try {
     });
     assert.equal(setRes.status, 200);
     assert.equal(boot1.buildInfo.id, buildInfo.id);
+    const terminalResponse=await fetch(`http://127.0.0.1:${port1}/api/v2/terminals`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cwd:tmpDir,command:'pwd && node -v'})});
+    const terminalBody=await terminalResponse.json();assert.equal(terminalResponse.status,201,JSON.stringify(terminalBody));
+    const terminalBase=`http://127.0.0.1:${port1}/api/v2/terminals/${terminalBody.terminal.id}`;
+    let screen;const terminalDeadline=Date.now()+10000;
+    do{screen=await (await fetch(terminalBase+'/output')).json();if(screen.exited)break;await new Promise(resolve=>setTimeout(resolve,80));}while(Date.now()<terminalDeadline);
+    assert.equal(screen.exitCode,0,JSON.stringify(screen));assert.match(screen.data,/dw2-pkg-smoke-/);assert.match(screen.data,/v\d+\.\d+\.\d+/);
+    const replay=await (await fetch(terminalBase+'/output')).json();assert.equal(replay.data,screen.data,'PTY buffer must survive reconnect');
+    assert.equal((await fetch(terminalBase,{method:'DELETE'})).status,200);
+    console.log('[package:mac] signed Electron N-API PTY executed pwd && node -v and replayed its buffer');
+
   } finally {
     await stopChild(pass1.child);
   }

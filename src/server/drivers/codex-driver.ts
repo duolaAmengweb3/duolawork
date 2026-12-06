@@ -474,6 +474,11 @@ export class CodexAppServerDriver implements AgentDriver {
             toolSummary: summarizeCodexArgs(params.arguments),
             toolStatus: 'done'
           });
+          const image=res&&typeof res==='object'?(res as any).image:null;
+          if(image?.mimeType==='image/png'&&typeof image.base64==='string'){
+            const {image:_,...metadata}=res as any;
+            return {contentItems:[{type:'inputText',text:JSON.stringify(metadata)},{type:'inputImage',imageUrl:'data:image/png;base64,'+image.base64}],success:true};
+          }
           const serialized = typeof res === 'string' ? res : JSON.stringify(res);
           return { contentItems: [{ type: 'inputText', text: serialized }], success: true };
         } catch (err) {

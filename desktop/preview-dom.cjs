@@ -30,6 +30,7 @@ function inspectPreview(command) {
     return { tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || null, label, type: el.getAttribute('type') || null };
   };
 
+  if(command.operation==='guard')return{sensitive:sensitivePage,captureBlocked:visibleFrames.some(frame=>!frame.contentDocument)};
   if (command.operation === 'snapshot') {
     const targets = new Map();
     const list = [];
