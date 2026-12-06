@@ -246,7 +246,23 @@ test('Relay attribution distinguishes Mate messages from user bubbles, shows liv
     statusMessage: ''
   });
 
-  app.registry.mockDriver.handlers.set('m', async input => {
+  const liveHooks = { release: () => {}, emitSecond: () => {}, firstReady: () => {} };
+  const mateFirstChunkDone = new Promise<void>(resolve => { liveHooks.firstReady = resolve; });
+
+  app.registry.mockDriver.handlers.set('m', async (input, onEvent) => {
+    if (input.prompt.includes('开始排查 Compresso')) {
+      onEvent?.({ kind: 'tool', toolId: 't-live-1', toolName: '读取源文件', toolStatus: 'done' });
+      onEvent?.({ kind: 'delta', text: '正在排查 Compresso 批量删除逻辑…' });
+      liveHooks.firstReady();
+      liveHooks.emitSecond = () => {
+        onEvent?.({ kind: 'delta', text: '\n\n正在运行回归测试…' });
+      };
+      await new Promise<void>(resolve => { liveHooks.release = resolve; });
+      return { text: '正在排查 Compresso 批量删除逻辑…\n\n正在运行回归测试…\n\n排查与回归已完成。' };
+    }
+    if (input.prompt.includes('按约定独立验收实际产物')) {
+      return { text: '独立验收结论：确认交付符合要求。' };
+    }
     if (input.prompt.includes('ASC只读核查的具体阻断')) {
       return { text: '已接手：继续客户端修复，不等 ASC。' };
     }
@@ -287,6 +303,19 @@ test('Relay attribution distinguishes Mate messages from user bubbles, shows liv
     await new Promise(resolve => setTimeout(resolve, 40));
   }
 
+  // 4. Automated system completion-review trigger -> must render as collapsed 1-line divider, NOT prompt wall
+  app.workmates.send({
+    sourceThreadId: mateThread.id,
+    targetThreadId: mainThread.id,
+    eventId: 'ev-review-trigger-1',
+    kind: 'review',
+    body: '本次执行已完成。按约定独立验收实际产物，报告通过项、未达标项和证据。\n\n执行标识：msg_demo'
+  });
+  for (let i = 0; i < 80; i++) {
+    if (app.threads.listMessages(mainThread.id).some(msg => msg.authorKind === 'agent' && msg.body.includes('确认交付符合要求'))) break;
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+
   const flows = app.workmates.flows(mainThread.id);
   assert.ok(flows.some(f => f.sourceShortId === 'M16' && f.targetShortId === 'T16' && Boolean(f.preview)));
 
@@ -301,11 +330,22 @@ test('Relay attribution distinguishes Mate messages from user bubbles, shows liv
     const humanMsg = page.locator('.chat-message.owner-message').filter({ hasText: '你隔10分钟去检查一下' });
     await humanMsg.waitFor();
     assert.equal(await page.locator('.chat-message.owner-message').filter({ hasText: 'ASC只读核查的具体阻断' }).count(), 0);
+    assert.equal(await page.locator('.chat-message.owner-message').filter({ hasText: '按约定独立验收实际产物' }).count(), 0);
 
     const relayMsg = page.locator('.chat-message.relay-message').filter({ hasText: 'ASC只读核查的具体阻断' });
     await relayMsg.waitFor();
     await relayMsg.locator('.relay-kind-badge', { hasText: 'Mate 汇报' }).waitFor();
     await relayMsg.locator('.relay-source-btn', { hasText: 'M16 · Mate（默认）' }).waitFor();
+
+    // Verify automated system trigger renders as quiet 1-line divider collapsed by default
+    const sysDivider = page.locator('.system-trigger-divider').filter({ hasText: '自动完工验收' });
+    await sysDivider.waitFor();
+    await sysDivider.locator('.system-trigger-source', { hasText: 'M16 · Mate（默认）' }).waitFor();
+    assert.equal(await sysDivider.locator('.system-trigger-detail').count(), 0);
+    await sysDivider.getByRole('button', { name: '查看指令' }).click();
+    await sysDivider.locator('.system-trigger-detail', { hasText: '按约定独立验收实际产物' }).waitFor();
+    await sysDivider.getByRole('button', { name: '收起' }).click();
+    assert.equal(await sysDivider.locator('.system-trigger-detail').count(), 0);
 
     // Verify always-visible live watch strip above composer + header count badge EVEN WITH PANEL CLOSED
     const liveStrip = page.locator('.watch-live-bar');
@@ -325,7 +365,24 @@ test('Relay attribution distinguishes Mate messages from user bubbles, shows liv
 
     await fs.mkdir(path.resolve('evidence/v2-final'), { recursive: true });
     await page.locator('.messages-scroll').evaluate(el => { el.scrollTop = el.scrollHeight; });
-    await page.screenshot({ path: path.resolve('evidence/v2-final/v403-collab-ui-preview.png') });
+    await page.screenshot({ path: path.resolve('evidence/v2-final/v404-timeline-clean.png') });
+
+    // Start live turn on Mate (M16) in background while still viewing T16, then switch to M16 tab -> must immediately show live streamed commentary!
+    const mateTurnPromise = app.threads.sendUserMessage({ threadId: mateThread.id, body: '开始排查 Compresso' });
+    await mateFirstChunkDone;
+    await page.locator('.mate-tabbar .mate-tab-btn', { hasText: 'M16' }).click();
+    await page.getByRole('heading', { name: 'Mate（默认）', exact: true, level: 1 }).waitFor();
+    await page.locator('.chat-message:not(.owner-message)').filter({ hasText: '正在排查 Compresso 批量删除逻辑…' }).waitFor();
+
+    // Emit second live paragraph delta and confirm lossless no-duplicate concatenation
+    liveHooks.emitSecond();
+    await page.locator('.chat-message:not(.owner-message)').filter({ hasText: '正在运行回归测试…' }).waitFor();
+    const countFirstChunk = await page.evaluate(() => (document.body.innerText.match(/正在排查 Compresso 批量删除逻辑…/g) || []).length);
+    assert.equal(countFirstChunk, 1);
+
+    liveHooks.release();
+    await mateTurnPromise;
+    await page.locator('.chat-message:not(.owner-message)').filter({ hasText: '排查与回归已完成。' }).waitFor();
 
     for (const width of [1360, 390, 280]) {
       await page.setViewportSize({ width, height: 844 });
@@ -335,6 +392,7 @@ test('Relay attribution distinguishes Mate messages from user bubbles, shows liv
       }
     }
   } finally {
+    liveHooks.release();
     await browser.close();
     await app.close();
     await fs.rm(temp, { recursive: true, force: true });

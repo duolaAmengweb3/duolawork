@@ -2021,6 +2021,87 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
   text-decoration: underline;
 }
 
+/* Quiet 1-line divider for system watch/review/delegation triggers */
+.system-trigger-divider {
+  margin: 10px 24px 8px;
+}
+.system-trigger-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.system-trigger-line {
+  flex: 1;
+  height: 1px;
+  background: var(--border, #e6eaf2);
+  min-width: 20px;
+}
+.system-trigger-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #e5e9f2);
+  background: color-mix(in srgb, var(--muted, #f4f6fa) 65%, var(--card, #fff));
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted-foreground, #6f7d94);
+  max-width: 100%;
+}
+.system-trigger-icon {
+  color: var(--info, #3b82f6);
+  flex: none;
+}
+.system-trigger-label {
+  font-weight: 600;
+  color: var(--foreground, #3b4b63);
+}
+.system-trigger-source {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--info, #2563eb);
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--info, #3b82f6) 10%, transparent);
+}
+.system-trigger-source:not(.is-static):hover {
+  background: color-mix(in srgb, var(--info, #3b82f6) 18%, transparent);
+  text-decoration: underline;
+}
+.system-trigger-time {
+  font-size: 10px;
+  color: var(--muted-foreground, #98a4b8);
+  font-variant-numeric: tabular-nums;
+}
+.system-trigger-toggle {
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--muted-foreground, #6b7a91);
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border, #dce2ee);
+  background: var(--card, #fff);
+}
+.system-trigger-toggle:hover {
+  color: var(--foreground, #223044);
+  background: var(--muted, #eef1f7);
+}
+.system-trigger-detail {
+  margin: 8px auto 2px;
+  max-width: 720px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--border, #e2e7f1);
+  background: color-mix(in srgb, var(--muted, #f6f8fc) 60%, var(--card, #fff));
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted-foreground, #526179);
+}
+
 .workmate-watch-status { margin: 0; padding: 8px 14px; color: var(--muted-foreground, #536580); font-size: 12px; }
 .workmate-error { padding: 6px 14px; margin: 0; font-size: 12px; color: var(--destructive, #bd3434); }
 .chat-task-detached { padding: 5px 16px; }

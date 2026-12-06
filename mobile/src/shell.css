@@ -1215,6 +1215,20 @@ html[data-keyboard-open="true"] .native-content .chat-composer {
   flex-wrap: wrap;
 }
 
+.native-content .system-trigger-divider {
+  margin: 8px 10px 6px;
+}
+
+.native-content .system-trigger-pill {
+  padding: 4px 9px;
+  font-size: 11px;
+}
+
+.native-content .system-trigger-detail {
+  margin: 6px 4px 2px;
+  font-size: 12.5px;
+}
+
 [data-vaul-drawer],
 [data-vaul-overlay] {
   animation-duration: 0.18s !important;

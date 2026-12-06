@@ -459,6 +459,31 @@ html.dark {
   border-color: #2f384a;
   color: #cbd5e6;
 }
+.dark .system-trigger-line {
+  background: #252c3b;
+}
+.dark .system-trigger-pill {
+  background: #181d27;
+  border-color: #283042;
+  color: #93a1b8;
+}
+.dark .system-trigger-label {
+  color: #cbd5e6;
+}
+.dark .system-trigger-source {
+  color: #8bb0ff;
+  background: rgba(59, 130, 246, 0.16);
+}
+.dark .system-trigger-toggle {
+  background: #202633;
+  border-color: #313b4f;
+  color: #9fb0c8;
+}
+.dark .system-trigger-detail {
+  background: #171b24;
+  border-color: #273042;
+  color: #aebbd0;
+}
 .dark .comm-main,
 .dark .comm-header {
   background: #111318;

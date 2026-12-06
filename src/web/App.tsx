@@ -423,7 +423,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
-  const [buildVersion, setBuildVersion] = useState<string>('4.0.3');
+  const [buildVersion, setBuildVersion] = useState<string>('4.0.4');
   const [hasDesktopDialog, setHasDesktopDialog] = useState<boolean>(() => Boolean(getDesktopBridge()));
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
@@ -450,6 +450,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [messagesThreadId, setMessagesThreadId] = useState<string>('');
   const [messages, setMessages] = useState<ThreadMessageRecord[]>([]);
   const [streamingDeltas, setStreamingDeltas] = useState<Record<string, string>>({});
+  const streamingDeltaSeqRef = useRef<Record<string, { seq: number; fromStart: boolean }>>({});
   const [streamingTools, setStreamingTools] = useState<Record<string, ToolTraceItem[]>>({});
   const toolEventCount = useRef(0);
   const toolSnapshots = useRef<Record<string, ToolTraceItem[]>>({});
@@ -1014,11 +1015,23 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       setPendingHandoffPreviews({});
       setStreamingDeltas((prev) => {
         const next: Record<string, string> = {};
+        const nextSeq: Record<string, { seq: number; fromStart: boolean }> = {};
+        const placeholderBodies = new Set(['', '正在处理…', '执行结束，等待回执', '正在恢复执行连接']);
         for (const msg of nextMsgs) {
-          if (msg.turnStatus === 'running' && prev[msg.id]) {
+          if (msg.turnStatus !== 'running') continue;
+          const prevMeta = streamingDeltaSeqRef.current[msg.id];
+          const localSeq = prevMeta?.seq ?? 0;
+          const serverSeq = msg.liveDeltaSeq ?? 0;
+          const hasServerLive = !placeholderBodies.has(msg.body);
+          if (hasServerLive && (!prevMeta?.fromStart || serverSeq > localSeq || !prev[msg.id])) {
+            next[msg.id] = msg.body;
+            nextSeq[msg.id] = { seq: Math.max(serverSeq, localSeq), fromStart: true };
+          } else if (prev[msg.id]) {
             next[msg.id] = prev[msg.id];
+            nextSeq[msg.id] = prevMeta ?? { seq: Math.max(localSeq, serverSeq), fromStart: true };
           }
         }
+        streamingDeltaSeqRef.current = nextSeq;
         return next;
       });
       const snapshots: Record<string, ToolTraceItem[]> = {};
@@ -1425,6 +1438,15 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           if (cur.viewMode === 'thread' && parsed.threadId === cur.activeThreadId && parsed.payload?.messageId) {
             const msgId = String(parsed.payload.messageId);
             const chunk = String(parsed.payload.text || '');
+            const evSeq = Number(parsed.payload.seq);
+            if (Number.isFinite(evSeq) && evSeq > 0) {
+              const seen = streamingDeltaSeqRef.current[msgId];
+              if (seen && evSeq <= seen.seq) return;
+              streamingDeltaSeqRef.current[msgId] = {
+                seq: evSeq,
+                fromStart: Boolean(seen?.fromStart || evSeq === 1)
+              };
+            }
             if (chunk) {
               setStreamingDeltas((prev) => ({ ...prev, [msgId]: (prev[msgId] || '') + chunk }));
             }
@@ -2130,7 +2152,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           setMessagesThreadId(targetThreadId);
           views.put(threadUrl(targetThreadId),{messages:data.messages});
         setMessages(data.messages);
-          setStreamingDeltas({});
+          streamingDeltaSeqRef.current = {};
+      setStreamingDeltas({});
         }
         if (data.artifact && selectionRef.current?.id === data.artifact.id && !documentEditingRef.current) {
           void loadArtifactDetail(data.artifact.id, true);
@@ -2380,6 +2403,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         views.put(threadUrl(targetThreadId),{messages:data.messages});
         setMessages(data.messages);
       }
+      streamingDeltaSeqRef.current = {};
       setStreamingDeltas({});
     }
     setSendingByThread((prev) => ({ ...prev, [targetThreadId]: false }));
@@ -4397,10 +4421,12 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         mate_checkpoint: { zh: '节点复核', en: 'Checkpoint Review', cls: 'is-check' },
                         mate_review: { zh: '完工验收', en: 'Completion Review', cls: 'is-review' },
                         mate_rework: { zh: '返工要求', en: 'Rework', cls: 'is-rework' },
+                        delegation_result: { zh: '子任务回报', en: 'Subtask Result', cls: 'is-reply' },
                         reply_back: { zh: '自动回传', en: 'Reply Back', cls: 'is-reply' },
                         thread_send: { zh: '跨会话消息', en: 'Cross-Thread', cls: 'is-report' }
                       };
                       const relayBadge = relayMeta ? relayBadgeMap[relayMeta.kind] : null;
+                      const isSystemTrigger = isRelay && ['mate_check', 'mate_checkpoint', 'mate_review', 'mate_rework', 'delegation_result'].includes(relayMeta!.kind);
                       const running = !isUser && m.turnStatus === 'running';
                       const trace = (running && streamingTools[m.id]) || m.toolTrace || [];
                       const activeTool = trace.findLast(t => t.status === 'running');
@@ -4429,6 +4455,64 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         : trimmedRelayBody;
                       const isLongRelay = isRelay && (displayBody.length > 360 || displayBody.split('\n').length > 6);
                       const relayExpanded = Boolean(expandedRelayIds[m.id]);
+
+                      if (isSystemTrigger && relayMeta) {
+                        const triggerLabelMap: Record<string, { zh: string; en: string }> = {
+                          mate_check: { zh: '自动定时巡检', en: 'Scheduled check' },
+                          mate_checkpoint: { zh: '自动节点复核', en: 'Checkpoint review' },
+                          mate_review: { zh: '自动完工验收', en: 'Completion review' },
+                          mate_rework: { zh: '自动触发返工', en: 'Auto rework trigger' },
+                          delegation_result: { zh: '子任务已自动回报', en: 'Subtask reported' }
+                        };
+                        const triggerLabel = triggerLabelMap[relayMeta.kind] ?? { zh: '系统协作触发', en: 'System trigger' };
+                        const shortTime = new Date(m.createdAt).toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', {
+                          hour: '2-digit',
+                          minute: '2-digit'
+                        });
+                        return (
+                          <React.Fragment key={m.id}>
+                            {lateReplies && m.handoffMeta && renderHandoffDivider(`${m.id}-handoff`, m.handoffMeta, lateReplies)}
+                            <div id={m.id} className="system-trigger-divider" role="note">
+                              <div className="system-trigger-row">
+                                <span className="system-trigger-line" aria-hidden="true" />
+                                <div className="system-trigger-pill">
+                                  <Clock size={12} className="system-trigger-icon" aria-hidden="true" />
+                                  <span className="system-trigger-label">{L(triggerLabel.zh, triggerLabel.en)}</span>
+                                  {relayMeta.sourceThreadId ? (
+                                    <button
+                                      type="button"
+                                      className="system-trigger-source"
+                                      onClick={() => handleSelectExistingThread(relayMeta.sourceThreadId!, mainThreadId)}
+                                      title={L('点击切换到来源会话', 'Open source conversation')}
+                                    >
+                                      {relayMeta.sourceShortId ? `${relayMeta.sourceShortId} · ` : ''}{relayMeta.sourceTitle}
+                                    </button>
+                                  ) : (
+                                    <span className="system-trigger-source is-static">{relayMeta.sourceTitle}</span>
+                                  )}
+                                  <time className="system-trigger-time">{shortTime}</time>
+                                  {displayBody && (
+                                    <button
+                                      type="button"
+                                      className="system-trigger-toggle"
+                                      aria-expanded={relayExpanded}
+                                      onClick={() => setExpandedRelayIds(prev => ({ ...prev, [m.id]: !relayExpanded }))}
+                                    >
+                                      {relayExpanded ? L('收起', 'Hide') : L('查看指令', 'Prompt')}
+                                    </button>
+                                  )}
+                                </div>
+                                <span className="system-trigger-line" aria-hidden="true" />
+                              </div>
+                              {relayExpanded && displayBody && (
+                                <div className="system-trigger-detail">
+                                  <MarkdownView text={displayBody} imageActions={chatImageActions} spaceResolver={chatSpaceResolver} />
+                                </div>
+                              )}
+                            </div>
+                          </React.Fragment>
+                        );
+                      }
 
                       return (
                         <React.Fragment key={m.id}>

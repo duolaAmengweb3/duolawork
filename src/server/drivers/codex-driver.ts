@@ -396,6 +396,9 @@ export class CodexAppServerDriver implements AgentDriver {
     const progress = progressOnOutput(onEvent);
     let streamedDeltaText = '';
     let latestAgentText = '';
+    let activeAgentItemId: string | null = null;
+    const streamedAgentItemIds = new Set<string>();
+    let emittedLiveDelta = false;
     let modelRequests = 0;
     let usageBaseline: Record<string, number> | null = null;
     let lastCumulative: Record<string, number> | null = null;
@@ -521,6 +524,16 @@ export class CodexAppServerDriver implements AgentDriver {
           recordUsageSnapshot(params.tokenUsage || params.usage);
         }
         if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
+          const itemId = typeof params.itemId === 'string' ? params.itemId : null;
+          if (itemId && activeAgentItemId && itemId !== activeAgentItemId && emittedLiveDelta) {
+            streamedDeltaText += '\n\n';
+            onEvent?.({ kind: 'delta', text: '\n\n' });
+          }
+          if (itemId) {
+            activeAgentItemId = itemId;
+            streamedAgentItemIds.add(itemId);
+          }
+          emittedLiveDelta = true;
           streamedDeltaText += params.delta;
           onEvent?.({ kind: 'delta', text: params.delta });
         }
@@ -543,6 +556,16 @@ export class CodexAppServerDriver implements AgentDriver {
             const txt = String(params.item.text || '');
             if (txt) {
               latestAgentText = txt;
+              const completedId = params.item.id ? String(params.item.id) : null;
+              if (!completedId || !streamedAgentItemIds.has(completedId)) {
+                const chunk = (emittedLiveDelta ? '\n\n' : '') + txt;
+                emittedLiveDelta = true;
+                if (completedId) {
+                  activeAgentItemId = completedId;
+                  streamedAgentItemIds.add(completedId);
+                }
+                onEvent?.({ kind: 'delta', text: chunk });
+              }
             }
             if (params.item.phase === 'final_answer' && params.item.id && txt) {
               finalChunks.set(String(params.item.id), txt);

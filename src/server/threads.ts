@@ -173,7 +173,7 @@ export class ThreadEngine {
   public readonly queue: ThreadQueue;
   public readonly approvals: TurnApprovals;
   private readonly listeners = new Set<ServerEventListener>();
-  private readonly liveTurns = new Map<string, { activity: TurnActivity; tools: ToolTraceItem[] }>();
+  private readonly liveTurns = new Map<string, { activity: TurnActivity; tools: ToolTraceItem[]; text: string; deltaSeq: number }>();
   private readonly stopping = new Set<string>();
   private readonly pendingInlineTaskManagement = new Map<string, Promise<string>>();
   private activityRevision = 0;
@@ -583,6 +583,10 @@ export class ThreadEngine {
       if (live) {
         msg.activity = live.activity;
         msg.toolTrace = [...live.tools];
+        if (live.text && (!msg.body || msg.body === '正在处理…')) {
+          msg.body = live.text;
+          msg.liveDeltaSeq = live.deltaSeq;
+        }
       }
       // Older collapsed switches recorded the last selected member, even when they received no turn.
       if (msg.handoffMeta && typeof row.previous_recipient === 'string') {
@@ -1364,7 +1368,7 @@ export class ThreadEngine {
     const attemptId = 'att_' + randomUUID().slice(0, 12);
     let claims: ReturnType<AuthSandbox['issueScopedToken']> | null = null;
     const toolTrace: ToolTraceItem[] = [];
-    let live: { activity: TurnActivity; tools: ToolTraceItem[] } | null = null;
+    let live: { activity: TurnActivity; tools: ToolTraceItem[]; text: string; deltaSeq: number } | null = null;
     let activePacket: BuiltHandoffPacket | null = null;
     let toolClarificationCard: ClarificationCardData | null = null;
     let proposedPlan: PlanProposal | null = null;
@@ -1572,7 +1576,7 @@ export class ThreadEngine {
       }
 
       const toolIndexes = new Map<string, number>();
-      const curLive = { activity: { phase: 'processing', revision: ++this.activityRevision } as TurnActivity, tools: toolTrace };
+      const curLive = { activity: { phase: 'processing', revision: ++this.activityRevision } as TurnActivity, tools: toolTrace, text: '', deltaSeq: 0 };
       live = curLive;
       this.liveTurns.set(placeholderAgentMsg.id, curLive);
       const setActivity = (phase: TurnPhase) => {
@@ -1697,10 +1701,17 @@ export class ThreadEngine {
             if (ev.phase !== 'processing' || ['thinking', 'queued', 'waiting_approval', 'reconnecting'].includes(curLive.activity.phase)) setActivity(ev.phase);
           } else if (ev.kind === 'delta' && ev.text) {
             setActivity('writing');
+            const safeChunk = redactSecrets(ev.text, 16_000);
+            if (safeChunk && this.liveTurns.get(placeholderAgentMsg.id) === curLive) {
+              if (curLive.text.length < 120_000) {
+                curLive.text += safeChunk.slice(0, 120_000 - curLive.text.length);
+              }
+              curLive.deltaSeq += 1;
+            }
             this.emit({
               type: 'thread.delta',
               threadId: thread.id,
-              payload: { messageId: placeholderAgentMsg.id, text: ev.text }
+              payload: { messageId: placeholderAgentMsg.id, text: safeChunk, seq: curLive.deltaSeq }
             });
           } else if (ev.kind === 'tool' && ev.toolName) {
             const sumKind = ev.toolName === '执行命令' || ev.toolName === 'Bash' ? 'command' : 'tool';
@@ -2983,6 +2994,15 @@ export class ThreadEngine {
     if (relayMeta) message.relayMeta = relayMeta;
     const renders=this.debugging?.html.forMessage(id);
     if(renders?.length)message.htmlRenders=renders;
+    const live = message.turnStatus === 'running' && this.liveTurns.get(message.id);
+    if (live) {
+      message.activity = live.activity;
+      message.toolTrace = [...live.tools];
+      if (live.text && (!message.body || message.body === '正在处理…')) {
+        message.body = live.text;
+        message.liveDeltaSeq = live.deltaSeq;
+      }
+    }
     return message;
   }
 
@@ -3058,7 +3078,7 @@ export class ThreadEngine {
             .get(dlgId) as { child_thread_id: string; title: string; member_id: string } | undefined;
           const src = toSourceInfo(dlg?.child_thread_id);
           return {
-            kind: 'mate_report',
+            kind: 'delegation_result',
             sourceThreadId: src?.threadId ?? dlg?.child_thread_id,
             sourceShortId: src?.shortId ?? null,
             sourceTitle: src?.title ?? dlg?.title ?? '子任务',

@@ -404,6 +404,7 @@ export type MessageRelayKind =
   | 'mate_checkpoint'
   | 'mate_review'
   | 'mate_rework'
+  | 'delegation_result'
   | 'reply_back'
   | 'thread_send';
 
@@ -430,6 +431,7 @@ export interface ThreadMessageRecord {
   toolTrace?: ToolTraceItem[];
   continuedByMessageId?: string;
   activity?: TurnActivity;
+  liveDeltaSeq?: number;
   handoffMeta?: HandoffNoticeMeta | null;
   relayMeta?: MessageRelayMeta | null;
   clarificationCard?: ClarificationCardData | null;
