@@ -208,11 +208,15 @@ test('DW3-03: EmptyThreadWelcome scenarios, bilingual i18n toggle persistence, t
     const presetText = await page.locator('textarea[placeholder*="定期做的事"]').inputValue();
     assert.match(presetText, /代码变更/);
 
+    await page.getByRole('button', { name: '取消', exact: true }).last().click();
     // 4. Switch locale to English & verify persistence across reload
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-general').click();
     await page.getByTestId('locale-toggle').click();
-    await page.getByRole('button', { name: 'Members & Usage' }).waitFor();
+    await page.getByTestId('settings-tab-members').waitFor();
     await page.reload({ waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: 'Members & Usage' }).waitFor();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-members').waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem('dw_locale')), 'en');
 
     // Verify brand title "DuolaWork" is not truncated inside the sidebar header
@@ -222,6 +226,7 @@ test('DW3-03: EmptyThreadWelcome scenarios, bilingual i18n toggle persistence, t
     });
     assert.equal(brandFits, true, 'DuolaWork brand title should fit without ellipsis truncation');
 
+    await page.getByRole('button', { name: 'Back to chat', exact: true }).click();
     // Verify Collaboration Space tabs and Resources panel render in English
     const space = page.getByRole('complementary', { name: 'Collaboration Space', exact: true });
     await space.waitFor();
@@ -233,15 +238,19 @@ test('DW3-03: EmptyThreadWelcome scenarios, bilingual i18n toggle persistence, t
 
     // Verify Connectors, Vault Secrets & Schedules subpages in English
     const sidebar = page.locator('#workbench-sidebar');
-    await sidebar.getByRole('button', { name: /^Connectors/ }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-connectors').click();
     await page.getByRole('heading', { name: 'Connectors', exact: true }).waitFor();
-    await sidebar.getByRole('button', { name: /^Vault Secrets/ }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-vault').click();
     await page.getByRole('heading', { name: 'Vault Secrets', exact: true }).waitFor();
-    await sidebar.getByRole('button', { name: /^Schedules/ }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-schedules').click();
     await page.getByRole('heading', { name: 'Tasks & Schedules', exact: true }).waitFor();
 
     // 5. Open Members & Usage page -> verify BYOS Discovery & Companion Keepalive switches (default OFF) & toggle back to Chinese
-    await sidebar.getByRole('button', { name: /^Members & Usage/ }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-members').click();
     await page.getByTestId('byos-discovery-card').waitFor();
     await page.getByText('Discover local CLIs', { exact: true }).waitFor();
     await page.getByText('Cross-machine execution nodes', { exact: true }).waitFor();
@@ -256,7 +265,8 @@ test('DW3-03: EmptyThreadWelcome scenarios, bilingual i18n toggle persistence, t
       () => document.querySelector('[data-testid="keepalive-toggle-deepseek"]')?.getAttribute('aria-checked') === 'true'
     );
     await page.reload({ waitUntil: 'networkidle' });
-    await sidebar.getByRole('button', { name: /^Members & Usage/ }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-members').click();
     await page.getByTestId('companion-keepalive-card').waitFor();
     assert.equal(await page.getByTestId('keepalive-toggle-deepseek').getAttribute('aria-checked'), 'true');
     assert.equal(await page.getByTestId('keepalive-toggle-grok').getAttribute('aria-checked'), 'false');
@@ -265,7 +275,10 @@ test('DW3-03: EmptyThreadWelcome scenarios, bilingual i18n toggle persistence, t
       () => document.querySelector('[data-testid="keepalive-toggle-deepseek"]')?.getAttribute('aria-checked') === 'false'
     );
 
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-general').click();
     await page.getByTestId('locale-toggle').click();
+    await page.getByTestId('settings-tab-members').click();
     await page.getByRole('heading', { name: '成员与用量统计' }).waitFor();
     await page.getByText('本机 CLI 自动发现', { exact: true }).waitFor();
   } finally {

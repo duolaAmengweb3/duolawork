@@ -356,7 +356,8 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.getByRole('button', { name: '打开侧边导航' }).click();
     const mobileThread = page.locator('.comm-sidebar .channel-copy').first();
     await mobileThread.waitFor({ state: 'visible', timeout: 2500 });
-    await page.getByRole('button', { name: '成员与用量' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-members').click();
     await page.getByRole('heading', { name: '成员与用量统计' }).waitFor();
     await page.getByRole('button', { name: '打开侧边导航' }).click();
     await mobileThread.click();
@@ -377,7 +378,8 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
       ['Vault 凭证库', '全局凭证库 (Vault)'],
       ['定时任务', '任务与定时总览']
     ] as const) {
-      await page.getByRole('button', { name: navLabel }).first().click();
+      await page.getByTestId('sidebar-settings-btn').click();
+      await page.getByTestId('settings-tab-' + ({'成员与用量':'members','连接器':'connectors','Vault 凭证库':'vault','定时任务':'schedules'}[navLabel])).click();
       await page.waitForSelector(`h1:has-text("${expectedHeading}")`);
     }
 
@@ -481,7 +483,8 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.screenshot({ path: path.join(evidenceDir, 'workbench-light.png') });
 
     // 5. Open Scheduled Task ("每日 AI 与链上早晚报") via `定时任务` overview page -> verify Run #2 vs Run #1 switch right-hand artifact independently!
-    await page.getByRole('button', { name: '定时任务' }).first().click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-schedules').click();
     await page.waitForSelector('h1:has-text("任务与定时总览")');
     await page.getByRole('button', { name: '查看详情' }).first().click();
     await page.getByRole('heading', { name: '每日早晚报选题' }).waitFor();
@@ -916,7 +919,8 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await taskConversation.getByRole('button', { name: /测试派单校验/ }).waitFor({ state: 'detached' });
 
     // 7. Schedules Page: filter, delete card
-    await page.getByRole('button', { name: '定时任务' }).first().click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-schedules').click();
     await page.waitForSelector('h1:has-text("任务与定时总览")');
     assert.equal(await page.locator('.schedule-pill:has-text("等待定时触发")').count(), 3);
     await page.locator('.schedule-card button:has-text("删除")').first().click();
@@ -925,7 +929,8 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     assert.equal(await page.locator('.schedule-card').count(), 2);
 
     // 8. Members Page: Chinese usage table + '同步全员新版协作记忆' button
-    await page.getByRole('button', { name: '成员与用量' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-members').click();
     await page.waitForSelector('h1:has-text("成员与用量统计")');
     const usageTable = page.locator('table.members-table', { hasText: '调用类型' });
     await usageTable.locator('td:has-text("对话")').first().waitFor({ state: 'visible' });
@@ -939,14 +944,16 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await page.waitForSelector('text=已触发全员协作记忆更新');
 
     // 9. Connectors Page: disabled connector MUST show '已停用' and NOT '可用'!
-    await page.getByRole('button', { name: '连接器' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-connectors').click();
     await page.waitForSelector('h3:has-text("Vercel 直连")');
     const vercelCardText = await page.locator('article.connector-card:has-text("Vercel 直连")').textContent();
     assert.ok(vercelCardText?.includes('已停用'), 'Disabled connector displays 已停用');
     assert.equal(vercelCardText?.includes('可用'), false, 'Disabled connector must NOT display green 可用');
 
     // 10. Vault Page & Dark mode
-    await page.getByRole('button', { name: 'Vault 凭证库' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-vault').click();
     await page.waitForSelector('text=XHUNT_COOKIE');
     await page.getByRole('button', { name: '切换深浅主题' }).click();
     assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), true);

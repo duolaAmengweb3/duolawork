@@ -1547,3 +1547,43 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
 .message-content > header .workmate-forward .workmate-form { position: absolute; z-index: 7; inset-inline-end: 0; inset-block-start: 100%; width: min(290px, 70vw); padding: 10px; background: var(--color-background, white); border: 1px solid var(--color-border, #e5e9f1); border-radius: 8px; }
 
 .thread-mate-badge { flex: 0 0 auto; padding: 1px 5px; border-radius: 4px; background: var(--color-muted, #eef2f8); font-size: 10px; }
+
+/* Conversation-first navigation and shared settings. */
+.project-group-heading { display:flex; align-items:center; gap:4px; padding:7px 4px 3px; }
+.project-group-heading button { display:flex; align-items:center; gap:6px; min-height:32px; color:var(--muted-foreground); }
+.project-group-heading button:first-child { flex:1; min-width:0; text-align:left; font-size:12px; font-weight:600; }
+.project-group-heading button span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.project-group-heading button:last-child { padding:5px; }
+.project-group-label { display:flex; align-items:center; gap:6px; padding:9px 10px 4px; color:var(--muted-foreground); font-size:11px; }
+.sidebar-footer.settings-footer { display:flex; flex-direction:row; align-items:center; gap:8px; padding:8px 10px; }
+.sidebar-footer.settings-footer .sidebar-settings { flex:1; min-width:0; display:flex; align-items:center; gap:9px; min-height:40px; font-size:13px; }
+.settings-footer small { color:var(--muted-foreground); font-size:10px; }
+.settings-warning { width:7px; height:7px; border-radius:50%; background:var(--warning-foreground); }
+.settings-page { height:100%; min-height:0; display:flex; flex-direction:column; color:var(--foreground); background:var(--background); }
+.settings-heading { display:flex; align-items:center; gap:10px; flex:none; height:60px; padding:0 20px; border-bottom:1px solid var(--border); }
+.settings-heading h1 { font-size:18px; font-weight:650; }
+.settings-layout { display:flex; flex:1; min-height:0; min-width:0; }
+.settings-tabs { display:flex; flex-direction:column; gap:4px; width:176px; padding:18px 12px; flex-shrink:0; border-right:1px solid var(--border); }
+.settings-tabs button { text-align:left; padding:10px 12px; border-radius:8px; min-height:42px; font-size:13px; color:var(--muted-foreground); }
+.settings-tabs button[aria-current] { color:var(--foreground); background:var(--muted); font-weight:600; }
+.settings-content { flex:1; min-width:0; min-height:0; overflow-y:auto; }
+.settings-general,.settings-section { padding:24px; max-width:860px; }
+.settings-row { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:14px 0; border-bottom:1px solid var(--border); font-size:13px; }
+.settings-row strong { font-weight:550; }
+.settings-section h2,.settings-general h2 { font-size:14px; font-weight:600; margin:16px 0; }
+.settings-general p,.settings-version { color:var(--muted-foreground); font-size:12px; }
+.settings-archive { display:block; min-height:40px; font-size:13px; }
+.settings-pairing { padding:20px; }
+.settings-pairing .cpm-dlg { width:100%; max-height:none; box-shadow:none; }
+@media (max-width:768px) {
+  .settings-heading { height:56px; padding:0 10px; }
+  .settings-layout { flex-direction:column; }
+  .settings-tabs { width:100%; flex-direction:row; overflow-x:auto; padding:8px 12px; border-right:0; border-bottom:1px solid var(--border); gap:5px; }
+  .settings-tabs button { flex-shrink:0; white-space:nowrap; padding:8px 12px; min-height:40px; }
+  .settings-general,.settings-section { padding:16px; }
+  .settings-content .phone-tasks { height:100%; }
+  .project-group-heading button { min-height:36px; }
+}
+.sidebar-footer.settings-footer > button { width:auto; margin:0; flex-shrink:0; }
+.sidebar-footer.settings-footer > .comm-theme-toggle { width:32px; height:36px; justify-content:center; }
+.sidebar-footer.settings-footer .sidebar-settings span { margin-left:0; }

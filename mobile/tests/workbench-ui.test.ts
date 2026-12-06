@@ -338,6 +338,8 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.equal(copy.suggestedFilename(), '回执图片.png');
     assert.deepEqual(await fs.readFile((await copy.path())!), png);
     await page.getByRole('button', { name: '打开侧边导航' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-general').click();
     await page.getByRole('button', { name: '切换工作台' }).click();
     // Pasting a valid pairing link signs into the second workbench in one step without password entry.
     await page.getByRole('button', { name: '粘贴配对链接', exact: true }).click();
@@ -355,6 +357,8 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.equal(secondStorage.tokens, 2);
     assert.equal(await page.getByText('移动端实时回传通过', { exact: true }).count(), 0);
     await page.getByRole('button', { name: '打开侧边导航' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-general').click();
     await page.getByRole('button', { name: '切换工作台' }).click();
     await capture('mobile-workbenches');
     await page.getByRole('button', { name: '连接 团队工作台' }).click();
@@ -403,6 +407,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
 
     // The members page uses the regular workbench sign-out action.
     await page.goto(shellOrigin + '/?view=members');
+    await page.getByTestId('settings-tab-general').click();
     await page.getByRole('button', { name: '退出', exact: true }).click();
     await page.getByRole('heading', { name: '登录工作台' }).waitFor();
     await page.waitForFunction(() => !localStorage.getItem('lastActiveProfileId'));
@@ -411,6 +416,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await page.getByRole('button', { name: '密码登录', exact: true }).click();
     await password.fill('portable-fixture-passphrase');
     await page.getByRole('button', { name: '登录', exact: true }).click();
+    if (new URL(page.url()).searchParams.get('view') === 'members') await page.getByRole('button', { name: '返回对话', exact: true }).click();
     await page.getByRole('button', { name: '打开侧边导航' }).waitFor();
     assert.deepEqual(await stored(), bothSaved);
 
@@ -423,15 +429,20 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.deepEqual(await stored(), { last: null, tokens: 1 });
     await password.fill('portable-fixture-passphrase');
     await page.getByRole('button', { name: '登录', exact: true }).click();
+    if (new URL(page.url()).searchParams.get('view') === 'members') await page.getByRole('button', { name: '返回对话', exact: true }).click();
     await page.getByRole('button', { name: '打开侧边导航' }).waitFor();
 
     await page.getByRole('button', { name: '打开侧边导航' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-general').click();
     await page.getByRole('button', { name: '切换工作台' }).click();
     await page.getByRole('button', { name: '编辑 团队工作台' }).click();
     await page.getByLabel('工作台名称').fill('团队工作台改名');
     await page.getByRole('button', { name: '保存并连接', exact: true }).click();
     await page.getByRole('heading', { name: '团队对话', level: 1 }).waitFor();
     await page.getByRole('button', { name: '打开侧边导航' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-general').click();
     await page.getByRole('button', { name: '切换工作台' }).click();
     await page.getByRole('button', { name: '编辑 团队工作台改名' }).click();
     await page.getByRole('button', { name: '移除工作台' }).click();
@@ -456,7 +467,8 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     }));
     await page.goto(shellOrigin);
     await page.getByRole('button', { name: '打开侧边导航' }).click();
-    await page.locator('#workbench-sidebar').getByRole('button', { name: /^连接器/ }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-connectors').click();
     await page.getByText(connectorName, { exact: true }).waitFor();
     connectorName = '测试连接 · 已授权';
     const resumed = page.evaluate(() => new Promise<void>(resolve => {
@@ -577,12 +589,16 @@ test('390×844 mobile shell checks for updates, dismisses to nav pill across rel
 
     await page.getByRole('button', { name: '稍后', exact: true }).click();
     await page.getByRole('button', { name: '打开侧边导航' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-general').click();
     await page.getByRole('button', { name: '新版本 v9.9.9' }).waitFor();
     await page.reload();
     await page.getByRole('button', { name: '打开侧边导航' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-general').click();
     await page.getByRole('button', { name: '新版本 v9.9.9' }).waitFor();
     await page.getByRole('button', { name: '新版本 v9.9.9' }).click();
-    await page.locator('.mobile-sidebar-backdrop').click({ position: { x: 370, y: 170 } });
+    await page.getByRole('button', { name: '返回对话', exact: true }).click();
     await page.getByText('发现新版本 v9.9.9').waitFor();
 
     expireShownTicket = false;
@@ -600,6 +616,8 @@ test('390×844 mobile shell checks for updates, dismisses to nav pill across rel
     await page.getByText('发现新版本 v9.9.10').waitFor();
 
     await page.getByRole('button', { name: '打开侧边导航' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-general').click();
     await page.getByRole('button', { name: '切换工作台', exact: true }).click();
     await page.getByRole('button', { name: '检查更新', exact: true }).click();
     await page.getByText('发现新版本 v9.9.10').waitFor();
@@ -661,7 +679,8 @@ test('mobile tasks show readable schedules and run outcomes, with usable actions
     }));
     await page.getByRole('button', { name: '继续', exact: true }).click();
     await page.getByRole('button', { name: '打开侧边导航' }).click();
-    await page.locator('#workbench-sidebar').getByRole('button', { name: '任务', exact: true }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-schedules').click();
     await page.getByRole('heading', { name: '任务', exact: true }).waitFor();
 
     const list = page.locator('.phone-task-list');

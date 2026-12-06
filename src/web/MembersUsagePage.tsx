@@ -19,7 +19,6 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  type AuthSessionRecord,
   type CompanionKeepaliveStatus,
   type DriverKind,
   type ExecutionNodeRecord,
@@ -41,10 +40,8 @@ import { Tabs, TabsList, TabsTab } from './components/ui/tabs.js';
 import { CategoryBar, UsageProportionBar } from './components/ui/tremor.js';
 import { formatCompactTokens } from './lib/format.js';
 import { useI18n } from './lib/i18n.js';
-import { PermissionPicker } from './PermissionPicker.js';
 import { workMateRequest } from './WorkMatePanel.js';
 
-const defaultPermissionUrl = '/api/v2/settings/default-permission-mode';
 
 interface DiscoveredAgentCandidate {
   id: 'codex' | 'claude' | 'gemini';
@@ -97,7 +94,6 @@ const USAGE_BAR_COLORS = [
   'bg-neutral-500 dark:bg-neutral-400'
 ];
 
-const SettingsNotifications = React.lazy(() => import('./SettingsNotifications.js'));
 const upgradeLabels = {
   idle: ['', ''], downloading: ['下载中', 'Downloading'], draining: ['等待回合结束', 'Draining'],
   restarting: ['重启验证中', 'Verifying restart'], succeeded: ['已更新', 'Updated'],
@@ -111,7 +107,6 @@ export function MembersUsagePage({
   nodes = [],
   authRequired = false,
   onLogout,
-  onOpenConnectPhone,
   refreshingMembers,
   onRefreshMembers,
   onReloadBootstrap,
@@ -122,7 +117,6 @@ export function MembersUsagePage({
   nodes?: ExecutionNodeRecord[];
   authRequired?: boolean;
   onLogout?: () => Promise<void>;
-  onOpenConnectPhone?: () => void;
   refreshingMembers: boolean;
   onRefreshMembers: () => Promise<void>;
   onReloadBootstrap: () => Promise<void>;
@@ -130,19 +124,12 @@ export function MembersUsagePage({
   onSyncProtocolMemory?: () => Promise<{ version: string; memberCount: number } | null>;
 }): React.JSX.Element {
   const views = useViewCache();
-  const { data: defaultPermission, read: readDefaultPermission } = useViewData<{ permissionMode: PermissionMode }>(defaultPermissionUrl, 0);
-  useEffect(() => { void readDefaultPermission().catch(() => {}); }, [readDefaultPermission]);
   const usage = useViewData<{ summaries: MemberUsageSummary[]; recent: RecentAttempt[] }>(
     '/api/v2/members/usage',
     15000
   );
   const { data: quotaData, read: readQuotas, refresh: refreshQuotas } =
     useQuotaData<{ quotas: Record<string, MemberQuotaSnapshot> }>('/api/v2/members/quotas');
-  const sessionData = useViewData<{ sessions: AuthSessionRecord[] }>(
-    '/api/v2/auth/sessions',
-    0,
-    true
-  );
   const keepaliveData = useViewData<CompanionKeepaliveStatus>(
     '/api/v2/settings/companion-keepalive',
     0
@@ -153,8 +140,6 @@ export function MembersUsagePage({
     [usage.data]
   );
   const recent = usage.data?.recent ?? [];
-  const sessions = sessionData.data?.sessions ?? [];
-  const [showNotifications, setShowNotifications] = useState(false);
   const [upgradeNode, setUpgradeNode] = useState('');
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -212,7 +197,6 @@ export function MembersUsagePage({
   );
 
   const loadUsage = usage.read;
-  const loadSessions = sessionData.read;
   const loadKeepalive = keepaliveData.read;
 
   const refreshKeepalive = useMemo(
@@ -258,7 +242,6 @@ export function MembersUsagePage({
     };
     void loadUsage().catch(report);
     void readQuotas().catch(() => {});
-    void loadSessions().catch(report);
     void refreshKeepalive(false);
     if (!__DW_NATIVE_SHELL__) void loadDiscover();
     const timer = window.setInterval(() => {
@@ -268,7 +251,7 @@ export function MembersUsagePage({
       active = false;
       window.clearInterval(timer);
     };
-  }, [loadUsage, readQuotas, loadSessions, refreshKeepalive, loadDiscover, members.length, L]);
+  }, [loadUsage, readQuotas, refreshKeepalive, loadDiscover, members.length, L]);
 
   const handleToggleKeepalive = async (key: 'deepseekHarness' | 'grokBot') => {
     if (keepaliveState !== 'ready' || !keepaliveStatus) return;
@@ -360,16 +343,6 @@ export function MembersUsagePage({
     }
     toast.success(L('已吊销执行节点', 'Revoked execution node'));
     await onReloadBootstrap();
-  };
-
-  const handleRevokeSession = async (sessionId: string) => {
-    const res = await fetch(`/api/v2/auth/sessions/${encodeURIComponent(sessionId)}`, {
-      method: 'DELETE'
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    views.put('/api/v2/auth/sessions', { sessions: data.sessions || [] });
-    toast.success(L('设备会话已下线', 'Signed out device session'));
   };
 
   const handleAddMember = async (e: React.FormEvent) => {
@@ -1181,88 +1154,6 @@ export function MembersUsagePage({
             </FramePanel>
           </Frame>
 
-          <Frame>
-            <FrameHeader className="flex-row items-center justify-between gap-2 px-4 py-3">
-              <div className="min-w-0">
-                <FrameTitle className="flex items-center gap-1.5 text-[13px]">
-                  <ShieldCheck size={14} className="text-muted-foreground" />
-                  <span>{L('跨设备登录安全', 'Cross-Device Sessions')}</span>
-                </FrameTitle>
-                <FrameDescription className="text-[11.5px]">
-                  {L('管理已授权终端会话与一次性免密登录码', 'Manage authorized devices and one-time login codes')}
-                </FrameDescription>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {onOpenConnectPhone && (
-                  <Button variant="outline" size="xs" onClick={onOpenConnectPhone}>
-                    <QrCode size={12} />
-                    <span>{L('扫码连接手机', 'Pair Phone QR')}</span>
-                  </Button>
-                )}
-                {authRequired && onLogout && (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => void onLogout()}
-                    className="text-destructive-foreground hover:bg-destructive/8"
-                  >
-                    <LogOut size={12} />
-                    <span>{L('退出', 'Sign Out')}</span>
-                  </Button>
-                )}
-              </div>
-            </FrameHeader>
-            <FramePanel className="overflow-hidden p-0">
-              {sessions.length === 0 ? (
-                <div className="px-4 py-7 text-center text-xs text-muted-foreground">
-                  {L('暂无其他活跃设备会话。', 'No other active device sessions.')}
-                </div>
-              ) : (
-                <div className="max-h-[260px] divide-y divide-border overflow-y-auto coss-scroll">
-                  {sessions.map((s) => (
-                    <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-[13px] font-medium text-foreground">
-                            {s.deviceName}
-                          </span>
-                          {s.current && (
-                            <Badge variant="secondary" size="sm">
-                              {L('当前设备', 'Current Device')}
-                            </Badge>
-                          )}
-                        </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                          {s.ip} · {new Date(s.lastSeenAt).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN')}
-                        </div>
-                      </div>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => void handleRevokeSession(s.id)}
-                      >
-                        {L('下线', 'Revoke')}
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </FramePanel>
-          </Frame>
-        </div>
-
-        <section className="grid gap-2 border-t border-border py-2">
-          <button type="button" className="dw-btn dw-btn-outline w-fit" aria-expanded={showNotifications}
-            onClick={() => setShowNotifications(!showNotifications)}>{L('通知设置', 'Notification settings')}</button>
-          {showNotifications && <React.Suspense fallback={null}><SettingsNotifications /></React.Suspense>}
-        </section>
-
-        <div className="flex items-center justify-between gap-2 border-y border-border py-2 text-sm">
-          <strong>{L('新对话默认权限', 'Default permissions for new conversations')}</strong>
-          <PermissionPicker value={defaultPermission?.permissionMode ?? 'full_access'} global onChange={async permissionMode => {
-            try { views.put(defaultPermissionUrl, await workMateRequest(defaultPermissionUrl, 'PATCH', { permissionMode })); }
-            catch (error) { toast.error((error as Error).message); }
-          }} />
         </div>
 
         {/* Desktop Companion Keepalive Switches (Default OFF) */}

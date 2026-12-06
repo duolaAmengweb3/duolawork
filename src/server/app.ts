@@ -1962,6 +1962,26 @@ export class DuolaWorkApp {
       }
 
       // Bootstrap state for 3-column workbench
+      if (pathname === '/api/v2/projects' && method === 'GET') {
+        return sendJson(res, 200, { projects: listProjects(this.db, url.searchParams.has('archived') ? url.searchParams.get('archived') === 'true' : undefined) });
+      }
+      if (pathname === '/api/v2/projects' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const project = ensureWorkspaceProject(this.db, String(body.workspaceRoot ?? ''));
+        const updated = body.title ? updateProject(this.db, project.id, { title: String(body.title) }) : project;
+        this.threads.emit({ type: 'thread.space_updated' });
+        return sendJson(res, 201, { project: updated });
+      }
+      const projectMatch = pathname.match(/^\/api\/v2\/projects\/([^/]+)$/);
+      if (projectMatch && (method === 'PATCH' || method === 'DELETE')) {
+        const id = decodeURIComponent(projectMatch[1]);
+        if (!getProject(this.db, id)) return sendJson(res, 404, { message: '项目不存在' });
+        if (method === 'DELETE') {
+          deleteProject(this.db, id);
+          return sendJson(res, 200, { ok: true });
+        }
+        return sendJson(res, 200, { project: updateProject(this.db, id, await readJsonBody(req)) });
+      }
       if (pathname === '/api/v2/bootstrap' && method === 'GET') {
         if (this.legacyMembersSyncPromise) {
           await Promise.race([
@@ -1998,6 +2018,7 @@ export class DuolaWorkApp {
 
         sendJson(res, 200, {
           members,
+          projects: listProjects(this.db),
           cloudMode: ['1','true'].includes(process.env.DUOLAWORK_CLOUD_MODE ?? ''),
           nodes: this.nodeHub.listNodes(),
           threads,
@@ -2408,7 +2429,8 @@ export class DuolaWorkApp {
           title: String(body.title || '新对话'),
           activeOwnerMemberId: ownerId,
           projectId: typeof body.projectId === 'string' ? body.projectId : 'default',
-          workspacePath: typeof body.workspacePath === 'string' ? body.workspacePath : null
+          workspacePath: typeof body.workspacePath === 'string' ? body.workspacePath
+            : typeof body.projectId === 'string' ? getProject(this.db, body.projectId)?.workspaceRoot : null
         });
         this.workmates.create(thread.id, { isDefault: true });
         const artifact = thread.boundArtifactId
@@ -2690,6 +2712,7 @@ export class DuolaWorkApp {
           workspaceNodeId: body.workspaceNodeId === undefined ? undefined : body.workspaceNodeId === null ? null : String(body.workspaceNodeId)
         };
         const conversationPatch = {
+          projectId: typeof body.projectId === 'string' && getProject(this.db, body.projectId) ? body.projectId : undefined,
           title: typeof body.title === 'string' ? body.title : undefined,
           status: body.status === 'active' || body.status === 'archived' ? body.status : undefined,
           pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
@@ -3764,3 +3787,4 @@ function ensureFileExt(name: string, ext: string): string {
   const clean = name.trim() || `image${ext}`;
   return path.extname(clean) ? clean : `${clean}${ext}`;
 }
+import { getProject, listProjects, ensureWorkspaceProject, updateProject, deleteProject } from './projects.js';

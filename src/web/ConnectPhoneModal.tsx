@@ -35,10 +35,12 @@ const jreq = async (url: string, method: string, body?: unknown) => {
 
 export default function ConnectPhoneModal({
   onClose,
-  onManageDevices
+  onManageDevices,
+  embedded = false
 }: {
   onClose: () => void;
   onManageDevices?: () => void;
+  embedded?: boolean;
 }): React.JSX.Element {
   const { locale, L } = useI18n();
   const [remote, setRemote] = useState<RemoteAccessResponse | null>(null);
@@ -122,16 +124,16 @@ export default function ConnectPhoneModal({
   const count = remote?.activeSessionsCount ?? remote?.sessions?.length ?? 0;
 
   return (
-    <div className="cpm-bg" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label={L('连接手机', 'Connect Phone')} className="cpm-dlg" onClick={ev => ev.stopPropagation()}>
+    <div className={embedded ? 'settings-pairing' : 'cpm-bg'} onClick={embedded ? undefined : onClose}>
+      <div role={embedded ? undefined : 'dialog'} aria-modal={embedded ? undefined : true} aria-label={L('连接手机', 'Connect Phone')} className="cpm-dlg" onClick={ev => ev.stopPropagation()}>
         <div className="cpm-hd">
           <div className="cpm-hd-t">
             <QrCode size={16} />
             <span>{L('连接手机', 'Connect Phone')}</span>
           </div>
-          <button type="button" onClick={onClose} aria-label={L('关闭', 'Close')} className="cpm-x">
+          {!embedded && <button type="button" onClick={onClose} aria-label={L('关闭', 'Close')} className="cpm-x">
             <X size={14} />
-          </button>
+          </button>}
         </div>
 
         <div className="cpm-bd">

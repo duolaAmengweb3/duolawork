@@ -187,7 +187,8 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
       }
     }
     await page.locator('.comm-theme-toggle').click();
-    await page.getByRole('button', { name: '成员与用量' }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-members').click();
     const details = page.getByTestId('member-quota').and(page.locator('[data-member-id="agy-visual"]'));
     await details.getByText('19%', { exact: true }).waitFor();
     assert.equal(await details.locator('.quota-bucket[data-tone=low]').count(), 1);

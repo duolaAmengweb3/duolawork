@@ -816,3 +816,29 @@ export function normalizeCompanionKeepalive(raw: unknown): CompanionKeepalivePre
     grokBot: Boolean(obj.grokBot)
   };
 }
+export type SettingsTab = 'general' | 'members' | 'connectors' | 'vault' | 'schedules' | 'mobile';
+export interface ProjectScriptConfig {
+  id: string;
+  name: string;
+  command: string;
+  runOnWorktreeCreate?: boolean;
+  runOnSettle?: boolean;
+  stopOnSettle?: boolean;
+}
+export interface ProjectIconConfig { name?: string; color?: string; }
+export interface ProjectRecord {
+  id: string;
+  title: string;
+  workspaceRoot: string | null;
+  defaultEnvMode: 'local' | 'worktree';
+  autoPull: boolean;
+  startFromOrigin: boolean;
+  defaultMemberId: string | null;
+  defaultModel: { model: string; effort?: string } | null;
+  scripts: ProjectScriptConfig[];
+  icon: ProjectIconConfig | null;
+  pinned: boolean;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}

@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { DuolaWorkApp } from '../src/server/app.js';
+import { DuolaWorkDatabase } from '../src/server/db.js';
+import { listProjects } from '../src/server/projects.js';
+
+test('Projects migrate idempotently and deleting a grouping retains its conversations and files', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-projects-'));
+  const dbPath = path.join(temp, 'db');
+  const app = new DuolaWorkApp({ dbPath, autoImportAgentHub: false });
+  app.db.upsertMember({ id: 'm', name: 'Codex', platformId: 'codex', location: 'local', driverKind: 'mock',
+    config: {}, capabilities: { supportsIsolatedSessions:true, supportsSessionResume:true, supportsCancel:true, maxConcurrentRuns:1 }, status:'ready', statusMessage:'' });
+  const thread = app.threads.createThread({ title: '项目对话', activeOwnerMemberId: 'm', workspacePath: temp });
+  const project = listProjects(app.db).find(project => project.workspaceRoot === temp)!;
+  assert.ok(project);
+  assert.equal(app.threads.getThread(thread.id)?.projectId, project.id);
+  const { url } = await app.listen(0);
+  const removed = await fetch(url + '/api/v2/projects/' + project.id, { method: 'DELETE' });
+  assert.ok(removed.ok);
+  assert.equal(app.threads.getThread(thread.id)?.projectId, 'default');
+  await fs.access(temp);
+  await app.close();
+  const reopened = new DuolaWorkDatabase(dbPath);
+  assert.equal(listProjects(reopened).filter(project => project.workspaceRoot === temp).length, 0);
+  reopened.sqlite.close();
+  const again = new DuolaWorkDatabase(dbPath);
+  assert.equal(listProjects(again).filter(project => project.workspaceRoot === temp).length, 0);
+  again.sqlite.close();
+  await fs.rm(temp, { recursive:true, force:true });
+});
+
+test('Settings have six working destinations and leave the sidebar for conversations at phone and desktop sizes', { timeout:45_000 }, async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-settings-'));
+  const app = new DuolaWorkApp({ dbPath:path.join(temp,'db'), staticWebDir:path.resolve('dist/web'), autoImportAgentHub:false });
+  app.db.setSetting('duolabase', {enabled:false});
+  app.db.upsertMember({id:'m',name:'Codex',platformId:'codex',location:'local',driverKind:'mock',config:{},
+    capabilities:{supportsIsolatedSessions:true,supportsSessionResume:true,supportsCancel:true,maxConcurrentRuns:1},status:'ready',statusMessage:''});
+  app.threads.createThread({title:'项目对话',activeOwnerMemberId:'m',workspacePath:temp});
+  const {url} = await app.listen(0);
+  const browser = await chromium.launch({channel:'chrome'});
+  try {
+    const page = await browser.newPage({viewport:{width:1360,height:900}});
+    await page.goto(url);
+    await page.getByTestId('sidebar-settings-btn').waitFor();
+    assert.equal(await page.locator('#workbench-sidebar .nav-home').count(),0);
+    assert.equal(await page.locator('[data-project-id]').count(),2);
+    await page.getByTestId('sidebar-settings-btn').click();
+    for (const tab of ['general','members','connectors','vault','schedules','mobile']) {
+      await page.getByTestId('settings-tab-'+tab).click();
+      await page.getByTestId('settings-tab-'+tab).and(page.locator('[aria-current="page"]')).waitFor();
+    }
+    await page.getByPlaceholder('https://work.example.com').fill('https://work.example.test');
+    await page.getByTestId('mobile-pair-qr').waitFor();
+    await page.getByRole('checkbox',{name:'启用通知',exact:true}).waitFor();
+    for (const width of [1360,390,280]) {
+      await page.setViewportSize({width,height:844});
+      for (const appearance of ['light','dark'] as const) {
+        await page.evaluate(dark => document.documentElement.classList.toggle('dark',dark), appearance==='dark');
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),false);
+        const folder = process.env.DUOLAWORK_V4_CAPTURES;
+        if (folder) { await fs.mkdir(folder,{recursive:true}); await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))); await page.screenshot({path:path.join(folder,'settings-'+width+'-'+appearance+'.png')}); }
+      }
+    }
+  } finally { await browser.close(); await app.close(); await fs.rm(temp,{recursive:true,force:true}); }
+});

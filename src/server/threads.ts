@@ -246,7 +246,8 @@ export class ThreadEngine {
         )
         .run(
           threadId,
-          input.projectId ?? 'default',
+          input.projectId && input.projectId !== 'default' ? input.projectId
+            : input.workspacePath ? ensureWorkspaceProject(this.db, input.workspacePath).id : 'default',
           input.workspacePath ?? null,
           input.title.trim() || '新对话',
           member.id,
@@ -527,6 +528,7 @@ export class ThreadEngine {
       title?: string;
       workspacePath?: string | null;
       workspaceNodeId?: string | null;
+      projectId?: string;
       status?: 'active' | 'archived';
       pinned?: boolean;
       permissionMode?: PermissionMode;
@@ -554,6 +556,8 @@ export class ThreadEngine {
     const nextStatus =
       patch.status === 'active' || patch.status === 'archived' ? patch.status : existing.status;
     const now = new Date().toISOString();
+    const projectId = patch.projectId ?? (patch.workspacePath !== undefined
+      ? nextWorkspace ? ensureWorkspaceProject(this.db, nextWorkspace).id : 'default' : existing.projectId);
     const nextPinnedAt =
       patch.pinned === undefined
         ? existing.pinnedAt
@@ -564,11 +568,11 @@ export class ThreadEngine {
     this.db.sqlite
       .prepare(
         `UPDATE v2_threads
-         SET title = ?, workspace_path = ?, workspace_node_id = ?, status = ?, pinned_at = ?, permission_mode = ?, updated_at = ?
+         SET title = ?, workspace_path = ?, workspace_node_id = ?, status = ?, pinned_at = ?, permission_mode = ?, updated_at = ?, project_id = ?
          WHERE id = ?`
       )
       .run(nextTitle, nextWorkspace, nextWorkspaceNodeId, nextStatus, nextPinnedAt,
-        patch.permissionMode ?? existing.permissionMode ?? 'full_access', now, threadId);
+        patch.permissionMode ?? existing.permissionMode ?? 'full_access', now, projectId, threadId);
 
     const updated = this.getThread(threadId)!;
     this.emit({ type: 'thread.updated', threadId, payload: updated });
@@ -2918,3 +2922,4 @@ function mapMessageRow(row: Record<string, unknown>): ThreadMessageRecord {
     updatedAt: String(row.updated_at)
   };
 }
+import { ensureWorkspaceProject } from './projects.js';

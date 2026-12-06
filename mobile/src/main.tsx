@@ -892,6 +892,11 @@ function MobileShell() {
     }
   };
 
+  useEffect(() => {
+    document.documentElement.dataset.dwUpdateAvailable = availableUpdate ? 'true' : 'false';
+    window.dispatchEvent(new Event('dw-update-state'));
+  }, [availableUpdate]);
+
   const actions = useRef({ foreground, handleBack, handleInboundPairingUrl });
   actions.current = { foreground, handleBack, handleInboundPairingUrl };
 

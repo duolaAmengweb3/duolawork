@@ -353,7 +353,8 @@ test('AUDIT-02: companion keepalive pauses while disconnected, distinguishes clo
     });
 
     await page.goto(url, { waitUntil: 'networkidle' });
-    await page.locator('#workbench-sidebar').getByRole('button', { name: /^成员与用量/ }).click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-members').click();
     await page.getByTestId('keepalive-unknown-state').waitFor();
     assert.equal(
       await page.getByTestId('companion-keepalive-card').getByText('不自动拉起').count(),

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { migrateProjects } from './projects.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +23,7 @@ export class DuolaWorkDatabase {
       PRAGMA synchronous = NORMAL;
     `);
     this.migrate();
+    migrateProjects(this);
   }
 
   public inTransaction<T>(fn: () => T): T {

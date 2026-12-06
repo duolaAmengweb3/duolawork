@@ -1,3 +1,5 @@
+import { ProjectThreads } from './ProjectThreads.js';
+import type { ProjectRecord, SettingsTab, MemberQuotaSnapshot } from '../shared/types.js';
 import { mobileRuntime, useWorkbenchMedia } from './lib/mobile-runtime.js';
 import { MobileSheet } from './lib/mobile-sheet.js';
 import type { MobileTarget } from '../shared/notification-types.js';
@@ -47,6 +49,7 @@ import {
   Plus,
   QrCode,
   Search,
+  Settings,
   Sparkles,
   Square,
   Sun,
@@ -119,7 +122,7 @@ function revealCard(cardId: string, tries = 30) {
 const MembersUsagePage = React.lazy(() =>
   import('./MembersUsagePage.js').then((m) => ({ default: m.MembersUsagePage }))
 );
-const ConnectPhoneModal = React.lazy(() => import('./ConnectPhoneModal.js'));
+const SettingsPage = React.lazy(() => import('./SettingsPage.js'));
 const SchedulesPage = React.lazy(() =>
   import('./SchedulesPage.js').then((m) => ({ default: m.SchedulesPage }))
 );
@@ -148,7 +151,7 @@ interface EnrichedStep extends TaskStepRecord {
   reviews: StepReviewRecord[];
 }
 
-type MainViewMode = 'thread' | 'task' | 'archive' | WorkbenchNavPage;
+type MainViewMode = 'thread' | 'task' | 'archive' | 'settings' | WorkbenchNavPage;
 
 interface PendingNewThread {
   tempId: string;
@@ -157,6 +160,7 @@ interface PendingNewThread {
   status: 'creating' | 'failed' | 'canceled';
   errorMessage?: string;
   preferredMemberId?: string;
+  projectId?: string;
 }
 
 function isPendingThreadId(id: string): boolean {
@@ -367,7 +371,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [threadSearch, setThreadSearch] = useState<string>('');
   const [tasks, setTasks] = useState<TaskWithLatestRun[]>([]);
   const [duolabaseStatus, setDuolabaseStatus] = useState<DuolaBasePublicStatus>(DEFAULT_DB_STATUS);
-  const [archivesOpen, setArchivesOpen] = useState<boolean>(false);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
@@ -375,8 +379,13 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
   // Unified center navigation: conversation, task detail, archive, or management pages
-  const [viewMode, setViewMode] = useState<MainViewMode>(workbenchLink.get('view') === 'members' ? 'members' : 'thread');
-  const [connectPhoneOpen, setConnectPhoneOpen] = useState<boolean>(false);
+  const legacySettings = ['members', 'connectors', 'vault', 'schedules'];
+  const [viewMode, setMainView] = useState<MainViewMode>(() => legacySettings.includes(workbenchLink.get('view') || '') ? 'settings' : 'thread');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(() => legacySettings.includes(workbenchLink.get('view') || '') ? workbenchLink.get('view') as SettingsTab : 'general');
+  const setViewMode = (mode: MainViewMode) => {
+    if (legacySettings.includes(mode)) { setSettingsTab(mode as SettingsTab); setMainView('settings'); }
+    else setMainView(mode);
+  };
   const [activeThreadId, setActiveThreadId] = useState<string>('');
   const controlsEnabled = Boolean(activeThreadId && !isPendingThreadId(activeThreadId));
   const queueUrl = threadUrl(activeThreadId) + '/queue';
@@ -661,6 +670,17 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     return () => mq.removeEventListener?.('change', onScheme);
   }, []);
 
+  const { data: sidebarQuota } = useViewData<{ quotas: Record<string, MemberQuotaSnapshot> }>('/api/v2/members/quotas', 180000, authState.checked && authState.authenticated);
+  const lowQuota = Object.values(sidebarQuota?.quotas ?? {}).some(quota => quota.status === 'ok' && quota.groups.some(group =>
+    group.buckets.some(bucket => bucket.remainingFraction !== null && bucket.remainingFraction <= .2)));
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  useEffect(() => {
+    const update = () => setUpdateAvailable(document.documentElement.dataset.dwUpdateAvailable === 'true');
+    update();
+    window.addEventListener('dw-update-state', update);
+    return () => window.removeEventListener('dw-update-state', update);
+  }, []);
+
   const memberById = useMemo(() => {
     const map = new Map<string, MemberRecord>();
     for (const m of members) map.set(m.id, m);
@@ -732,6 +752,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       setDuolabaseStatus(status);
     }
     setArchives(data.archives || []);
+    setProjects(data.projects || []);
     if (data.buildInfo?.id) {
       setBuildId(String(data.buildInfo.id));
     }
@@ -1078,6 +1099,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
 
   const liveViewRef = useRef({
     viewMode,
+    settingsTab,
     activeThreadId,
     spaceThreadId,
     activeTaskId,
@@ -1093,6 +1115,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   useEffect(() => {
     liveViewRef.current = {
       viewMode,
+      settingsTab,
       activeThreadId,
       spaceThreadId,
       activeTaskId,
@@ -1106,6 +1129,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     };
   }, [
     viewMode,
+    settingsTab,
     activeThreadId,
     spaceThreadId,
     activeTaskId,
@@ -1132,7 +1156,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         void views.json(pendingApprovalsUrl(cur.activeThreadId), 0).catch(() => {});
       } else if (cur.viewMode === 'task' && cur.activeTaskId) {
         void cur.loadTaskDetail(cur.activeTaskId, cur.activeRunId);
-      } else if (cur.viewMode === 'connectors') {
+      } else if (cur.viewMode === 'settings' && cur.settingsTab === 'connectors') {
         window.dispatchEvent(new Event('dw-connectors-refresh'));
       }
       if (!documentEditingRef.current && cur.spaceSelection?.kind === 'document' && cur.spaceSelection.id) {
@@ -1402,7 +1426,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         signal: controller.signal,
         body: JSON.stringify({
           title: pending.title,
-          activeOwnerMemberId: pending.activeOwnerMemberId
+          activeOwnerMemberId: pending.activeOwnerMemberId,
+          projectId: pending.projectId
         })
       });
       if (isPendingCancelledOrReplaced(pending.tempId, controller.signal)) {
@@ -1603,6 +1628,18 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     return () => window.removeEventListener('dw-native-back', back);
   }, [mobileSidebarOpen, spaceOpen, viewMode, __DW_NATIVE_SHELL__ ? mobileToolsOpen : null, __DW_NATIVE_SHELL__ ? openChatTask : null]);
 
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === ',') {
+        event.preventDefault();
+        setMainView(value => value === 'settings' ? 'thread' : 'settings');
+        setMobileSidebarOpen(false);
+      }
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, []);
+
   const handleCreateMate = async (rootId: string) => {
     if (creatingMateFor) return;
     const navigation = taskNavigation.current;
@@ -1661,7 +1698,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     return () => { active = false; window.removeEventListener('duolawork:mate', refresh); };
   }, [activeThreadId, mainThreadId]);
 
-  const handleCreateThread = async (preferredMemberId?: string) => {
+  const handleCreateThread = async (preferredMemberId?: string, projectId?: string) => {
     const curPending = pendingNewThreadRef.current;
     const defaultOwner =
       preferredMemberId ||
@@ -1689,6 +1726,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     const pending: PendingNewThread = {
       tempId,
       title,
+      projectId,
       activeOwnerMemberId: defaultOwner,
       status: 'creating',
       preferredMemberId: prevThreadId || undefined
@@ -3187,23 +3225,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               DuolaWork<small>{t('brandSubtitle')}</small>
             </strong>
           </div>
-          <button
-            type="button"
-            onClick={() => setDark((d) => {
-              const next = !d;
-              try {
-                localStorage.setItem('dw2-theme', next ? 'dark' : 'light');
-              } catch {
-                // ignore storage errors
-              }
-              return next;
-            })}
-            className="comm-theme-toggle"
-            aria-label={t('toggleTheme')}
-            title={dark ? L('切换到浅色模式', 'Switch to light mode') : L('切换到深色模式', 'Switch to dark mode')}
-          >
-            {dark ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
         </div>
 
         <div className="comm-search">
@@ -3221,68 +3242,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
             </button>
           )}
         </div>
-
-        <button
-          type="button"
-          className={`nav-home ${viewMode === 'members' ? 'selected' : ''}`}
-          onClick={() => {
-            setViewMode('members');
-            setMobileSidebarOpen(false);
-          }}
-        >
-          <Users size={17} />
-          {t('navMembers')}
-          <span>{members.length}</span>
-        </button>
-        <button
-          type="button"
-          className={`nav-home ${viewMode === 'connectors' ? 'selected' : ''}`}
-          onClick={() => {
-            setViewMode('connectors');
-            setMobileSidebarOpen(false);
-          }}
-        >
-          <Plug size={17} />
-          {t('navConnectors')}
-          <span style={{ color: duolabaseStatus.enabled && duolabaseStatus.hasToken ? '#4ea98c' : '#97a1b2' }}>
-            {duolabaseStatus.enabled && duolabaseStatus.hasToken ? '●' : ''}
-          </span>
-        </button>
-        <button
-          type="button"
-          className={`nav-home ${viewMode === 'vault' ? 'selected' : ''}`}
-          onClick={() => {
-            setViewMode('vault');
-            setMobileSidebarOpen(false);
-          }}
-        >
-          <KeyRound size={17} />
-          {t('navVault')}
-        </button>
-        <button
-          type="button"
-          className={`nav-home ${viewMode === 'schedules' ? 'selected' : ''}`}
-          onClick={() => {
-            setViewMode('schedules');
-            setMobileSidebarOpen(false);
-          }}
-        >
-          <Clock size={17} />
-          {__DW_NATIVE_SHELL__ ? L('任务', 'Tasks') : t('navSchedules')}
-          {!__DW_NATIVE_SHELL__ && tasks.length > 0 && <span>{tasks.length}</span>}
-        </button>
-        {!__DW_NATIVE_SHELL__ && <button
-          type="button"
-          data-testid="sidebar-connect-phone-btn"
-          className="nav-home"
-          onClick={() => {
-            setConnectPhoneOpen(true);
-            setMobileSidebarOpen(false);
-          }}
-        >
-          <QrCode size={17} />
-          {L('连接手机', 'Connect Phone')}
-        </button>}
 
         <div className="sidebar-caption">
           <span>{t('sidebarThreads')}</span>
@@ -3342,7 +3301,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               </div>
             );
           })()}
-          {visibleThreads.map((t) => {
+          <ProjectThreads projects={projects} threads={visibleThreads} onCreate={id => void handleCreateThread(projects.find(project => project.id === id)?.defaultMemberId || undefined, id)} renderThread={(t) => {
             const owner = memberById.get(t.activeOwnerMemberId);
             const ownerName = owner?.name || t.activeOwnerMemberId;
             const selected = viewMode === 'thread' && activeThreadId === t.id;
@@ -3416,92 +3375,20 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               </div>}
               </React.Fragment>
             );
-          })}
+          }} />
           {visibleThreads.length === 0 && !pendingNewThread && (
             <p className="sidebar-empty">{t('sidebarEmpty')}</p>
           )}
         </div>
 
-        <div className="sidebar-footer">
-          {__DW_NATIVE_SHELL__ ? (
-            <>
-              {props.mobileSidebarFooter}
-              <div className="flex items-center justify-between gap-2 pt-1.5">
-                <button
-                  type="button"
-                  onClick={() => setArchivesOpen((o) => !o)}
-                  className="inline-flex items-center gap-1.5 py-1 text-[12px] text-muted-foreground"
-                >
-                  {archivesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                  <FolderArchive size={12} />
-                  <span>{t('legacyArchives', { n: archives.length })}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="locale-toggle"
-                  onClick={toggleLocale}
-                  className="inline-flex h-6 items-center justify-center rounded-md border border-border/70 bg-background/70 px-2 font-mono text-[10px] font-medium text-muted-foreground"
-                  aria-label={L('切换语言', 'Switch language')}
-                  title="中 / EN"
-                >
-                  {locale === 'zh' ? 'EN' : '中'}
-                </button>
-              </div>
-            </>
-          ) : (
-            <button type="button" onClick={() => setArchivesOpen((o) => !o)}>
-              <span className="inline-flex items-center gap-1.5" style={{ marginLeft: 0 }}>
-                {archivesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                <FolderArchive size={12} />
-                <span>{t('legacyArchives', { n: archives.length })}</span>
-              </span>
-            </button>
-          )}
-          {archivesOpen && (
-            <div className="mb-2 flex flex-col gap-0.5 max-h-32 overflow-y-auto coss-scroll">
-              {archives.length === 0 ? (
-                <small style={{ color: '#9aa4b7' }}>{t('legacyArchivesEmpty')}</small>
-              ) : (
-                archives.map((a) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveArchiveId(a.id);
-                      setViewMode('archive');
-                    }}
-                    className="text-left px-1.5 py-1 rounded text-[11px] truncate hover:bg-[#eef0f5]"
-                    style={{
-                      color: viewMode === 'archive' && activeArchiveId === a.id ? '#355cc9' : '#6c7c93'
-                    }}
-                  >
-                    {a.name}
-                  </button>
-                ))
-              )}
-            </div>
-          )}
-          {!__DW_NATIVE_SHELL__ && (
-            <div>
-              <i />
-              <em className="not-italic truncate">{L('DuolaWork 工作台', 'DuolaWork')}</em>
-              <span className="inline-flex items-center gap-1.5 shrink-0">
-                <small className="text-[10px] opacity-80" title={buildId}>
-                  v3.0
-                </small>
-                <button
-                  type="button"
-                  data-testid="locale-toggle"
-                  onClick={toggleLocale}
-                  className="inline-flex h-5 items-center justify-center rounded-[5px] border border-border/70 bg-background/70 px-1.5 font-mono text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
-                  aria-label={L('切换语言', 'Switch language')}
-                  title="中 / EN"
-                >
-                  {locale === 'zh' ? 'EN' : '中'}
-                </button>
-              </span>
-            </div>
-          )}
+        <div className="sidebar-footer settings-footer">
+          <button type="button" data-testid="sidebar-settings-btn" className="sidebar-settings"
+            onClick={() => { setViewMode('settings'); setMobileSidebarOpen(false); }}>
+            <Settings size={17}/><span>{L('设置', 'Settings')}</span>
+            {(updateAvailable || lowQuota || nodes.some(node => node.status === 'offline') || members.some(member => member.status === 'auth_required') || (duolabaseStatus.enabled && !duolabaseStatus.hasToken)) && <i className="settings-warning" aria-label={L('需要关注', 'Needs attention')}/>}
+          </button>
+          <button className="comm-theme-toggle" type="button" aria-label={t('toggleTheme')} onClick={() => setDark(value => !value)}>{dark ? <Sun size={15}/> : <Moon size={15}/>}</button>
+          <small title={buildId}>v4.0</small>
         </div>
       </aside>
       <ColumnDivider side="sidebar" />
@@ -3539,12 +3426,12 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           }
         }}
       >
-        {(!__DW_NATIVE_SHELL__ || viewMode !== 'schedules') && <React.Suspense fallback={null}><MobileControl open={({ threadId, cardId }: MobileTarget) => {
+        {viewMode !== 'settings' && <React.Suspense fallback={null}><MobileControl open={({ threadId, cardId }: MobileTarget) => {
           handleSelectExistingThread(threadId);
           setSpaceOpen(false);
           if (cardId) revealCard(cardId);
         }} /></React.Suspense>}
-        {(!__DW_NATIVE_SHELL__ || viewMode !== 'schedules') && (viewMode !== 'thread' || !activeThread) && (
+        {viewMode !== 'settings' && (viewMode !== 'thread' || !activeThread) && (
           <div className="mobile-nav-bar">
             {mobileNavigation}
             {__DW_NATIVE_SHELL__ && (
@@ -3583,7 +3470,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           </div>
         )}
 
-        {viewMode === 'members' || viewMode === 'connectors' || viewMode === 'vault' || viewMode === 'schedules' ? (
+        {viewMode === 'settings' ? (
           <React.Suspense
             fallback={
               <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
@@ -3591,32 +3478,34 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               </div>
             }
           >
-            {viewMode === 'members' ? (
+            <SettingsPage tab={settingsTab} onTab={setSettingsTab} close={() => setViewMode('thread')}
+              dark={dark} toggleTheme={() => setDark(value => !value)} buildId={buildId} archives={archives}
+              mobileFooter={props.mobileSidebarFooter} onLogout={authState.authRequired ? handleCloudLogout : undefined}
+              onArchive={id => { setActiveArchiveId(id); setViewMode('archive'); }}>
+            {settingsTab === 'members' ? (
               <MembersUsagePage
                 members={members}
                 nodes={nodes}
                 authRequired={authState.authRequired}
                 onLogout={handleCloudLogout}
-                onOpenConnectPhone={__DW_NATIVE_SHELL__ ? undefined : () => setConnectPhoneOpen(true)}
                 refreshingMembers={refreshingMembers}
                 onRefreshMembers={handleRefreshMembers}
                 onReloadBootstrap={() => loadBootstrap(true)}
                 onStartChatWithMember={(memberId) => handleCreateThread(memberId)}
                 onSyncProtocolMemory={handleSyncProtocolMemory}
               />
-            ) : viewMode === 'connectors' ? (
+            ) : settingsTab === 'connectors' ? (
               <ConnectorsPage
                 key={serviceScope(duolabaseStatus)}
                 duolabaseStatus={duolabaseStatus}
                 onToggleDuolabase={handleToggleDuolabase}
                 onReloadStatus={() => loadBootstrap(true)}
               />
-            ) : viewMode === 'vault' ? (
+            ) : settingsTab === 'vault' ? (
               <VaultPage key={serviceScope(duolabaseStatus)} duolabaseStatus={duolabaseStatus} />
             ) : (
               <SchedulesPage
                 tasks={tasks}
-                mobileNavigation={__DW_NATIVE_SHELL__ ? mobileNavigation : undefined}
                 members={members}
                 threads={[...threads, ...sidebarMates.map(mate => mate.thread)]}
                 onOpenTask={(tid) => void openTaskInConversation(tid)}
@@ -3628,6 +3517,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 onRefresh={() => loadBootstrap(true)}
               />
             )}
+            </SettingsPage>
           </React.Suspense>
         ) : viewMode === 'thread' && activeThread ? (
           <>
@@ -5177,17 +5067,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           </div>
         ) : null}
       </main>
-      {connectPhoneOpen && (
-        <React.Suspense fallback={null}>
-          <ConnectPhoneModal
-            onClose={() => setConnectPhoneOpen(false)}
-            onManageDevices={() => {
-              setConnectPhoneOpen(false);
-              setViewMode('members');
-            }}
-          />
-        </React.Suspense>
-      )}
       <Toaster position="bottom-right" theme={dark ? 'dark' : 'light'} />
     </WorkbenchColumns>
   );

@@ -187,7 +187,7 @@
 }
 
 /* Pin button inside channel row */
-.channel-list > .channel-row {
+.channel-list .channel-row {
   width: 100%;
   display: flex;
   align-items: center;
@@ -196,14 +196,14 @@
   margin-bottom: 4px;
   padding-right: 4px;
 }
-.channel-list > .channel-row:hover {
+.channel-list .channel-row:hover {
   background: #eef0f5;
 }
-.channel-list > .channel-row.selected {
+.channel-list .channel-row.selected {
   background: #e8edfb;
   color: #3e60bc;
 }
-.channel-list > .channel-row > .channel-open-btn {
+.channel-list .channel-row > .channel-open-btn {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -213,7 +213,7 @@
   text-align: left;
   color: #78869c;
 }
-.channel-list > .channel-row.selected > .channel-open-btn .channel-copy {
+.channel-list .channel-row.selected > .channel-open-btn .channel-copy {
   color: #3558b2;
   font-weight: 600;
 }
@@ -365,18 +365,18 @@ html.dark {
   color: #a6b2c6;
 }
 .dark .nav-home:hover,
-.dark .channel-list > .channel-row:hover {
+.dark .channel-list .channel-row:hover {
   background: #202531;
 }
 .dark .nav-home.selected,
-.dark .channel-list > .channel-row.selected {
+.dark .channel-list .channel-row.selected {
   background: #1e2a45;
   color: #7ea4fb;
 }
-.dark .channel-list > .channel-row > .channel-open-btn .channel-copy {
+.dark .channel-list .channel-row > .channel-open-btn .channel-copy {
   color: #cbd4e6;
 }
-.dark .channel-list > .channel-row.selected > .channel-open-btn .channel-copy {
+.dark .channel-list .channel-row.selected > .channel-open-btn .channel-copy {
   color: #93b5ff;
 }
 .dark .comm-main,

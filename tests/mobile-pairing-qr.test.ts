@@ -183,19 +183,22 @@ test('health exposes workbenchName and MembersUsagePage renders scannable mobile
   const browser = await chromium.launch({ channel: 'chrome' });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(6000);
     await page.goto(url);
     await page.locator('input[type="password"]').fill('qr-fixture-passphrase');
     await page.locator('button[type="submit"]').click();
-    await page.getByTestId('sidebar-connect-phone-btn').click();
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('settings-tab-mobile').click();
     await page.getByText('当前是本机回环地址').waitFor();
     await page.getByPlaceholder('https://work.example.com').fill('https://work.manyaitool.com');
     await page.getByTestId('mobile-pair-qr').locator('svg path').waitFor();
     await page.getByText('剩余有效时间', { exact: false }).waitFor();
     await page.getByRole('button', { name: '复制配对链接' }).waitFor();
-    await page.getByRole('button', { name: '管理已登录设备' }).click();
+    await page.getByRole('heading', { name: '已登录设备' }).waitFor();
+    await page.getByTestId('settings-tab-members').click();
     await page.getByRole('heading', { name: '成员与用量统计' }).waitFor();
-    await page.getByRole('button', { name: '扫码连接手机', exact: true }).click();
-    await page.getByRole('dialog', { name: '连接手机' }).waitFor();
+    await page.getByTestId('settings-tab-mobile').click();
+    await page.getByTestId('mobile-pair-qr').waitFor();
   } finally {
     await browser.close();
   }

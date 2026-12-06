@@ -307,14 +307,14 @@ test('Mobile cloud session jumps to cards, queues a message and revokes devices;
       new URL(response.url()).pathname === '/api/v2/events' && response.ok());
     await page.goto(url + '/?view=members');
     await streamConnected;
-    await page.getByRole('button', { name: '通知设置', exact: true }).click();
+    await page.getByTestId('settings-tab-mobile').click();
     const quiet = page.getByLabel('免打扰开始');
     await quiet.fill('23:30');
     await page.getByLabel('免打扰结束').fill('06:30');
     await page.getByLabel('启用通知').check();
     await page.getByRole('button', { name: '保存通知设置' }).click();
     await page.getByText('已保存', { exact: true }).waitFor();
-    await page.getByRole('button', { name: '通知设置', exact: true })
+    await page.getByTestId('settings-tab-mobile')
       .evaluate(el => el.scrollIntoView({ block: 'start' }));
     await shot(page, 'mobile-notifications-light');
     assert.equal(app.db.getSetting<{ dndStart: string }>('notifications', { dndStart: '' }).dndStart, '23:30');
@@ -392,8 +392,9 @@ test('Mobile cloud session jumps to cards, queues a message and revokes devices;
       if (captures) await nodes.first().locator('xpath=ancestor::*[@data-slot="frame"][1]')
         .screenshot({ path: path.join(captures, 'desktop-nodes-' + theme + '.png') });
       if (theme === 'light') {
-        const sessionRow = desktop.getByText('验收手机', { exact: true }).locator('../..');
-        await sessionRow.locator('..').getByRole('button', { name: '下线' }).click();
+        await desktop.getByTestId('settings-tab-mobile').click();
+        const sessionRow = desktop.locator('.settings-row').filter({ hasText: '验收手机' });
+        await sessionRow.getByRole('button', { name: '下线' }).click();
         await eventually(async () => (await page.request.get(url + '/api/v2/mobile/status')).status() === 401);
         assert.equal(app.auth.isSessionActive(mobileSession), false);
       }
