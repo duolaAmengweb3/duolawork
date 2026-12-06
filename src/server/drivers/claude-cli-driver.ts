@@ -12,7 +12,7 @@ import {
   type ProviderUsageMetrics
 } from '../../shared/types.js';
 import { buildEnrichedPath, resolveLocalProxyEnv } from './codex-driver.js';
-import { stopProcessGroup } from './process-stop.js';
+import { ClaudeStreamClient } from './claude-stream.js';
 import {
   emptyUnobservableUsage,
   redactSecrets,
@@ -104,8 +104,8 @@ interface SingleRunOutcome {
  */
 export class ClaudeCliDriver implements AgentDriver {
   public readonly kind = 'claude-cli' as const;
-  private readonly activeProcesses = new Map<string, ChildProcess>();
-  private readonly abortedAttempts = new Set<string>();
+  private readonly clients = new Map<string, ClaudeStreamClient>();
+  private readonly activeClients = new Map<string, ClaudeStreamClient>();
   private readonly authFailureByMember = new Map<string, { message: string; at: number }>();
   private readonly liveVerifiedAtByMember = new Map<string, number>();
 
@@ -239,7 +239,6 @@ export class ClaudeCliDriver implements AgentDriver {
   }
 
   public async ensureSession(input: SessionBindingInput): Promise<EnsuredSession> {
-    if (input.permissionMode === 'approval_required') throw new Error('当前 Claude CLI 接入仅支持全自动或只读');
     if (isExcludedClaudeVps(input.member)) {
       throw new Error('按保护规则禁止连接被排除的 VPS Claude 实例');
     }
@@ -256,7 +255,7 @@ export class ClaudeCliDriver implements AgentDriver {
       return {
         nativeSessionId: input.existingNativeSessionId,
         resumed: initialized,
-        bridgeMeta: { claudeSessionInitialized: initialized }
+        bridgeMeta: { ...input.existingBridgeMeta, claudeSessionInitialized: initialized }
       };
     }
 
@@ -268,320 +267,48 @@ export class ClaudeCliDriver implements AgentDriver {
     };
   }
 
-  public async runTurn(
-    input: TurnDispatchInput,
-    onEvent?: (ev: TurnStreamEvent) => void
-  ): Promise<TurnExecutionResult> {
-    if (input.permissionMode === 'approval_required') throw new Error('当前 Claude CLI 接入仅支持全自动或只读');
-    if (isExcludedClaudeVps(input.member)) {
-      throw new Error('按保护规则禁止连接被排除的 VPS Claude 实例');
-    }
-    const bin = this.resolveBinary(input.member);
-    if (!bin) {
-      throw new Error('未找到本机 Claude Code 可执行文件');
-    }
-
-    fs.mkdirSync(input.cwd, { recursive: true });
-    onEvent?.({ kind: 'started' });
-
-    const useResume = Boolean(input.bridgeMeta?.claudeSessionInitialized);
-    let outcome = await this.executeSingleRun(bin, input, input.nativeSessionId, useResume, input.prompt, onEvent);
-    let sessionReset = false;
-
-    // If resuming an unpersisted/stale UUID failed with zero output, start fresh once (T3-style)
-    if (!outcome.ok && useResume && !outcome.hadOutput && !this.abortedAttempts.has(input.attemptId)) {
-      const freshSessionId = randomUUID();
-      sessionReset = true;
-      outcome = await this.executeSingleRun(
-        bin,
-        input,
-        freshSessionId,
-        false,
-        input.fallbackFullPrompt || input.prompt,
-        onEvent
-      );
-    }
-
-    if (this.abortedAttempts.has(input.attemptId)) {
-      this.abortedAttempts.delete(input.attemptId);
-      throw new Error('本机 Claude Code 任务已取消');
-    }
-    if (!outcome.ok) {
-      throw new Error(outcome.errorMessage || '本机 Claude Code 执行失败');
-    }
-    if (!input.allowEmptyReply) requireTurnReply(outcome.text);
-
-    return {
-      text: outcome.text,
-      nativeSessionId: outcome.nativeSessionId,
-      nativeTurnId: input.attemptId,
-      bridgeMeta: { claudeSessionInitialized: true },
-      ...(sessionReset ? { sessionReset: true } : {}),
-      providerUsage: outcome.providerUsage
+  public async runTurn(input: TurnDispatchInput,onEvent?: (event: TurnStreamEvent) => void): Promise<TurnExecutionResult> {
+    if (isExcludedClaudeVps(input.member)) throw new Error('按保护规则禁止连接被排除的 VPS Claude 实例');
+    const binary = this.resolveBinary(input.member);
+    if (!binary) throw new Error('未找到本机 Claude Code 可执行文件');
+    fs.mkdirSync(input.cwd,{recursive:true});
+    let sessionId=input.nativeSessionId;
+    let sessionReset=false;
+    const execute=async(resume:boolean,prompt:string)=>{
+      const key=JSON.stringify([input.member.id,binary,input.scopeKey,input.cwd,sessionId,input.permissionMode,
+        Boolean(input.readOnly),Boolean(input.workspaceOnly),input.member.inference,input.mcpServers]);
+      let client=this.clients.get(key);
+      if(!client||client.isClosed){
+        client=new ClaudeStreamClient(binary,{...input,prompt},sessionId,resume);
+        this.clients.set(key,client);
+        client.onIdle=()=>{if(this.clients.get(key)===client)this.clients.delete(key);};
+        const idle=[...this.clients].filter(([,entry])=>!entry.isRunning&&entry!==client);
+        while(this.clients.size>6&&idle.length){const [id,entry]=idle.shift()!;this.clients.delete(id);void entry.stop();}
+      }
+      this.activeClients.set(input.attemptId,client);
+      try{onEvent?.({kind:'started'});return await client.run({...input,prompt,nativeSessionId:sessionId},onEvent);}
+      catch(error){await client.stop();this.clients.delete(key);throw error;}
+      finally{this.activeClients.delete(input.attemptId);if(client.isClosed)this.clients.delete(key);}
     };
-  }
-
-  private async executeSingleRun(
-    bin: string,
-    input: TurnDispatchInput,
-    sessionId: string,
-    useResume: boolean,
-    promptText: string,
-    onEvent?: (ev: TurnStreamEvent) => void
-  ): Promise<SingleRunOutcome> {
-    let tmpMcpPath: string | null = null;
-    try {
-      if (input.mcpServers && input.mcpServers.length > 0) {
-        tmpMcpPath = path.join(os.tmpdir(), `dw2-claude-mcp-${input.attemptId}-${randomUUID().slice(0, 6)}.json`);
-        const mcpConfigObj = {
-          mcpServers: Object.fromEntries(
-            input.mcpServers.map((s) => [
-              s.name,
-              {
-                type: 'http',
-                url: s.url,
-                ...(s.headers && Object.keys(s.headers).length > 0 ? { headers: s.headers } : {})
-              }
-            ])
-          )
-        };
-        fs.writeFileSync(tmpMcpPath, JSON.stringify(mcpConfigObj), { mode: 0o600 });
-      }
-
-      const args = [
-        '-p',
-        '--output-format',
-        'stream-json',
-        '--verbose',
-        '--include-partial-messages',
-        ...(input.member.inference ? ['--model',input.member.inference.model] : []),
-        ...(input.member.inference?.effort ? ['--effort',input.member.inference.effort] : []),
-        ...(input.readOnly || input.permissionMode === 'read_only' ? ['--permission-mode', 'plan', '--tools', '', '--strict-mcp-config'] : input.workspaceOnly
-          ? ['--tools', 'Read,Glob,Grep,Edit,Write,MultiEdit', '--permission-mode', 'acceptEdits', '--strict-mcp-config']
-          : ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'mcp__duolabase__vault_reveal']),
-        ...(tmpMcpPath ? ['--mcp-config', tmpMcpPath] : []),
-        ...(useResume ? ['--resume', sessionId] : ['--session-id', sessionId])
-      ];
-
-      const child = spawn(bin, args, {
-        cwd: input.cwd,
-        detached: process.platform !== 'win32',
-        env: resolveLocalProxyEnv(),
-        stdio: ['pipe', 'pipe', 'pipe']
-      });
-      this.activeProcesses.set(input.attemptId, child);
-
-    const progress = progressOnOutput(onEvent);
-    let streamedText = '';
-    let assistantText = '';
-    let resultText = '';
-    let resultSessionId = sessionId;
-    let resultIsError = false;
-    let resultErrorMsg = '';
-    let resultUsageRaw: unknown = null;
-    let numTurns: number | null = null;
-    let stderr = '';
-    let timedOut = false;
-
-    const pendingTools = new Map<string, string>();
-    let thinkingBlock: number | undefined;
-    const rl = readline.createInterface({ input: child.stdout });
-    rl.on('line', (line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return;
-      let msg: any;
-      try {
-        msg = JSON.parse(trimmed);
-      } catch {
-        return;
-      }
-
-      if (msg.type === 'stream_event') {
-        const ev = msg.event;
-        if (ev?.type === 'content_block_delta' && (ev.delta?.type === 'thinking_delta' || ev.delta?.type === 'input_json_delta')) progress();
-        if (ev?.type === 'content_block_start' && ev.content_block?.type === 'thinking') {
-          thinkingBlock = ev.index;
-          onEvent?.({ kind: 'activity', phase: 'thinking' });
-        } else if (ev?.type === 'content_block_stop' && thinkingBlock !== undefined && ev.index === thinkingBlock) {
-          thinkingBlock = undefined;
-          onEvent?.({ kind: 'activity', phase: 'processing' });
-        } else if (ev?.type === 'content_block_start' && ev.content_block?.type === 'tool_use' && ev.content_block.id && ev.content_block.name) {
-          const { id, name } = ev.content_block;
-          pendingTools.set(id, name);
-          onEvent?.({ kind: 'tool', toolId: id, toolName: name, toolStatus: 'running' });
-        } else if (ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && typeof ev.delta.text === 'string') {
-          streamedText += ev.delta.text;
-          onEvent?.({ kind: 'delta', text: ev.delta.text });
-        }
-        return;
-      }
-
-      if (msg.type === 'user' && Array.isArray(msg.message?.content)) {
-        for (const block of msg.message.content) {
-          const name = pendingTools.get(block?.tool_use_id);
-          if (block?.type === 'tool_result' && name) {
-            pendingTools.delete(block.tool_use_id);
-            onEvent?.({ kind: 'tool', toolId: block.tool_use_id, toolName: name, toolStatus: block.is_error ? 'error' : 'done' });
-          }
-        }
-        return;
-      }
-      if (msg.type === 'assistant' && Array.isArray(msg.message?.content)) {
-        const parts: string[] = [];
-        for (const item of msg.message.content) {
-          if (item?.type === 'text' && typeof item.text === 'string') {
-            parts.push(item.text);
-          } else if (item?.type === 'tool_use' && item.name) {
-            const inp = item.input && typeof item.input === 'object' ? (item.input as Record<string, unknown>) : {};
-            const toolName = String(item.name);
-            if (item.id) pendingTools.set(String(item.id), toolName);
-            const summary =
-              inp.command !== undefined
-                ? sanitizeToolSummary('command', inp.command)
-                : inp.file_path !== undefined || inp.path !== undefined
-                  ? sanitizeToolSummary('file', inp.file_path ?? inp.path)
-                  : sanitizeToolSummary('search', inp.pattern ?? inp.query);
-            onEvent?.({
-              kind: 'tool',
-              toolId: item.id ? String(item.id) : undefined,
-              toolName,
-              toolSummary: summary,
-              toolStatus: 'running'
-            });
-          }
-        }
-        if (parts.length > 0) {
-          assistantText = parts.join('');
-        }
-        return;
-      }
-
-      if (msg.type === 'result') {
-        if (typeof msg.session_id === 'string' && msg.session_id) {
-          resultSessionId = msg.session_id;
-        }
-        if (typeof msg.result === 'string') {
-          resultText = msg.result;
-        }
-        if (msg.is_error === true) {
-          resultIsError = true;
-          if (Array.isArray(msg.errors) && msg.errors.length > 0) {
-            resultErrorMsg = String(msg.errors[0]);
-          } else if (typeof msg.result === 'string' && msg.result) {
-            resultErrorMsg = msg.result;
-          }
-        }
-        if (msg.usage) {
-          resultUsageRaw = msg.usage;
-        }
-        if (typeof msg.num_turns === 'number') {
-          numTurns = msg.num_turns;
-        }
-      }
-    });
-
-    child.stderr.on('data', (chunk) => {
-      stderr = (stderr + String(chunk)).slice(-2000);
-    });
-    child.stdin.on('error', () => {
-      // ignore EPIPE if process exited early
-    });
-    child.stdin.end(promptText);
-
-    const timeoutMs = input.timeoutMs ?? 10 * 60_000;
-    const timeoutHandle = setTimeout(() => {
-      timedOut = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-    }, timeoutMs);
-
-    try {
-      const exitCode = await new Promise<number | null>((resolve, reject) => {
-        let childClosed = false;
-        let rlClosed = false;
-        let settledCode: number | null = null;
-        const maybeResolve = () => {
-          if (childClosed && rlClosed) {
-            resolve(settledCode);
-          }
-        };
-        rl.once('close', () => {
-          rlClosed = true;
-          maybeResolve();
-        });
-        child.once('error', (err) => reject(err));
-        child.once('close', (code) => {
-          settledCode = code;
-          childClosed = true;
-          maybeResolve();
-        });
-      });
-
-      const finalText = (resultText || streamedText || assistantText).trim();
-      const hadOutput = finalText.length > 0;
-
-      if (timedOut) {
-        return {
-          ok: false,
-          hadOutput,
-          text: finalText,
-          nativeSessionId: resultSessionId,
-          providerUsage: emptyUnobservableUsage(),
-          errorMessage: '本机 Claude Code 等待回复超时'
-        };
-      }
-
-      if (exitCode !== 0 || resultIsError) {
-        return {
-          ok: false,
-          hadOutput,
-          text: finalText,
-          nativeSessionId: resultSessionId,
-          providerUsage: parseClaudeUsage(resultUsageRaw, numTurns),
-          errorMessage: redactSecrets(resultErrorMsg || stderr || `claude 进程退出 (${exitCode ?? 'unknown'})`)
-        };
-      }
-
-      return {
-        ok: true,
-        hadOutput,
-        text: finalText,
-        nativeSessionId: resultSessionId,
-        providerUsage: parseClaudeUsage(resultUsageRaw, numTurns)
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        hadOutput: false,
-        text: '',
-        nativeSessionId: resultSessionId,
-        providerUsage: emptyUnobservableUsage(),
-        errorMessage: redactSecrets((err as Error).message)
-      };
-      } finally {
-        clearTimeout(timeoutHandle);
-        this.activeProcesses.delete(input.attemptId);
-      }
-    } finally {
-      if (tmpMcpPath) {
-        fs.rmSync(tmpMcpPath, { force: true });
-      }
+    let result;
+    try{result=await execute(Boolean(input.bridgeMeta?.claudeSessionInitialized),input.prompt);}
+    catch(error){
+      if(input.bridgeMeta?.claudeSessionInitialized&&/no conversation found|session[^\n]*(?:not found|does not exist)/i.test((error as Error).message)){
+        sessionId=randomUUID();sessionReset=true;result=await execute(false,input.fallbackFullPrompt||input.prompt);
+      }else throw error;
     }
+    if(!input.allowEmptyReply)requireTurnReply(result.text);
+    this.liveVerifiedAtByMember.set(input.member.id,Date.now());this.authFailureByMember.delete(input.member.id);
+    return{...result,nativeTurnId:input.attemptId,bridgeMeta:{claudeSessionInitialized:true},...(sessionReset?{sessionReset:true}:{})};
   }
-
-  public async reconcileAttempt(): Promise<ReconcileResult> {
-    return { state: 'not_found' };
+  public async steerTurn(_member:MemberRecord,attempt:DispatchAttemptRecord,text:string,clientMessageId:string){
+    return this.activeClients.get(attempt.id)?.steer(text,clientMessageId)??'stop_and_send';
   }
-
-  public async abortTurn(_member: MemberRecord, attempt: DispatchAttemptRecord): Promise<boolean> {
-    this.abortedAttempts.add(attempt.id);
-    const child = this.activeProcesses.get(attempt.id);
-    if (!child) return false;
-    return stopProcessGroup(child);
+  public async reconcileAttempt():Promise<ReconcileResult>{return{state:'not_found'};}
+  public async abortTurn(_member:MemberRecord,attempt:DispatchAttemptRecord):Promise<boolean>{
+    const client=this.activeClients.get(attempt.id);return client?client.stop('本机 Claude Code 任务已取消'):false;
   }
+  public async close(){await Promise.allSettled([...this.clients.values()].map(client=>client.stop()));this.clients.clear();}
 }
 
 function tryParseJsonObject(raw: string): Record<string, any> | null {
@@ -593,26 +320,4 @@ function tryParseJsonObject(raw: string): Record<string, any> | null {
   } catch {
     return null;
   }
-}
-
-function parseClaudeUsage(raw: unknown, numTurns: number | null): ProviderUsageMetrics {
-  if (!raw || typeof raw !== 'object') return emptyUnobservableUsage();
-  const u = raw as Record<string, unknown>;
-  const rawInput = typeof u.input_tokens === 'number' ? u.input_tokens : null;
-  const cacheRead = typeof u.cache_read_input_tokens === 'number' ? u.cache_read_input_tokens : 0;
-  const cacheCreate = typeof u.cache_creation_input_tokens === 'number' ? u.cache_creation_input_tokens : 0;
-  const output = typeof u.output_tokens === 'number' ? u.output_tokens : null;
-  if (rawInput === null && output === null) return emptyUnobservableUsage();
-  const inputTokens = (rawInput ?? 0) + cacheRead + cacheCreate;
-  const uncachedInputTokens = (rawInput ?? 0) + cacheCreate;
-  const outputTokens = output ?? 0;
-  return {
-    observable: true,
-    modelRequests: numTurns ?? 1,
-    inputTokens,
-    cachedInputTokens: cacheRead,
-    uncachedInputTokens,
-    outputTokens,
-    totalTokens: inputTokens + outputTokens
-  };
 }

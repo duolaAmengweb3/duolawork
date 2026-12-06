@@ -2,6 +2,7 @@ import { useWorkbenchMedia } from './lib/mobile-runtime.js';
 import { useViewCache, useViewData } from './view-cache.js';
 import { outcomeStatus } from '../shared/task-progress.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type {PullRequestTarget} from './ThreadProjectBar.js';
 import type { GitWorkspaceView } from './ChangesPane.js';
 import {
   AlertTriangle,
@@ -104,6 +105,8 @@ export type CollaborationSpaceTab = 'documents' | 'tasks' | 'resources' | 'previ
 export interface CollaborationSpacePanelProps {
   workMateConflicts?: WorkMateConflict[];
   thread: ThreadRecord | null;
+  executionThread?: ThreadRecord | null;
+  pullRequestRequest?: PullRequestTarget | null;
   previewThreadId?: string;
   materialsState: 'ready' | 'loading' | 'error';
   members: MemberRecord[];
@@ -296,16 +299,17 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
   useLayoutEffect(() => {
     activeThreadIdRef.current = thread?.id;
   }, [thread?.id]);
+  const executionThread=props.executionThread ?? thread;
   const resourcesVisible = tab === 'resources' && duolabaseStatus.enabled && duolabaseStatus.hasToken;
   const { data: gitStatus, read: readGit } = useViewData<GitWorkspaceView>(
-    '/api/v2/threads/' + encodeURIComponent(thread?.id ?? '') + '/git/status', 0, Boolean(thread?.workspacePath)
+    '/api/v2/threads/' + encodeURIComponent(executionThread?.id ?? '') + '/git/status', 0, Boolean(executionThread?.workspacePath)
   );
   useEffect(() => {
     void readGit(true).catch(() => {});
-  }, [readGit, thread?.workspacePath, thread?.workspaceNodeId]);
+  }, [readGit, executionThread?.workspacePath, executionThread?.workspaceNodeId]);
   useEffect(() => {
-    if (tab === 'changes' && (!thread?.workspacePath || gitStatus?.isRepo === false)) onTabChange('documents');
-  }, [tab, thread?.workspacePath, gitStatus?.isRepo, onTabChange]);
+    if (tab === 'changes' && (!executionThread?.workspacePath || gitStatus?.isRepo === false)) onTabChange('documents');
+  }, [tab, executionThread?.workspacePath, gitStatus?.isRepo, onTabChange]);
   type ConnectorSummary = {id: string; name?: string; provider?: string; toolCount?: number; status?: string};
   const {data: service, read: readService} = useViewData<{systemInfo?: {connectorCount?: number; vaultCount?: number}}>(
     '/api/v2/duolabase/status', 30000, resourcesVisible
@@ -1418,7 +1422,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
               ['tasks', L('任务', 'Tasks'), threadTasks.length],
               ['resources', L('资源', 'Resources'), 0],
               ['preview', L('预览', 'Preview'), 0],
-              ...(gitStatus?.isRepo && thread?.workspacePath ? [['changes', L('改动', 'Changes'), 0] as const] : [])
+              ...(gitStatus?.isRepo && executionThread?.workspacePath ? [['changes', L('改动', 'Changes'), 0] as const] : [])
             ] as const).map(([key, label, count]) => {
               const active = tab === key;
               return (
@@ -1798,8 +1802,8 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
         ) : tab === 'preview' ? (
           thread && <React.Suspense fallback={null}><PreviewPane key={previewThreadId ?? thread.id} threadId={previewThreadId ?? thread.id} /></React.Suspense>
         ) : tab === 'changes' ? (
-          thread && gitStatus?.isRepo && <React.Suspense fallback={null}>
-            <ChangesPane key={thread.id + ':' + thread.workspacePath} threadId={thread.id} status={gitStatus} refresh={readGit} />
+          executionThread && gitStatus?.isRepo && <React.Suspense fallback={null}>
+            <ChangesPane key={executionThread.id + ':' + executionThread.workspacePath} threadId={executionThread.id} status={gitStatus} refresh={readGit} pullRequestRequest={props.pullRequestRequest} />
           </React.Suspense>
         ) : tab === 'documents' ? (
           <div className="material-library flex min-h-full flex-col gap-2.5">

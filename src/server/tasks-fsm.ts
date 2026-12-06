@@ -685,7 +685,8 @@ export class TaskEngine {
         ? this.stageWorkMatePath?.(task.sourceThreadId) : null;
       const attemptId = 'att_' + randomUUID().slice(0, 12);
       if (stageRoot) {
-        staging = await stageWorkMateWorkspaceAsync(this.db, attemptId, stageRoot, worker.name);
+        staging = await stageWorkMateWorkspaceAsync(this.db, attemptId, stageRoot, worker.name, undefined,
+          {worktrees:this.worktrees,projectId:this.threads.getThread(task.sourceThreadId)?.projectId});
         cwd = staging?.cwd ?? stageRoot;
       }
 

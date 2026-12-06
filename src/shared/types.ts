@@ -212,7 +212,7 @@ export interface ThreeTierUsage {
 
 export type ToolPolicy = 'none' | 'duolabase_readonly' | 'duolabase_full';
 
-export const permissionModes = ['full_access', 'approval_required', 'read_only'] as const;
+export const permissionModes = ['full_access', 'auto_accept_edits', 'approval_required', 'read_only'] as const;
 export type PermissionMode = typeof permissionModes[number];
 export function isPermissionMode(value: unknown): value is PermissionMode {
   return permissionModes.some(mode => mode === value);
@@ -220,8 +220,7 @@ export function isPermissionMode(value: unknown): value is PermissionMode {
 
 export function supportsMemberPermissionMode(member: MemberRecord, mode: PermissionMode) {
   const driver = resolveEffectiveDriverKind(member);
-  return mode === 'full_access' || driver === 'codex-app-server' || driver === 'acp-stdio' ||
-    (mode === 'read_only' && driver === 'claude-cli');
+  return mode === 'full_access' || ['codex-app-server', 'acp-stdio', 'claude-cli', 'mock'].includes(driver);
 }
 
 export interface QueuedThreadMessage {
@@ -265,6 +264,11 @@ export interface ThreadRecord {
   projectId: string;
   workspacePath: string | null;
   workspaceNodeId?: string | null;
+  workspaceStrategy?: 'root' | 'worktree' | 'existing_worktree';
+  worktreePath?: string | null;
+  branchName?: string | null;
+  baseRef?: string | null;
+  interactionMode?: 'default' | 'plan';
   title: string;
   activeOwnerMemberId: string;
   permissionMode?: PermissionMode;
@@ -381,6 +385,7 @@ export interface ClarificationCardData {
 }
 
 export interface ThreadMessageRecord {
+  plan?: PlanProposal | null;
   id: string;
   threadId: string;
   seq: number;
@@ -406,6 +411,14 @@ export interface ThreadMessageRecord {
   usage: ThreeTierUsage | null;
   createdAt: string;
   updatedAt: string;
+}
+export interface PlanProposal {
+  summary: string;
+  steps: {title:string;details?:string}[];
+  questions: {id:string;question:string;options:string[]}[];
+  approvedAt?: string;
+  executionMemberId?: string;
+  answers?: Record<string,string>;
 }
 
 export interface HandoffCursorRecord {

@@ -129,6 +129,9 @@ const SchedulesPage = React.lazy(() =>
 const VaultPage = React.lazy(() =>
   import('./VaultPage.js').then((m) => ({ default: m.VaultPage }))
 );
+const PlanCard = React.lazy(() => import('./PlanCard.js'));
+const ThreadProjectBar = React.lazy(() => import('./ThreadProjectBar.js'));
+import type {PullRequestTarget} from './ThreadProjectBar.js';
 const ConversationControls = React.lazy(() => import('./ConversationControls.js'));
 
 interface TaskWithLatestRun extends TaskRecord {
@@ -161,6 +164,7 @@ interface PendingNewThread {
   errorMessage?: string;
   preferredMemberId?: string;
   projectId?: string;
+  workspaceStrategy?: 'root' | 'worktree';
 }
 
 function isPendingThreadId(id: string): boolean {
@@ -474,6 +478,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   // Multi-tab Collaboration Space state (closed by default on mobile viewports <= 768px so chat & send button stay unobstructed!)
   const [spaceOpen, setSpaceOpen] = useState<boolean>(() => !isMobileViewport());
   const [wideSpace, setWideSpace] = useState<boolean>(false);
+  const [pullRequestRequest, setPullRequestRequest] = useState<PullRequestTarget | null>(null);
   const [spaceTab, setSpaceTab] = useState<CollaborationSpaceTab>('documents');
   const [spaceSelection, updateSpaceSelection] = useState<{ kind: SpaceItemKind; id: string } | null>(null);
   const [spaceData, setSpaceData] = useState<{ threadId: string; data: ThreadSpaceData } | null>(null);
@@ -703,7 +708,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       } satisfies ThreadRecord;
     }
     if (!activeMate) return mainThread ?? null;
-    return { ...activeMate.thread, workspacePath: mainThread?.workspacePath ?? null, workspaceNodeId: mainThread?.workspaceNodeId };
+    return { ...activeMate.thread, workspacePath: activeMate.thread.workspacePath ?? mainThread?.workspacePath ?? null, workspaceNodeId: activeMate.thread.workspaceNodeId ?? mainThread?.workspaceNodeId };
   }, [activeThreadId, activeMate, mainThread, pendingNewThread]);
 
   const visibleThreads = useMemo(() => {
@@ -1176,6 +1181,10 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       try {
         const parsed = JSON.parse(ev.data);
         const cur = liveViewRef.current;
+        if (['thread.pr_updated','thread.git_updated','thread.pr_error'].includes(parsed.type)) {
+          window.dispatchEvent(new CustomEvent('dw-project-state',{detail:parsed}));
+          return;
+        }
         if (parsed.type === 'notification.created') {
           window.dispatchEvent(new CustomEvent('dw-notice', { detail: parsed.payload }));
           return;
@@ -1427,7 +1436,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         body: JSON.stringify({
           title: pending.title,
           activeOwnerMemberId: pending.activeOwnerMemberId,
-          projectId: pending.projectId
+          projectId: pending.projectId,
+          workspaceStrategy: pending.workspaceStrategy
         })
       });
       if (isPendingCancelledOrReplaced(pending.tempId, controller.signal)) {
@@ -1698,7 +1708,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     return () => { active = false; window.removeEventListener('duolawork:mate', refresh); };
   }, [activeThreadId, mainThreadId]);
 
-  const handleCreateThread = async (preferredMemberId?: string, projectId?: string) => {
+  const handleCreateThread = async (preferredMemberId?: string, projectId?: string, workspaceStrategy?: 'root' | 'worktree') => {
     const curPending = pendingNewThreadRef.current;
     const defaultOwner =
       preferredMemberId ||
@@ -1727,6 +1737,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       tempId,
       title,
       projectId,
+      workspaceStrategy,
       activeOwnerMemberId: defaultOwner,
       status: 'creating',
       preferredMemberId: prevThreadId || undefined
@@ -1995,6 +2006,20 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       setSidebarMates(current => current.map(item => item.thread.id === threadId ? { ...item, thread } : item));
     } catch (error) { showChatNotice((error as Error).message); }
   };
+
+  const updateDevelopmentThread = (thread: ThreadRecord) => {
+    setThreads(current => current.map(item => item.id === thread.id ? thread : item));
+    setSidebarMates(current => current.map(item => item.thread.id === thread.id ? {...item,thread} : item));
+  };
+  const togglePlan = async () => {
+    if (!activeThread) return;
+    try {
+      const {thread}=await workMateRequest<{thread:ThreadRecord}>(threadUrl(activeThread.id),'PATCH',
+        {interactionMode:activeThread.interactionMode==='plan'?'default':'plan'});
+      updateDevelopmentThread(thread);
+    } catch(error) { showChatNotice((error as Error).message); }
+  };
+
 
   const forkAtMessage = async (message: ThreadMessageRecord) => {
     try {
@@ -2766,6 +2791,9 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     : undefined;
   const showWorkspaceBinding = isLocalCodingMember(currentOwner) || Boolean(activeThread?.workspacePath);
   const hasRunningTurn = sending || waitingForTurn;
+  const planToggle = activeThread && controlsEnabled && <button type="button" className="composer-plan-toggle"
+    aria-pressed={activeThread.interactionMode==='plan'} disabled={hasRunningTurn||isPendingThreadId(activeThread.id)}
+    title={L('先只读调研，批准方案后再执行','Research first; execute after approval')} onClick={()=>void togglePlan()}>Plan</button>;
   const ownerStatus = currentOwner?.status ?? 'ready';
   const ownerStatusClass =
     ownerStatus === 'ready'
@@ -2809,6 +2837,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     showRightSpace ? (
       <CollaborationSpacePanel
         thread={spaceThread}
+        executionThread={spaceChatThread}
+        pullRequestRequest={pullRequestRequest}
         previewThreadId={viewMode === 'thread' && !isPendingThreadId(activeThreadId) ? activeThreadId || undefined : undefined}
         workMateConflicts={hasLoadedSpace ? spaceData?.data.workMateConflicts : undefined}
         materialsState={materialsState}
@@ -3301,7 +3331,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               </div>
             );
           })()}
-          <ProjectThreads projects={projects} threads={visibleThreads} onCreate={id => void handleCreateThread(projects.find(project => project.id === id)?.defaultMemberId || undefined, id)} renderThread={(t) => {
+          <ProjectThreads projects={projects} threads={visibleThreads} onCreate={(id,strategy) => void handleCreateThread(projects.find(project => project.id === id)?.defaultMemberId || undefined, id, strategy)} renderThread={(t) => {
             const owner = memberById.get(t.activeOwnerMemberId);
             const ownerName = owner?.name || t.activeOwnerMemberId;
             const selected = viewMode === 'thread' && activeThreadId === t.id;
@@ -3602,6 +3632,11 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       </button>
                     )}
                   </p>}
+                  {activeThread.workspacePath && !isPendingThreadId(activeThread.id) && <React.Suspense fallback={null}>
+                    <ThreadProjectBar key={activeThread.id+':'+activeThread.workspacePath} thread={activeThread}
+                      project={projects.find(project=>project.id===activeThread.projectId)} running={hasRunningTurn}
+                      onThread={updateDevelopmentThread} onPullRequest={target=>{setPullRequestRequest(target);setSpaceTab('changes');setSpaceOpen(true);}}/>
+                  </React.Suspense>}
                 </div>
               </div>
 
@@ -4150,7 +4185,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                               })()}
                             {displayBody && (
                               <div className="message-markdown">
-                                <MarkdownView text={displayBody} imageActions={chatImageActions} spaceResolver={chatSpaceResolver} />
+                                {m.plan ? <React.Suspense fallback={null}><PlanCard key={m.id} message={m} thread={activeThread} running={hasRunningTurn} onApproved={()=>void loadThread(activeThread.id,true)}/></React.Suspense> : <MarkdownView text={displayBody} imageActions={chatImageActions} spaceResolver={chatSpaceResolver} />}
                               </div>
                             )}
                             {__DW_NATIVE_SHELL__ && isUser && (
@@ -4398,6 +4433,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     <ComposerQuota key={currentOwner?.id} member={currentOwner} revision={quotaRevision} />
                     {controlsEnabled && <PermissionPicker value={activeThread.permissionMode ?? 'full_access'} member={currentOwner}
                       onChange={mode => void setThreadPermission(activeThread.id, mode)} />}
+                    {planToggle}
                   </div>}
 
                   {!__DW_NATIVE_SHELL__ && members.length > 0 &&
@@ -4711,6 +4747,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     )}
 
                     <div className="flex items-center gap-1.5">
+                      {__DW_NATIVE_SHELL__ && planToggle}
                       {__DW_NATIVE_SHELL__ && (
                         <NativeComposerPicker
                           key={activeThread.id}

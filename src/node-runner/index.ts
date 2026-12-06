@@ -585,6 +585,7 @@ export class DuolaWorkNodeRunner {
       return;
     }
 
+    if (type === 'turn.cancel_approvals') { this.cancelApprovals(String(msg.attemptId||'')); return; }
     if (type === 'session.ensure') {
       const reqId = String(msg.reqId || '');
       try {
@@ -594,6 +595,8 @@ export class DuolaWorkNodeRunner {
         }
         const driver = this.resolveDriver(member.driverKind);
         const ensured = await driver.ensureSession({
+          attemptId: typeof msg.attemptId === 'string' ? msg.attemptId : undefined,
+          onApproval: msg.approvalsEnabled === true ? request => this.requestApproval(String(msg.attemptId),request) : undefined,
           member,
           scopeKey: String(msg.scopeKey || ''),
           cwd: this.workingDirectory(msg.cwd, msg.scopeKey),
@@ -733,6 +736,7 @@ export class DuolaWorkNodeRunner {
             workspaceOnly: msg.workspaceOnly === true,
             permissionMode: isPermissionMode(msg.permissionMode) ? msg.permissionMode : undefined,
             onApproval: ask,
+            cancelApprovals: () => this.cancelApprovals(attemptId),
             nativeSessionId: String(msg.nativeSessionId || ''),
             bridgeMeta: msg.bridgeMeta ?? null,
             prompt: promptWithImages,

@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { redactSecrets } from './drivers/types.js';
+import { buildEnrichedPath } from './drivers/codex-driver.js';
 
 const FILE_LIMIT = 500;
 const DIFF_LIMIT = 200 * 1024;
@@ -10,20 +12,20 @@ const config = ['--literal-pathspecs', '--no-optional-locks', '-c', 'core.fsmoni
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([name]) => !name.startsWith('GIT_')));
 Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull, GIT_TERMINAL_PROMPT: '0',
-  GIT_OPTIONAL_LOCKS: '0', GIT_ATTR_NOSYSTEM: '1', LC_ALL: 'C' });
+  GIT_OPTIONAL_LOCKS: '0', GIT_ATTR_NOSYSTEM: '1', LC_ALL: 'C', PATH: buildEnrichedPath() });
 
 export function gitWorkspaceError(statusCode: number, message: string) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-function runGit(cwd: string, args: string[], options: { maxBuffer?: number; allowDifference?: boolean; filters?: string[] } = {}) {
+function runGit(cwd: string, args: string[], options: { maxBuffer?: number; allowDifference?: boolean; filters?: string[]; timeoutMs?: number } = {}) {
   const maxBuffer = options.maxBuffer ?? 8 * 1024 * 1024;
   return new Promise<{ stdout: Buffer; truncated: boolean }>((resolve, reject) => {
-    execFile('git', [...config, ...options.filters ?? [], ...args], { cwd, env, maxBuffer, timeout: 15_000, encoding: 'buffer' },
+    execFile('git', [...config, ...options.filters ?? [], ...args], { cwd, env, maxBuffer, timeout: options.timeoutMs ?? 15_000, encoding: 'buffer' },
       (error, stdout, stderr) => {
         if (!error || (options.allowDifference && error.code === 1)) resolve({ stdout, truncated: false });
         else if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') resolve({ stdout, truncated: true });
-        else reject(Object.assign(new Error(stderr.toString().trim().slice(0, 1000) || 'Git 操作失败'), { code: error.code }));
+        else reject(Object.assign(new Error(redactSecrets(stderr.toString().trim(), 1000) || 'Git 操作失败'), { code: error.code }));
       });
   });
 }
@@ -44,7 +46,7 @@ export async function discoverGitWorkspace(workspace: string | null) {
   }
 }
 
-async function safeFilters(root: string) {
+export async function safeFilters(root: string) {
   // Git can execute filters even for a status or a diff. Do not execute repository filter commands.
   const { stdout, truncated } = await runGit(root, ['config', '--null', '--name-only', '--get-regexp',
     '^filter\\..+\\.(clean|smudge|process|required)$'], { allowDifference: true });
@@ -197,4 +199,90 @@ export async function switchGitBranch(root: string, name: unknown, create: boole
   await runGit(root, ['switch', '--no-guess', ...args], { filters })
     .catch(error => { throw gitWorkspaceError(409, '无法切换分支。请检查未保存改动或分支是否存在。\n' + error.message); });
   return { ok: true, branch: name };
+}
+
+const mutations = new Map<string, Promise<void>>();
+async function mutate<T>(root: string, operation: () => Promise<T>) {
+  const prior = mutations.get(root) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>(resolve => { release = resolve; });
+  const tail = prior.then(() => current);
+  mutations.set(root, tail);
+  await prior;
+  try { return await operation(); }
+  finally { release(); if (mutations.get(root) === tail) mutations.delete(root); }
+}
+
+export async function gitStage(root: string, input: { paths?: unknown; all?: boolean }, unstage = false) {
+  return mutate(root, async () => {
+    const filters = await safeFilters(root);
+    const paths = Array.isArray(input.paths) ? input.paths : [];
+    if (!input.all && (!paths.length || paths.length > 1000)) throw gitWorkspaceError(400, '请选择要暂存的文件');
+    let names: string[];
+    if (input.all) {
+      const {stdout,truncated} = await runGit(root, ['status','--porcelain=v1','-z','--untracked-files=all','--no-renames'], {filters});
+      if (truncated) throw gitWorkspaceError(409, '改动过多，请按文件操作');
+      names = records(stdout).map(line => line.slice(3));
+    } else names = paths.map(item => typeof item === 'string' ? item : '');
+    for (const name of names) await safeFile(root, name);
+    const scope = input.all ? ['.'] : names;
+    if (unstage) {
+      const hasHead = await runGit(root, ['rev-parse','--verify','HEAD']).then(() => true, () => false);
+      await runGit(root, hasHead ? ['restore','--staged','--',...scope] : ['rm','--cached','--ignore-unmatch','-r','--',...scope], {filters});
+    } else await runGit(root, ['add','-A','--',...scope], {filters});
+    return {ok:true};
+  });
+}
+
+async function commitIdentity(root: string) {
+  const {GIT_CONFIG_GLOBAL:_global, ...identityEnv} = env;
+  const values = await Promise.all(['name','email'].map(async field => {
+    const local = (await runGit(root, ['config','--local','--get','user.'+field], {allowDifference:true})).stdout.toString().trim();
+    if (local) return '';
+    return new Promise<string>(resolve => {
+    execFile('git', ['config','--global','--get','user.'+field], {env:identityEnv,encoding:'utf8',timeout:3000},
+      (_error,stdout) => resolve(stdout.trim()));
+    });
+  }));
+  return values.flatMap((value,index) => value ? ['-c', `user.${index ? 'email' : 'name'}=${value}`] : []);
+}
+
+export async function gitCommit(root: string, message: unknown) {
+  if (typeof message !== 'string' || !message.trim() || message.length > 8000 || message.includes('\0')) {
+    throw gitWorkspaceError(400, '请输入提交说明');
+  }
+  return mutate(root, async () => {
+    const filters = await safeFilters(root);
+    const {stdout} = await runGit(root, ['diff','--cached','--name-only','-z'], {filters});
+    if (!stdout.length) throw gitWorkspaceError(409, '请先暂存要提交的改动');
+    await runGit(root, [...await commitIdentity(root), 'commit','--no-gpg-sign','-m',message.trim()], {filters});
+    const head = (await runGit(root, ['rev-parse','HEAD'])).stdout.toString().trim();
+    return {ok:true,head};
+  });
+}
+
+export async function gitPush(root: string, setUpstream = true) {
+  return mutate(root, async () => {
+    const branch = (await runGit(root, ['symbolic-ref','--short','HEAD'])).stdout.toString().trim();
+    const result = await runGit(root, ['-c','credential.helper=','-c','credential.helper=!gh auth git-credential',
+      'push', ...(setUpstream ? ['--set-upstream','--','origin',branch] : [])], {timeoutMs:60_000});
+    return {ok:true, output:redactSecrets(result.stdout.toString(), 2000)};
+  });
+}
+
+export async function gitPull(root: string, rebase = false) {
+  return mutate(root, async () => {
+    const filters = await safeFilters(root);
+    const result = await runGit(root, ['-c','credential.helper=','-c','credential.helper=!gh auth git-credential',
+      'pull',rebase ? '--rebase' : '--ff-only'], {filters,timeoutMs:60_000});
+    return {ok:true, output:redactSecrets(result.stdout.toString(),2000)};
+  });
+}
+
+export async function gitLog(root: string) {
+  const {stdout} = await runGit(root, ['log','-40','--format=%H%x00%s%x00%an%x00%aI%x00']);
+  const fields = stdout.toString().split('\0');
+  const commits: {sha:string;subject:string;author:string;createdAt:string}[] = [];
+  for (let index=0; index+3<fields.length; index+=4) commits.push({sha:fields[index].trim(),subject:fields[index+1],author:fields[index+2],createdAt:fields[index+3]});
+  return {commits};
 }

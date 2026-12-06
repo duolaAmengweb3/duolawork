@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isPathInWorkspace } from '../workspace-policy.js';
 import { isAgyQuotaSupported, type DispatchAttemptRecord, type MemberRecord, type PermissionMode, type ProviderUsageMetrics } from '../../shared/types.js';
 import { agyProfileArgs, readAgyQuota } from './agy-quota.js';
 export { isAgyQuotaSupported };
@@ -187,9 +188,9 @@ export class AcpStdioDriver implements AgentDriver {
     if (readOnly || workspaceOnly || permissionMode !== 'full_access') {
       if (!supportsAcpObservation(member)) throw new Error('该 ACP 驱动无法安全巡检');
       const base = path.basename(bin).toLowerCase();
-      const approval = permissionMode === 'approval_required' && !readOnly && !workspaceOnly;
+      const approval = (permissionMode === 'approval_required' || permissionMode === 'auto_accept_edits') && !readOnly && !workspaceOnly;
       args = base.startsWith('gemini')
-        ? ['--acp', '--approval-mode', approval ? 'default' : 'plan']
+        ? ['--acp', '--approval-mode', permissionMode === 'auto_accept_edits' && !readOnly ? 'auto_edit' : approval ? 'default' : 'plan']
         : ['acp', ...(!approval ? ['--sandbox'] : []), '--include-default-customizations=false',
           ...(args.includes('--process-per-session') ? ['--process-per-session'] : []), ...agyProfileArgs(args)];
     }
@@ -291,10 +292,20 @@ export class AcpStdioDriver implements AgentDriver {
     const { rpc, capabilities } = retained ?? await this.openInitializedAcp(
       input.member, input.cwd, input.readOnly, input.workspaceOnly, input.permissionMode
     );
-    const mcpServers = buildAcpMcpServers(input.readOnly || input.workspaceOnly ? [] : input.mcpServers);
+    const mcpServers = buildAcpMcpServers(input.workspaceOnly ? [] : input.readOnly
+      ? input.dynamicTools?.some(tool=>tool.name==='submit_plan') ? input.mcpServers?.filter(server=>server.name==='duolawork-space') : []
+      : input.mcpServers);
     const mcpKey = JSON.stringify(mcpServers);
     let warning: string | undefined;
     const degraded = (message: string) => { warning = message; };
+    const configureMode = async (session:any,sessionId:string) => {
+      if (!input.readOnly && !input.workspaceOnly && (!input.permissionMode || input.permissionMode === 'full_access')) return;
+      const mode = input.readOnly || input.permissionMode === 'read_only' ? 'plan'
+        : input.workspaceOnly || input.permissionMode === 'auto_accept_edits' ? 'accept-edits' : 'default';
+      const option=acpOptions(session).find(option=>option.category==='mode');
+      if(option) await rpc.call('session/set_config_option',{sessionId,configId:option.id,value:mode},12000);
+      else if(session.modes?.availableModes?.some((item:any)=>item.id===mode)) await rpc.call('session/set_mode',{sessionId,modeId:mode},12000);
+    };
     try {
       const canResume = capabilities?.agentCapabilities?.loadSession !== false;
       if (retained && retained.sessionId === input.existingNativeSessionId && retained.mcpKey === mcpKey) {
@@ -312,6 +323,7 @@ export class AcpStdioDriver implements AgentDriver {
             input.onApproval
           );
           const id = String(data?.sessionId || input.existingNativeSessionId);
+          await configureMode(data,id);
           diagnostic('session/resume', id);
           return { rpc, capabilities, session: data, sessionId: id, resumed: true, mcpKey, warning, degradedAttemptId: warning ? input.attemptId : undefined };
         } catch (error) {
@@ -329,6 +341,7 @@ export class AcpStdioDriver implements AgentDriver {
       );
       const id = String(created?.sessionId || '');
       if (!id) throw new Error('ACP session/new 未返回 sessionId');
+      await configureMode(created,id);
       diagnostic('session/new', id);
       return { rpc, capabilities, session: created, sessionId: id, resumed: false, mcpKey, warning, degradedAttemptId: warning ? input.attemptId : undefined };
     } catch (error) {
@@ -364,12 +377,25 @@ export class AcpStdioDriver implements AgentDriver {
         throw new Error('巡检回合仅允许读取已提供的产物');
       }
       const cancelled = { outcome: { outcome: 'cancelled' } };
+      const planOnly=input.readOnly && input.dynamicTools?.some(tool=>tool.name==='submit_plan') &&
+        (!params.sessionId||params.sessionId===sessionId) &&
+        /^(?:Run\s+)?mcp(?:__|_)duolawork[-_]space(?:__|_)submit_plan$/i.test(String(params.toolCall?.title??'')) &&
+        !params.toolCall?.locations?.length && !['edit','delete','move','execute'].includes(params.toolCall?.kind);
+      if(planOnly){
+        const option=(params.options??[]).find((option:any)=>option.kind==='allow_once');
+        return option?{outcome:{outcome:'selected',optionId:option.optionId}}:cancelled;
+      }
       if (input.readOnly || input.workspaceOnly || input.permissionMode === 'read_only' || params.sessionId !== sessionId && params.sessionId) {
         return cancelled;
       }
       const options = Array.isArray(params?.options) ? params.options : [];
-      if (input.permissionMode === 'approval_required') {
-        const tool = params.toolCall ?? {};
+      const tool = params.toolCall ?? {};
+      if (input.permissionMode === 'auto_accept_edits' && ['edit','delete','move'].includes(tool.kind) &&
+          Array.isArray(tool.locations) && tool.locations.length && tool.locations.every((location:any)=>isPathInWorkspace(input.cwd,location.path))) {
+        const preferred = options.find((option:any)=>option.kind==='allow_once'||option.kind==='allow_always');
+        return preferred ? {outcome:{outcome:'selected',optionId:preferred.optionId}} : cancelled;
+      }
+      if (input.permissionMode === 'approval_required' || input.permissionMode === 'auto_accept_edits') {
         const choices = options.filter((o: any) => typeof o?.optionId === 'string' && /^(allow|reject)_(once|always)$/.test(o.kind))
           .map((o: any) => ({ id: o.optionId as string, label: String(o.name ?? o.kind), allow: String(o.kind).startsWith('allow_') }));
         const optionId = await input.onApproval?.({
@@ -399,7 +425,7 @@ export class AcpStdioDriver implements AgentDriver {
         client.inferenceKey = inferenceKey;
       }
 
-      const desiredMode = input.workspaceOnly ? 'accept-edits' : input.permissionMode === 'read_only' ? 'plan'
+      const desiredMode = input.readOnly || input.permissionMode === 'read_only' ? 'plan' : input.workspaceOnly || input.permissionMode === 'auto_accept_edits' ? 'accept-edits'
         : input.permissionMode === 'approval_required' ? 'default' : undefined;
       if (desiredMode) {
         const mode = acpOptions(session).find(option => option.category === 'mode');

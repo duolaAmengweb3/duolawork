@@ -8,6 +8,7 @@ import { parseCodexRateLimitsQuota } from './codex-quota.js';
 export { parseCodexRateLimitsQuota } from './codex-quota.js';
 import { JsonRpcStdioClient } from './jsonrpc-stdio.js';
 import { IdleRpcPool } from './idle-rpc-pool.js';
+import { isPathInWorkspace } from '../workspace-policy.js';
 import {
   emptyUnobservableUsage,
   redactSecrets,
@@ -32,11 +33,14 @@ interface ActiveCodexTurn {
   turnId: string | null;
 }
 
+// on-request permits in-sandbox commands without host callbacks.
+// Untrusted routes non-read commands through the host; manual edits use read-only
+// sandboxing so the native file-change approval cannot be silently bypassed.
 function codexPermissions(input: Pick<SessionBindingInput, 'permissionMode' | 'readOnly' | 'workspaceOnly'>) {
   const readOnly = input.readOnly || input.permissionMode === 'read_only';
   return {
-    approvalPolicy: input.permissionMode === 'approval_required' || input.permissionMode === 'read_only' ? 'on-request' : 'never',
-    sandbox: readOnly ? 'read-only' : input.workspaceOnly || input.permissionMode === 'approval_required' ? 'workspace-write' : 'danger-full-access'
+    approvalPolicy: readOnly ? 'on-request' : input.permissionMode === 'approval_required' || input.permissionMode === 'auto_accept_edits' ? 'untrusted' : 'never',
+    sandbox: readOnly || input.permissionMode === 'approval_required' ? 'read-only' : input.workspaceOnly || input.permissionMode === 'auto_accept_edits' ? 'workspace-write' : 'danger-full-access'
   };
 }
 
@@ -282,14 +286,38 @@ export class CodexAppServerDriver implements AgentDriver {
     }
   }
 
+  private async scopedConfig(rpc:JsonRpcStdioClient,input:SessionBindingInput) {
+    if(!input.readOnly&&!input.workspaceOnly&&input.permissionMode!=='read_only')return {};
+    // Native MCP servers can mutate remote state even with a read-only filesystem.
+    // Disable them for this session; the host registers its bounded dynamic tools.
+    const effective=await rpc.call('config/read',{includeLayers:false,cwd:input.cwd});
+    const servers=effective?.config?.mcp_servers??{};
+    const config:Record<string,unknown>={features:{apps:false},mcp_servers:Object.fromEntries(Object.keys(servers).map(name=>[name,{enabled:false}]))};
+    return {config};
+  }
+
   public async ensureSession(input: SessionBindingInput): Promise<EnsuredSession> {
     const dynamicTools = [...codexTools(input.dynamicTools)].map(([name, tool]) => ({ ...tool, name }));
 
     const codexToolset = toolsetSignature(input.dynamicTools ?? []);
-    const bridgeMeta = { ...input.existingBridgeMeta, codexToolset };
+    const bridgeMeta:Record<string,unknown> = { ...input.existingBridgeMeta, codexToolset };
     // Codex only registers dynamicTools on thread/start. Resume retains the original schema.
     const compatible = input.existingBridgeMeta?.codexToolset === codexToolset ||
       (!input.existingBridgeMeta?.codexToolset && dynamicTools.length === 0);
+    if (typeof input.existingBridgeMeta?.codexForkFromSession === 'string' && compatible) {
+      const rpc=await this.openInitializedClient(input.member,input.cwd);
+      try {
+        const forked=await rpc.call('thread/fork',{threadId:input.existingBridgeMeta.codexForkFromSession,
+          ...(typeof input.existingBridgeMeta.codexForkLastTurnId==='string'?{lastTurnId:input.existingBridgeMeta.codexForkLastTurnId}:{}),
+          cwd:input.cwd,excludeTurns:true,...codexPermissions(input),...await this.scopedConfig(rpc,input)});
+        const id=String(forked?.thread?.id??'');
+        if(!id||id===input.existingBridgeMeta.codexForkFromSession)throw new Error('执行端未创建独立分支会话');
+        delete bridgeMeta.codexForkFromSession;delete bridgeMeta.codexForkLastTurnId;
+        this.preparedSessionClients.put(this.clientKey(input,id),{rpc});
+        return {nativeSessionId:id,resumed:true,bridgeMeta};
+      } catch(error) {await rpc.stop();throw new Error('原生会话分叉失败：'+redactSecrets((error as Error).message));}
+    }
+    delete bridgeMeta.codexForkFromSession;delete bridgeMeta.codexForkLastTurnId;
     if (input.existingNativeSessionId && compatible) {
       const key = this.clientKey(input, input.existingNativeSessionId);
       const prepared = this.preparedSessionClients.take(key);
@@ -302,7 +330,7 @@ export class CodexAppServerDriver implements AgentDriver {
         const resumed = await rpc.call('thread/resume', {
           threadId: input.existingNativeSessionId,
           excludeTurns: true,
-          ...codexPermissions(input)
+          ...codexPermissions(input),...await this.scopedConfig(rpc,input)
         });
         const id = String(resumed?.thread?.id || input.existingNativeSessionId);
         this.preparedSessionClients.put(this.clientKey(input, id), { rpc });
@@ -316,7 +344,7 @@ export class CodexAppServerDriver implements AgentDriver {
     try {
       const created = await rpc.call('thread/start', {
         cwd: input.cwd,
-        ...codexPermissions(input),
+        ...codexPermissions(input),...await this.scopedConfig(rpc,input),
         serviceName: 'duolawork-v2',
         ...(dynamicTools.length > 0 ? { dynamicTools } : {})
       });
@@ -348,12 +376,12 @@ export class CodexAppServerDriver implements AgentDriver {
         await rpc.call('thread/resume', {
           threadId: sessionId,
           excludeTurns: true,
-          ...codexPermissions(input)
+          ...codexPermissions(input),...await this.scopedConfig(rpc,input)
         });
       } catch {
         const fresh = await rpc.call('thread/start', {
           cwd: input.cwd,
-          ...codexPermissions(input),
+          ...codexPermissions(input),...await this.scopedConfig(rpc,input),
           serviceName: 'duolawork-v2',
           ...(dynamicTools.length > 0 ? { dynamicTools } : {})
         });
@@ -391,19 +419,26 @@ export class CodexAppServerDriver implements AgentDriver {
       }
     };
 
+    const fileChanges = new Map<string,string[]>();
     rpc.onRequest = async (method, params) => {
       if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval'].includes(method)) {
         const kind = method.includes('commandExecution') ? 'command' : method.includes('fileChange') ? 'file_change' : 'permission';
+        if (input.permissionMode === 'auto_accept_edits' && !input.readOnly && kind === 'file_change') {
+          const files = fileChanges.get(params.itemId) ?? [];
+          const candidates = [...files, ...(typeof params.grantRoot === 'string' ? [params.grantRoot] : [])];
+          if (files.length && candidates.every(candidate=>isPathInWorkspace(input.cwd,candidate))) return {decision:'acceptForSession'};
+        }
         const options = [
           { id: 'accept', label: '允许这一次', allow: true },
           { id: 'acceptForSession', label: '本次对话都允许', allow: true },
           { id: 'decline', label: '拒绝', allow: false }
         ];
-        const choice = input.permissionMode === 'approval_required' && !input.readOnly
+        const choice = (input.permissionMode === 'approval_required' || input.permissionMode === 'auto_accept_edits') && !input.readOnly
           ? await input.onApproval?.({
             kind, title: kind === 'command' ? '执行命令' : kind === 'file_change' ? '修改文件' : '请求额外权限',
             summary: String(params.reason ?? ''),
-            detail: kind === 'permission' ? JSON.stringify(params.permissions) : String(params.command ?? params.grantRoot ?? params.cwd ?? ''),
+            detail: kind === 'permission' ? JSON.stringify(params.permissions) : String(params.command ?? params.grantRoot ??
+              (kind === 'file_change' ? fileChanges.get(params.itemId)?.join('\n') : params.cwd) ?? ''),
             options
           }) : 'decline';
         if (kind === 'permission') return {
@@ -488,6 +523,9 @@ export class CodexAppServerDriver implements AgentDriver {
           onEvent?.({ kind: 'activity', phase: method === 'item/started' ? 'thinking' : 'processing' });
         }
         if (method === 'item/started' && params.item && params.item.type !== 'agentMessage' && params.item.type !== 'reasoning' && params.item.type !== 'userMessage') {
+          if (params.item.type === 'fileChange' && Array.isArray(params.item.changes)) {
+            fileChanges.set(String(params.item.id), params.item.changes.map((change:any)=>change.path).filter((value:any)=>typeof value==='string'));
+          }
           const trace = extractCodexItemTrace(params.item, 'running');
           if (trace) onEvent?.(trace);
         }
@@ -542,11 +580,11 @@ export class CodexAppServerDriver implements AgentDriver {
         const started = await rpc.call('turn/start', {
           threadId: sessionId,
           cwd: input.cwd,
-          ...(input.permissionMode === 'read_only' ? {
+          ...(input.permissionMode === 'read_only' || input.readOnly ? {
             approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalsReviewer: 'user'
-          } : input.permissionMode === 'approval_required' ? {
-            approvalPolicy: 'on-request', approvalsReviewer: 'user',
-            sandboxPolicy: { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
+          } : input.permissionMode === 'approval_required' || input.permissionMode === 'auto_accept_edits' ? {
+            approvalPolicy: input.workspaceOnly ? 'on-request' : 'untrusted', approvalsReviewer: 'user',
+            sandboxPolicy: input.permissionMode === 'approval_required' ? {type:'readOnly',networkAccess:false} : { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
           } : {}),
           ...(input.member.inference ? {model:input.member.inference.model,effort:input.member.inference.effort} : {}),
           input: turnInputs

@@ -320,6 +320,7 @@ export function progressOnOutput(onEvent?: (ev: TurnStreamEvent) => void) {
 }
 
 export interface TurnDispatchInput {
+  cancelApprovals?: () => void;
   /** Task delivery may be carried by a verified artifact instead of chat text. */
   allowEmptyReply?: boolean;
   readOnly?: boolean;

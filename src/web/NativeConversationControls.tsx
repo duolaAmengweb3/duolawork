@@ -410,6 +410,7 @@ export function NativeComposerPicker({
   const candidates = current ? [current, ...members.filter(member => member.id !== current.id)] : members;
   const selectedModelItem = catalog?.models.find(m => m.id === model);
   const permissionLabels: Record<PermissionMode, string> = {
+    auto_accept_edits: L('自动编辑，命令先确认', 'Auto edits, ask before commands'),
     full_access: L('全自动', 'Full access'),
     approval_required: L('先问我', 'Ask first'),
     read_only: L('只读', 'Read only')

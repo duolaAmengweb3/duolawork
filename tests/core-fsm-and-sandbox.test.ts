@@ -827,12 +827,13 @@ if (args[0] === 'auth' && args[1] === 'status') {
   console.log(JSON.stringify({ loggedIn: true, email: 'local-dev@example.com', subscriptionType: 'pro' }));
   process.exit(0);
 }
-const prompt = fs.readFileSync(0, 'utf8');
 const sidIdx = args.indexOf('--session-id');
 const resIdx = args.indexOf('--resume');
 const sid = sidIdx >= 0 ? args[sidIdx + 1] : resIdx >= 0 ? args[resIdx + 1] : '';
-fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, prompt, sid }) + '\\n');
-const reply = resIdx >= 0 ? '续聊回复' : '首轮回复';
+let turns = 0;
+function replyTo(prompt) {
+fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, prompt, sid, pid:process.pid }) + '\\n');
+const reply = ++turns > 1 || resIdx >= 0 ? '续聊回复' : '首轮回复';
 console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking' } } }));
 console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } }));
 console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 't_read', name: 'Read' } } }));
@@ -848,6 +849,13 @@ console.log(JSON.stringify({
   num_turns: 1,
   usage: { input_tokens: 120, cache_read_input_tokens: 30, cache_creation_input_tokens: 10, output_tokens: 25 }
 }));
+}
+const readline = await import('node:readline');
+for await (const line of readline.createInterface({input:process.stdin})) {
+ const frame = JSON.parse(line);
+ if (frame.type === 'control_request') console.log(JSON.stringify({type:'control_response',response:{subtype:'success',request_id:frame.request_id,response:{}}}));
+ if (frame.type === 'user') { console.log(JSON.stringify(frame)); replyTo(frame.message.content[0].text); }
+}
 `,
     { mode: 0o755 }
   );
@@ -901,10 +909,10 @@ console.log(JSON.stringify({
       .readFileSync(logFile, 'utf8')
       .trim()
       .split('\n')
-      .map((l) => JSON.parse(l) as { args: string[]; sid: string });
+      .map((l) => JSON.parse(l) as { args: string[]; sid: string; pid:number });
     assert.equal(calls.length, 3);
     assert.ok(calls[0].args.includes('--session-id') && !calls[0].args.includes('--resume'), 'Turn 1 uses --session-id');
-    assert.ok(calls[1].args.includes('--resume') && calls[1].sid === calls[0].sid, 'Turn 2 resumes exact Thread 1 UUID');
+    assert.ok(calls[1].pid === calls[0].pid && calls[1].sid === calls[0].sid, 'Turn 2 reuses the same process and exact Thread 1 UUID');
     assert.ok(calls[2].args.includes('--session-id') && calls[2].sid !== calls[0].sid, 'Thread 2 starts its own fresh UUID');
   } finally {
     fs.rmSync(stubDir, { recursive: true, force: true });

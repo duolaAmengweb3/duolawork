@@ -509,7 +509,7 @@ export class DriverRegistry {
       const effectiveMcpServers = [...input.mcpServers ?? []];
       const dynamicTools = input.toolPolicy === 'none'
         ? input.dynamicTools?.filter(tool => !tool.name.startsWith('duolabase:')) : input.dynamicTools;
-      if (input.onToolCall && !input.readOnly && !input.workspaceOnly &&
+      if (input.onToolCall && (!input.readOnly || dynamicTools?.some(tool=>tool.name==='submit_plan')) && !input.workspaceOnly &&
           (driver.kind === 'acp-stdio' || driver.kind === 'claude-cli')) {
         const scoped = await this.turnMcp.prepare({ attemptId, memberId: input.member.id,
           scopeKey: input.scopeKey, cwd: input.cwd, tools: dynamicTools });
@@ -636,6 +636,8 @@ export class DriverRegistry {
           if (--waitingApprovals === 0) input.onEvent?.({ kind: 'activity', phase: 'processing' });
         }
       } : undefined;
+      let planSubmitted=false;
+      const planOnly=Boolean(input.readOnly&&dynamicTools?.some(tool=>tool.name==='submit_plan'));
       const callTool = input.onToolCall ? async (name: string, args: Record<string, unknown>) => {
         if (timedOutReleased || cancelReason) throw new Error('ATTEMPT_CANCELED');
         noteProgress();
@@ -646,7 +648,9 @@ export class DriverRegistry {
             }
             return await secrets.request(args, ask);
           }
-          return await input.onToolCall!(name, secrets.args(args), attemptId, ask);
+          const result=await input.onToolCall!(name, secrets.args(args), attemptId, ask);
+          if(planOnly&&name==='submit_plan')planSubmitted=true;
+          return result;
         } finally {
           noteProgress();
         }
@@ -659,7 +663,7 @@ export class DriverRegistry {
       const execPromise = runWithChatImages(driver,
         {
           attemptId,
-          allowEmptyReply: input.targetKind !== 'thread_message',
+          allowEmptyReply: input.targetKind !== 'thread_message'||planOnly,
           member: input.member,
           scopeKey: input.scopeKey,
           cwd: input.cwd,
@@ -671,6 +675,7 @@ export class DriverRegistry {
           workspaceOnly: input.workspaceOnly,
           permissionMode: input.permissionMode,
           onApproval: ask,
+          cancelApprovals: input.cancelApprovals,
           timeoutMs: timeoutMs + 5000,
           dynamicTools,
           ...(effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {}),
@@ -747,6 +752,7 @@ export class DriverRegistry {
       if (cancelReason) {
         throw new Error(cancelReason);
       }
+      if(planSubmitted&&!res.text.trim())res.text='方案已生成';
       if (input.targetKind === 'thread_message') requireTurnReply(res.text);
 
       const settledPrompt = res.sessionReset && fallbackFullPrompt ? fallbackFullPrompt : activePrompt;

@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DuolaWorkDatabase } from './db.js';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { discoverGitWorkspace, safeFilters } from './git-workspace.js';
+import { WorktreeManager } from './worktrees.js';
 
 const maxFileBytes = 512 * 1024;
 const IGNORED_STAGE_DIRS = new Set([
@@ -177,6 +181,7 @@ interface StageData {
   cwd: string;
   base: Array<[string, string]>;
   writer: string;
+  git?: { repoRoot: string; worktreePath: string; branch: string; baseCommit: string; prefix: string; filters: string[] };
 }
 
 function entryVersion(file: string) {
@@ -382,9 +387,12 @@ export async function stageWorkMateWorkspaceAsync(
   attemptId: string,
   workspace: string,
   writer: string,
-  limits: StageLimits = DEFAULT_STAGE_LIMITS
+  limits: StageLimits = DEFAULT_STAGE_LIMITS,
+  context?: { worktrees?: WorktreeManager; projectId?: string }
 ) {
   const root = await fs.promises.realpath(workspace);
+  const repoRoot = await discoverGitWorkspace(root);
+  if (repoRoot) return stageGitWorkspace(db, attemptId, root, repoRoot, writer, context);
   if (await exceedsStageBudgetAsync(root, limits)) return null;
   const drafts = path.join(os.homedir(), '.config', 'duolawork-desktop', 'workspace-drafts');
   const parent = inside(root, drafts) ? os.tmpdir() : drafts;
@@ -425,7 +433,7 @@ export async function stageWorkMateWorkspaceAsync(
 
 export function getWorkMateStage(db: DuolaWorkDatabase, attemptId: string) {
   const stage = db.getSetting<StageData | null>('workmate.stage:' + attemptId, null);
-  return stage ? openStage(db, attemptId, stage) : null;
+  return stage ? stage.git ? openGitStage(db, attemptId, stage) : openStage(db, attemptId, stage) : null;
 }
 
 function openStage(db: DuolaWorkDatabase, attemptId: string, data: StageData) {
@@ -551,4 +559,132 @@ function openStage(db: DuolaWorkDatabase, attemptId: string, data: StageData) {
 export function workMateFilesNote(files: Array<{ path: string; conflict: boolean; removed?: boolean; deletionConflict?: boolean }>) {
   return files.length ? '\n\n共享文件\n' + files.map(file => '- ' + file.path +
     (file.deletionConflict ? '（已有新改动，保留原件）' : file.removed ? '（已移除）' : file.conflict ? '（冲突保留稿）' : '')).join('\n') : '';
+}
+
+const execGitAsync = promisify(execFile);
+const gitStageManager = new WorktreeManager(path.join(os.tmpdir(), 'duolawork-v2-git-worktrees'));
+function gitStageArgs(data: StageData, args: string[]) {
+  return ['-c','core.hooksPath='+os.devNull,'-c','core.fsmonitor=false',...data.git!.filters,...args];
+}
+function gitStageEnv() {
+  const environment={...process.env,GIT_CONFIG_GLOBAL:os.devNull,GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0'};
+  return environment;
+}
+function gitSync(data:StageData,cwd:string,args:string[]) {
+  return execFileSync('git',gitStageArgs(data,args),{cwd,env:gitStageEnv(),maxBuffer:256*1024*1024,timeout:15_000});
+}
+async function gitAsync(data:StageData,cwd:string,args:string[]) {
+  return (await execGitAsync('git',gitStageArgs(data,args),{cwd,env:gitStageEnv(),encoding:'buffer',maxBuffer:256*1024*1024,timeout:15_000})).stdout;
+}
+async function stageGitWorkspace(db:DuolaWorkDatabase,attemptId:string,root:string,repoRoot:string,writer:string,
+  context?:{worktrees?:WorktreeManager;projectId?:string}) {
+  const manager=context?.worktrees??gitStageManager;
+  const prefix=path.relative(repoRoot,root).split(path.sep).join('/');
+  const created=await manager.createThreadWorktree({repoPath:repoRoot,
+    projectId:context?.projectId??'mates-'+digest(repoRoot).slice(0,12),branch:'dw/mate-'+attemptId.replace(/[^\w-]/g,'_'),startFromOrigin:false});
+  const data:StageData={root,cwd:path.join(created.worktreePath,prefix),base:[],writer,
+    git:{repoRoot,worktreePath:created.worktreePath,baseCommit:created.baseSha,branch:created.branchName,prefix,filters:await safeFilters(repoRoot)}};
+  try {
+    const scope=prefix||'.';
+    const patch=await gitAsync(data,repoRoot,['diff',created.baseSha,'--binary','--full-index','--no-ext-diff','--no-textconv','--',scope]);
+    const dirty=(await gitAsync(data,repoRoot,['diff',created.baseSha,'--name-only','-z','--no-ext-diff','--no-textconv','--',scope])).toString().split('\0').filter(Boolean);
+    const untracked=(await gitAsync(data,repoRoot,['ls-files','--others','--exclude-standard','-z','--',scope])).toString().split('\0').filter(Boolean)
+      .filter(relative=>!relative.split('/').some(part=>IGNORED_STAGE_DIRS.has(part.toLowerCase())));
+    for(const relative of new Set([...dirty,...untracked])){
+      const local=prefix?relative.slice(prefix.length+1):relative;
+      if(!local||path.isAbsolute(local)||local.split('/').some(part=>part==='..'||part.toLowerCase()==='.git'))throw new Error('工作目录含无效路径');
+      const version=await entryVersionAsync(path.join(repoRoot,relative));
+      // Missing entries are represented separately so a pre-existing deletion is not published twice.
+      data.base.push([local,version??'deleted']);
+    }
+    if(patch.length)await new Promise<void>((resolve,reject)=>{
+      const child=execFile('git',gitStageArgs(data,['apply','--binary','--allow-empty']),{cwd:created.worktreePath,env:gitStageEnv(),timeout:15_000,maxBuffer:8*1024*1024},error=>error?reject(error):resolve());
+      child.stdin!.on('error',()=>{});child.stdin!.end(patch);
+    });
+    for(const relative of untracked){
+      const source=path.join(repoRoot,relative),target=path.join(created.worktreePath,relative);
+      const stat=await fs.promises.lstat(source);
+      await fs.promises.mkdir(path.dirname(target),{recursive:true});
+      if(stat.isSymbolicLink()){
+        const link=await fs.promises.readlink(source);if(safeLink(repoRoot,source,link))await fs.promises.symlink(link,target);
+      }else if(stat.isFile())await fs.promises.copyFile(source,target,fs.constants.COPYFILE_FICLONE|fs.constants.COPYFILE_EXCL);
+      await yieldEventLoop();
+    }
+    await fs.promises.mkdir(data.cwd,{recursive:true});
+    db.setSetting('workmate.stage:'+attemptId,data);
+    return openGitStage(db,attemptId,data);
+  }catch(error){
+    await gitAsync(data,repoRoot,['worktree','remove','--force',created.worktreePath]).catch(()=>{});
+    await gitAsync(data,repoRoot,['branch','-D','--',created.branchName]).catch(()=>{});
+    throw error;
+  }
+}
+function openGitStage(db:DuolaWorkDatabase,attemptId:string,data:StageData){
+  const git=data.git!;const base=new Map(data.base);const identity=digest(attemptId).slice(0,12);let published=false;
+  const full=(relative:string)=>git.prefix?git.prefix+'/'+relative:relative;
+  const relativePaths=(paths:string[])=>[...new Set(paths.filter(Boolean))].map(file=>{
+    if(git.prefix&&!file.startsWith(git.prefix+'/'))throw new Error('工作树含选定工作目录之外的改动，草稿已保留');
+    const relative=git.prefix?file.slice(git.prefix.length+1):file;
+    if(path.isAbsolute(relative)||relative.split('/').some(part=>part==='..'||part.toLowerCase()==='.git'))throw new Error('工作树路径无效');
+    return relative;
+  }).filter(file=>!file.split('/').some(part=>IGNORED_STAGE_DIRS.has(part.toLowerCase())));
+  const commands=[['diff',git.baseCommit,'--name-only','-z','--no-ext-diff','--no-textconv'],['ls-files','--others','--exclude-standard','-z']];
+  const paths=()=>relativePaths(commands.flatMap(args=>gitSync(data,git.worktreePath,args).toString().split('\0')));
+  const pathsAsync=async()=>relativePaths((await Promise.all(commands.map(args=>gitAsync(data,git.worktreePath,args)))).flatMap(value=>value.toString().split('\0')));
+  const baseline=(relative:string):string|null=>{
+    if(base.has(relative)){const value=base.get(relative)!;return value==='deleted'?null:value;}
+    try{
+      const blob=gitSync(data,git.repoRoot,['show',git.baseCommit+':'+full(relative)]);
+      const mode=gitSync(data,git.repoRoot,['ls-tree',git.baseCommit,'--',full(relative)]).toString();
+      return mode.startsWith('120000')?'link:'+blob.toString():digest(blob);
+    }catch{return null;}
+  };
+  const baselineAsync=async(relative:string):Promise<string|null>=>{
+    if(base.has(relative))return base.get(relative)==='deleted'?null:base.get(relative)!;
+    try{
+      const [blob,mode]=await Promise.all([gitAsync(data,git.repoRoot,['show',git.baseCommit+':'+full(relative)]),
+        gitAsync(data,git.repoRoot,['ls-tree',git.baseCommit,'--',full(relative)])]);
+      return mode.toString().startsWith('120000')?'link:'+blob.toString():digest(blob);
+    }catch{return null;}
+  };
+  const publishFile=(relative:string,expected:string|null,version:string|null)=>{
+    if(version===expected)return null;
+    if(version==='special')throw new Error('工作树含特殊文件：'+relative);
+    if(version!==null){
+      const copy=publishStageEntry(data.root,data.cwd,relative,expected,version,data.writer,identity);
+      recordWorkMateFileChange(db,data.root,relative,copy);return copy;
+    }
+    if(!safeParent(data.root,relative,false))return null;
+    const target=path.join(data.root,relative),actual=entryVersion(target);
+    if(actual===null)return null;
+    if(actual!==expected)return{path:relative,conflict:false,deletionConflict:true};
+    fs.unlinkSync(target);return{path:relative,conflict:false,removed:true};
+  };
+  const retain=()=>{
+    if(!fs.existsSync(data.cwd))return false;
+    try{if(!paths().some(relative=>entryVersion(path.join(data.cwd,relative))!==baseline(relative)))return false;}catch{}
+    try{db.setSetting('workmate.stage-error:'+attemptId,true);}catch{}return true;
+  };
+  const forget=()=>db.sqlite.prepare('DELETE FROM v2_settings WHERE key=?').run('workmate.stage:'+attemptId);
+  return{
+    cwd:data.cwd,root:data.root,
+    publish(){const output=[];for(const relative of paths()){
+      const value=publishFile(relative,baseline(relative),entryVersion(path.join(data.cwd,relative)));if(value)output.push(value);
+    }published=true;return output;},
+    async publishAsync(){const output=[];for(const relative of await pathsAsync()){
+      const value=publishFile(relative,await baselineAsync(relative),await entryVersionAsync(path.join(data.cwd,relative)));if(value)output.push(value);
+      await yieldEventLoop();
+    }published=true;return output;},
+    retainDraft:retain,
+    async retainDraftAsync(){
+      if(!fs.existsSync(data.cwd))return false;
+      try{let changed=false;for(const relative of await pathsAsync())if(await entryVersionAsync(path.join(data.cwd,relative))!==await baselineAsync(relative)){changed=true;break;}
+        if(!changed)return false;
+      }catch{}
+      try{db.setSetting('workmate.stage-error:'+attemptId,true);}catch{}return true;
+    },
+    markFailed(){db.setSetting('workmate.stage-error:'+attemptId,true);},
+    clear(){if(!published&&retain())return;gitSync(data,git.repoRoot,['worktree','remove','--force',git.worktreePath]);gitSync(data,git.repoRoot,['branch','-D','--',git.branch]);forget();},
+    async clearAsync(){if(!published&&await this.retainDraftAsync())return;await gitAsync(data,git.repoRoot,['worktree','remove','--force',git.worktreePath]);await gitAsync(data,git.repoRoot,['branch','-D','--',git.branch]);forget();}
+  };
 }

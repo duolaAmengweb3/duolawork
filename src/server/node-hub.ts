@@ -75,6 +75,7 @@ export class ExecutionNodeHub {
   private readonly liveSockets = new Map<string, LiveNodeSocket>();
   private readonly pendingRpcs = new Map<string, PendingRpc>();
   private readonly activeTurns = new Map<string, ActiveNodeTurn>();
+  private readonly bindingApprovals = new Map<string, {nodeId:string;onApproval:NonNullable<SessionBindingInput['onApproval']>;approvalCalls:Set<string>}>();
   private readonly keepaliveAcks = new Map<
     string,
     { revision: number; prefs: CompanionKeepalivePrefs; ackedAt: string }
@@ -744,15 +745,15 @@ export class ExecutionNodeHub {
     if (type === 'turn.approval_request') {
       const callId = String(msg.callId ?? '');
       const attemptId = String(msg.attemptId ?? '');
-      const turn = this.activeTurns.get(attemptId);
+      const turn = this.activeTurns.get(attemptId) ?? this.bindingApprovals.get(attemptId);
       if (!callId || !turn?.onApproval || turn.nodeId !== nodeId || !live.supportsTurnControls) return;
       if (turn.approvalCalls.has(callId)) return;
       const request = msg.request;
-      if (!['command', 'file_change', 'permission', 'secret'].includes(request?.kind) ||
+      if (!['command', 'file_change', 'permission', 'secret', 'mcp_connection'].includes(request?.kind) ||
         typeof request.title !== 'string' || typeof request.summary !== 'string' || !Array.isArray(request.options)) return;
       turn.approvalCalls.add(callId);
       const value = await turn.onApproval(request).catch(() => null);
-      if (this.liveSockets.get(nodeId)?.ws === ws && this.activeTurns.get(attemptId) === turn) {
+      if (this.liveSockets.get(nodeId)?.ws === ws && (this.activeTurns.get(attemptId) ?? this.bindingApprovals.get(attemptId)) === turn) {
         this.sendFrame(ws, { type: 'turn.approval_response', attemptId, callId, value });
       }
       return;
@@ -909,14 +910,18 @@ export class ExecutionNodeHub {
 
   public async ensureSession(nodeId: string, input: SessionBindingInput): Promise<EnsuredSession> {
     const live = this.liveSockets.get(nodeId);
-    if (input.permissionMode && input.permissionMode !== 'full_access' && !live?.supportsTurnControls) {
+    if ((input.readOnly || input.workspaceOnly || input.permissionMode && input.permissionMode !== 'full_access') && !live?.supportsTurnControls) {
       throw new Error('执行节点需要更新后才能使用所选权限档位');
     }
-    return this.sendRpc<EnsuredSession>(
+    const attemptId = input.attemptId;
+    if (attemptId && input.onApproval && live?.supportsTurnControls) this.bindingApprovals.set(attemptId,
+      {nodeId,onApproval:input.onApproval,approvalCalls:new Set()});
+    try { return await this.sendRpc<EnsuredSession>(
       nodeId,
       'session.ensure',
       {
         attemptId: input.attemptId,
+        approvalsEnabled: Boolean(attemptId && input.onApproval && live?.supportsTurnControls),
         member: {
           id: input.member.id,
           name: input.member.name,
@@ -939,8 +944,13 @@ export class ExecutionNodeHub {
         dynamicTools: (input.dynamicTools ?? []).filter(tool => live?.supportsTurnControls || tool.name !== 'user_secret_request'),
         mcpServers: input.mcpServers ?? []
       },
-      45_000
-    );
+      input.onApproval && live?.supportsTurnControls ? 660_000 : 45_000
+    ); } finally {
+      if (attemptId) {
+        this.bindingApprovals.delete(attemptId);
+        if (live) this.sendFrame(live.ws,{type:'turn.cancel_approvals',attemptId});
+      }
+    }
   }
 
   public runTurn(

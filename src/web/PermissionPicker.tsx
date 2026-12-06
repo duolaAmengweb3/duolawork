@@ -9,6 +9,7 @@ export function PermissionPicker({ value, member, onChange, global }: {
   const { L } = useI18n();
   const labels = {
     full_access: L('全自动', 'Full access'),
+    auto_accept_edits: L('自动编辑，命令先确认', 'Auto edits, ask before commands'),
     approval_required: L('关键操作先问我', 'Ask before key actions'),
     read_only: L('只读', 'Read only')
   };

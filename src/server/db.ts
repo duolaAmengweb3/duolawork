@@ -597,10 +597,29 @@ export class DuolaWorkDatabase {
       ['forked_from_thread_id', 'TEXT'],
       ['forked_from_message_id', 'TEXT'],
       ['queue_paused_reason', 'TEXT']
+      ,['workspace_strategy', "TEXT NOT NULL DEFAULT 'root'"]
+      ,['worktree_path', 'TEXT']
+      ,['branch_name', 'TEXT']
+      ,['base_ref', 'TEXT']
+      ,['interaction_mode', "TEXT NOT NULL DEFAULT 'default'"]
     ]) {
       if (!threadCols.some(column => column.name === name)) this.sqlite.exec(`ALTER TABLE v2_threads ADD COLUMN ${name} ${definition}`);
     }
     const memberCols = this.sqlite.prepare(`PRAGMA table_info(v2_members)`).all() as Array<{ name: string }>;
+    this.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS v2_thread_pull_requests (
+        id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        repository TEXT NOT NULL, number INTEGER NOT NULL, url TEXT NOT NULL, last_known_state TEXT,
+        last_head_sha TEXT, watch_until TEXT NOT NULL DEFAULT 'off', last_checked_at TEXT,
+        last_comment_cursor TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE(thread_id, repository, number)
+      );
+      CREATE TABLE IF NOT EXISTS v2_thread_issues (
+        id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        repository TEXT NOT NULL, number INTEGER NOT NULL, url TEXT NOT NULL, title TEXT,
+        last_known_state TEXT, created_at TEXT NOT NULL, UNIQUE(thread_id, repository, number)
+      );
+    `);
     if (!memberCols.some((c) => c.name === 'node_id')) {
       this.sqlite.exec(`ALTER TABLE v2_members ADD COLUMN node_id TEXT`);
     }
@@ -623,6 +642,7 @@ export class DuolaWorkDatabase {
       this.sqlite.exec(`ALTER TABLE v2_handoff_cursors ADD COLUMN delivered_revisions_json TEXT`);
     }
     const msgCols = this.sqlite.prepare(`PRAGMA table_info(v2_thread_messages)`).all() as Array<{ name: string }>;
+    if (!msgCols.some(column => column.name === 'plan_json')) this.sqlite.exec('ALTER TABLE v2_thread_messages ADD COLUMN plan_json TEXT');
     if (!msgCols.some((c) => c.name === 'tool_trace_json')) {
       this.sqlite.exec(`ALTER TABLE v2_thread_messages ADD COLUMN tool_trace_json TEXT`);
     }

@@ -28,6 +28,11 @@ import { ThreadQueue, threadControlError } from './thread-queue.js';
 import { TurnApprovals } from './turn-approvals.js';
 import { SECRET_REQUEST_TOOL } from './drivers/turn-secrets.js';
 import type { PreviewWorkspace } from './preview-workspace.js';
+import { ensureWorkspaceProject, getProject } from './projects.js';
+import { gitPull, discoverGitWorkspace } from './git-workspace.js';
+import type { WorktreeManager } from './worktrees.js';
+import { DEVELOPMENT_TOOLS, DEVELOPMENT_TOOL_NAMES, type DevelopmentTools } from './development-tools.js';
+import { SUBMIT_PLAN_TOOL, PLAN_INSTRUCTIONS, normalizePlan, parsePlanReply, planMarkdown } from './plans.js';
 import { getWorkMateStage, stageWorkMateWorkspace, stageWorkMateWorkspaceAsync, workMateFilesNote, readWorkMateFile, writeWorkMateFile } from './workmate-workspace.js';
 import {
   isExcludedClaudeVps,
@@ -38,6 +43,7 @@ import {
   type ClarificationQuestionItem,
   type HandoffNoticeMeta,
   type PermissionMode,
+  type PlanProposal,
   type ScopedTurnClaims,
   type ThreadMessageRecord,
   type ThreadRecord,
@@ -141,6 +147,8 @@ export class ThreadEngine {
   private activityRevision = 0;
   public space?: SpaceStore;
   public preview?: PreviewWorkspace;
+  public development?: DevelopmentTools;
+  public onWorkspaceCreated?: (thread: ThreadRecord) => void;
   private readonly inflightClientRequests = new Map<
     string,
     Promise<{
@@ -159,7 +167,8 @@ export class ThreadEngine {
     private readonly artifacts: ArtifactStore,
     private readonly handoff: HandoffEngine,
     private readonly sandbox: AuthSandbox,
-    private readonly registry: DriverRegistry
+    private readonly registry: DriverRegistry,
+    private readonly worktrees?: WorktreeManager
   ) {
     this.queue = new ThreadQueue(db, this);
     this.approvals = new TurnApprovals(db, (type, approval) => this.emit({ type, threadId: approval.threadId, payload: approval }));
@@ -219,6 +228,11 @@ export class ThreadEngine {
     projectId?: string;
     workspacePath?: string | null;
     workspaceNodeId?: string | null;
+    workspaceStrategy?: ThreadRecord['workspaceStrategy'];
+    worktreePath?: string | null;
+    branchName?: string | null;
+    baseRef?: string | null;
+    interactionMode?: ThreadRecord['interactionMode'];
     permissionMode?: PermissionMode;
     forkedFrom?: { threadId: string; messageId: string };
     initialDocTitle?: string;
@@ -241,8 +255,9 @@ export class ThreadEngine {
           `INSERT INTO v2_threads (
             id, project_id, workspace_path, title, active_owner_member_id,
             bound_artifact_id, status, created_at, updated_at, workspace_node_id,
-            permission_mode, forked_from_thread_id, forked_from_message_id
-          ) VALUES (?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?, ?, ?, ?)`
+            permission_mode, forked_from_thread_id, forked_from_message_id,
+            workspace_strategy, worktree_path, branch_name, base_ref, interaction_mode
+          ) VALUES (?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           threadId,
@@ -256,7 +271,9 @@ export class ThreadEngine {
           input.workspaceNodeId ?? null,
           input.permissionMode ?? this.defaultPermissionMode(),
           input.forkedFrom?.threadId ?? null,
-          input.forkedFrom?.messageId ?? null
+          input.forkedFrom?.messageId ?? null,
+          input.workspaceStrategy ?? 'root', input.worktreePath ?? null, input.branchName ?? null,
+          input.baseRef ?? null, input.interactionMode ?? 'default'
         );
 
       if (input.initialDocTitle !== undefined || input.initialDocContent !== undefined) {
@@ -276,6 +293,8 @@ export class ThreadEngine {
       }
 
       const created = this.getThread(threadId)!;
+      const model=getProject(this.db,created.projectId)?.defaultModel;
+      if(model)this.db.setSetting('inference:'+JSON.stringify([threadId,created.activeOwnerMemberId]),model);
       if (!input.forkedFrom) this.emit({ type: 'thread.created', threadId, payload: created });
       return created;
     });
@@ -284,6 +303,117 @@ export class ThreadEngine {
   public defaultPermissionMode(): PermissionMode {
     const stored = this.db.getSetting<unknown>('default_permission_mode', 'full_access');
     return isPermissionMode(stored) ? stored : 'full_access';
+  }
+
+  public async createWorkspaceThread(input: Parameters<ThreadEngine['createThread']>[0] & {
+    branch?: string; startFromOrigin?: boolean;
+  }) {
+    const project = input.projectId ? getProject(this.db, input.projectId) : null;
+    const workspacePath = input.workspacePath ?? project?.workspaceRoot ?? null;
+    const strategy = input.workspaceStrategy ?? (project?.defaultEnvMode === 'worktree' ? 'worktree' : 'root');
+    if (!this.db.getMember(input.activeOwnerMemberId) || isExcludedClaudeVps(this.db.getMember(input.activeOwnerMemberId)!)) {
+      throw threadControlError(400, '请选择可用的成员');
+    }
+    if (strategy === 'root') {
+      if(project?.autoPull&&workspacePath&&!input.workspaceNodeId)await gitPull(workspacePath);
+      return this.createThread({ ...input, workspacePath, workspaceStrategy: strategy });
+    }
+    if (input.workspaceNodeId) throw threadControlError(409, '请在工作区所在电脑创建工作树');
+    const root = await discoverGitWorkspace(workspacePath);
+    if (!root || !this.worktrees) throw threadControlError(409, '请先选择一个 Git 项目');
+    const projectId = project?.id && project.id !== 'default' ? project.id : ensureWorkspaceProject(this.db, root).id;
+    if (strategy === 'existing_worktree') {
+      const selected = (await this.worktrees.list(root)).find(item => path.resolve(item.path) === path.resolve(workspacePath!));
+      if (!selected || selected.bare) throw threadControlError(400, '请选择已存在的工作树目录');
+      return this.createThread({ ...input, projectId, workspaceStrategy: strategy, workspacePath: selected.path,
+        worktreePath: selected.path, branchName: selected.branch, baseRef: selected.head });
+    }
+    const created = await this.worktrees.createThreadWorktree({ repoPath: root, projectId,
+      branch: input.branch || 'dw/' + randomUUID().slice(0, 10), baseRef: input.baseRef ?? undefined,
+      startFromOrigin: input.startFromOrigin ?? project?.startFromOrigin ?? true });
+    const thread = this.createThread({ ...input, projectId, workspaceStrategy: 'worktree', workspacePath: created.worktreePath,
+      worktreePath: created.worktreePath, branchName: created.branchName, baseRef: created.baseRef });
+    this.onWorkspaceCreated?.(thread);
+    return thread;
+  }
+
+  public async worktreeStatus(threadId: string) {
+    const thread = this.getThread(threadId);
+    if (!thread) throw threadControlError(404, '对话不存在');
+    const root = await discoverGitWorkspace(thread.workspacePath);
+    const worktrees = root && this.worktrees ? await this.worktrees.list(root) : [];
+    return { thread, isRepo: Boolean(root), worktrees, current: worktrees.find(item => path.resolve(item.path) === root) };
+  }
+
+  public async selectWorktree(threadId: string, selectedPath: unknown) {
+    const original = this.getThread(threadId);
+    if (!original || original.status !== 'active') throw threadControlError(404, '对话不存在');
+    if (original.workspaceNodeId || this.activeTurnMessage(threadId)) throw threadControlError(409, '请等待当前回合结束后切换本机工作树');
+    const status = await this.worktreeStatus(threadId);
+    const selected = typeof selectedPath === 'string' && status.worktrees.find(item => path.resolve(item.path) === path.resolve(selectedPath));
+    if (!selected || selected.bare) throw threadControlError(400, '请选择此项目已有的工作树');
+    if (this.activeTurnMessage(threadId) || this.getThread(threadId)?.workspacePath !== original.workspacePath) throw threadControlError(409, '对话状态已变化，请刷新后重试');
+    this.db.sqlite.prepare("UPDATE v2_threads SET workspace_path=?,worktree_path=?,workspace_strategy='existing_worktree',branch_name=?,base_ref=?,updated_at=? WHERE id=?")
+      .run(selected.path,selected.path,selected.branch,selected.head,new Date().toISOString(),threadId);
+    const thread=this.getThread(threadId)!;
+    this.emit({type:'thread.updated',threadId,payload:thread});
+    return {thread};
+  }
+
+  public approvePlan(threadId:string,input:{messageId:string;memberId?:string;answers?:Record<string,unknown>}) {
+    const message=this.getMessage(input.messageId);let thread=this.getThread(threadId);
+    if(!thread||thread.status!=='active'||!message||message.threadId!==threadId||message.turnStatus!=='completed'||!message.plan) {
+      throw threadControlError(400,'请选择已完成的方案');
+    }
+    let plan=message.plan;
+    if(!plan.approvedAt){
+      if(thread.interactionMode!=='plan')throw threadControlError(409,'请先切回方案模式再批准此方案');
+      if(this.activeTurnMessage(threadId))throw threadControlError(409,'请等待当前调研结束后批准');
+      if(thread.permissionMode==='read_only')throw threadControlError(409,'请先选择允许执行的权限档位');
+      const member=this.db.getMember(input.memberId||thread.activeOwnerMemberId);
+      if(!member||isExcludedClaudeVps(member)||!supportsMemberPermissionMode(member,thread.permissionMode??'full_access'))throw threadControlError(409,'所选执行成员不可用');
+      const answers:Record<string,string>={};
+      for(const question of plan.questions){
+        const answer=input.answers?.[question.id];
+        if(typeof answer!=='string'||!answer.trim()||answer.length>2000)throw threadControlError(400,'请先回答方案中的待确认问题');
+        answers[question.id]=redactSecrets(answer.trim(),2000);
+      }
+      plan={...plan,approvedAt:new Date().toISOString(),executionMemberId:member.id,answers};
+      const approved=plan;
+      this.db.inTransaction(()=>{
+        const current=this.getMessage(message.id);
+        if(current?.plan?.approvedAt){plan=current.plan;return;}
+        if(member.id!==thread!.activeOwnerMemberId)this.switchOwner(threadId,member.id);
+        this.db.sqlite.prepare('UPDATE v2_thread_messages SET plan_json=? WHERE id=?').run(JSON.stringify(approved),message.id);
+        this.db.sqlite.prepare("UPDATE v2_threads SET interaction_mode='default',updated_at=? WHERE id=? AND interaction_mode='plan'").run(approved.approvedAt!,threadId);
+      });
+      thread=this.getThread(threadId)!;
+      this.emit({type:'thread.updated',threadId,payload:thread});
+      this.emit({type:'thread.message_updated',threadId,payload:this.getMessage(message.id)});
+    }
+    const answers=Object.entries(plan.answers??{}).map(([id,answer])=>`${plan.questions.find(question=>question.id===id)?.question??id}：${answer}`).join('\n');
+    return this.sendUserMessage({threadId,body:'请开始执行已批准的方案。'+(answers?'\n用户已确认：\n'+answers:''),
+      receiptMemberId:plan.executionMemberId,idempotencyKey:'plan:'+message.id});
+  }
+
+  public async handoffWorktree(threadId: string, input: { branch: string; baseRef?: string; startFromOrigin?: boolean }, allowCurrentTurn = false) {
+    const original = this.getThread(threadId);
+    if (!original) throw threadControlError(404, '对话不存在');
+    if (original.workspaceNodeId) throw threadControlError(409, '请在工作区所在电脑创建工作树');
+    if (this.activeTurnMessage(threadId) && !allowCurrentTurn) throw threadControlError(409, '请等待当前回合结束后切换工作树');
+    const root = await discoverGitWorkspace(getProject(this.db, original.projectId)?.workspaceRoot ?? original.workspacePath);
+    if (!root || !this.worktrees) throw threadControlError(409, '此对话未绑定 Git 项目');
+    const result = await this.worktrees.createThreadWorktree({ ...input, repoPath: root, projectId: original.projectId });
+    const latest = this.getThread(threadId);
+    if (!latest || latest.workspacePath !== original.workspacePath || latest.status !== 'active' ||
+        (!allowCurrentTurn && this.activeTurnMessage(threadId))) throw threadControlError(409, '对话状态已变化，请刷新后选择已创建的工作树');
+    this.db.sqlite.prepare(`UPDATE v2_threads SET workspace_path=?, worktree_path=?, workspace_strategy='worktree',
+      branch_name=?, base_ref=?, updated_at=? WHERE id=?`).run(result.worktreePath, result.worktreePath,
+        result.branchName, result.baseRef, new Date().toISOString(), threadId);
+    const thread = this.getThread(threadId)!;
+    this.onWorkspaceCreated?.(thread);
+    this.emit({ type: 'thread.updated', threadId, payload: thread });
+    return { ...result, thread, effectiveFrom: this.activeTurnMessage(threadId) ? 'next_turn' : 'now' };
   }
 
   public forkThread(threadId: string, input: { upToMessageId: string; title?: string; switchMemberId?: string }) {
@@ -336,6 +466,21 @@ export class ThreadEngine {
       }
       return created;
     });
+    const member=this.db.getMember(fork.activeOwnerMemberId);
+    const cursor=this.handoff.getCursor(threadId,fork.activeOwnerMemberId);
+    const latest=this.db.sqlite.prepare("SELECT MAX(seq) AS seq FROM v2_thread_messages WHERE thread_id=? AND author_kind IN ('user','agent')").get(threadId)?.seq;
+    const attempt=this.db.sqlite.prepare("SELECT native_turn_id FROM v2_dispatch_attempts WHERE target_id=? AND status='succeeded' ORDER BY dispatched_at DESC LIMIT 1").get(cutoff.id);
+    const kind=member&&resolveEffectiveDriverKind(member);
+    const latestSafe=Number(latest)===cutoff.seq&&!this.activeTurnMessage(threadId)&&cursor?.lastSeenSeq===cutoff.seq;
+    if(cursor?.nativeSessionId&&member&&fork.workspacePath===original.workspacePath&&
+       (kind==='codex-app-server'&&(latestSafe||attempt?.native_turn_id)||kind==='claude-cli'&&latestSafe)){
+      const metadata={...cursor.bridgeMeta,duolaworkWorkspace:fork.workspacePath,
+        ...(kind==='claude-cli'?{claudeForkFromSession:cursor.nativeSessionId,claudeSessionInitialized:true}:
+          {codexForkFromSession:cursor.nativeSessionId,...(attempt?.native_turn_id?{codexForkLastTurnId:String(attempt.native_turn_id)}:{})})};
+      const nativeId=kind==='claude-cli'?randomUUID():cursor.nativeSessionId;
+      const revisions=Object.fromEntries(this.listMessages(fork.id).map(message=>[message.id,computeMessageRevision(message)]));
+      this.handoff.confirmHandoffDelivered(fork.id,member.id,cutoff.seq,nativeId,metadata,revisions,cursor.contextEpoch);
+    }
     this.emit({ type: 'thread.created', threadId: fork.id, payload: fork });
     return fork;
   }
@@ -532,10 +677,14 @@ export class ThreadEngine {
       status?: 'active' | 'archived';
       pinned?: boolean;
       permissionMode?: PermissionMode;
+      interactionMode?: ThreadRecord['interactionMode'];
     }
   ): ThreadRecord {
     const existing = this.getThread(threadId);
     if (!existing) throw new Error(`对话不存在: ${threadId}`);
+    if (patch.interactionMode !== undefined && patch.interactionMode !== existing.interactionMode && this.activeTurnMessage(threadId)) {
+      throw threadControlError(409,'请等待当前回合结束后切换方案模式');
+    }
 
     const nextTitle =
       typeof patch.title === 'string' && patch.title.trim()
@@ -568,11 +717,12 @@ export class ThreadEngine {
     this.db.sqlite
       .prepare(
         `UPDATE v2_threads
-         SET title = ?, workspace_path = ?, workspace_node_id = ?, status = ?, pinned_at = ?, permission_mode = ?, updated_at = ?, project_id = ?
+         SET title = ?, workspace_path = ?, workspace_node_id = ?, status = ?, pinned_at = ?, permission_mode = ?, updated_at = ?, project_id = ?, interaction_mode = ?
          WHERE id = ?`
       )
       .run(nextTitle, nextWorkspace, nextWorkspaceNodeId, nextStatus, nextPinnedAt,
-        patch.permissionMode ?? existing.permissionMode ?? 'full_access', now, projectId, threadId);
+        patch.permissionMode ?? existing.permissionMode ?? 'full_access', now, projectId,
+        patch.interactionMode ?? existing.interactionMode ?? 'default', threadId);
 
     const updated = this.getThread(threadId)!;
     this.emit({ type: 'thread.updated', threadId, payload: updated });
@@ -944,7 +1094,9 @@ export class ThreadEngine {
     if (!supportsMemberPermissionMode(targetMember, permissionMode)) {
       throw threadControlError(409, '当前成员不支持所选权限，请切换权限档位或成员');
     }
-    const readOnly = permissionMode === 'read_only';
+    const readOnly = permissionMode === 'read_only' || thread.interactionMode === 'plan';
+    const planning = thread.interactionMode === 'plan';
+    if(planning&&!supportsMemberPermissionMode(targetMember,'read_only'))throw threadControlError(409,'当前成员暂不支持只读调研，请先切换编程成员');
 
     const cleanBody = input.body.trim();
     if (!cleanBody) throw new Error('消息内容不能为空');
@@ -1147,6 +1299,7 @@ export class ThreadEngine {
     let live: { activity: TurnActivity; tools: ToolTraceItem[] } | null = null;
     let activePacket: BuiltHandoffPacket | null = null;
     let toolClarificationCard: ClarificationCardData | null = null;
+    let proposedPlan: PlanProposal | null = null;
     let staging: Awaited<ReturnType<typeof stageWorkMateWorkspaceAsync>> = null;
     let keepStaging = false;
     try {
@@ -1202,7 +1355,8 @@ export class ThreadEngine {
       const stagedRoot = !readOnly && !observing && (remoteRevision || ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind))
         ? this.stageWorkMatePath?.(thread.id, { force: revising }) : null;
       if (stagedRoot) {
-        staging = await stageWorkMateWorkspaceAsync(this.db, attemptId, stagedRoot, thread.title);
+        staging = await stageWorkMateWorkspaceAsync(this.db, attemptId, stagedRoot, thread.title, undefined,
+          {worktrees:this.worktrees,projectId:thread.projectId});
       }
       const afterStageMsg = this.getMessage(placeholderAgentMsg.id);
       if (afterStageMsg?.turnStatus === 'canceled') {
@@ -1247,7 +1401,8 @@ export class ThreadEngine {
         if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径修订，完成后工作台会发布变更。';
         const parts: string[] = [];
         const sync = needsProtocolSync || full;
-        if (readOnly) parts.push('本对话为只读模式。仅阅读和分析，不执行修改或派单，不输出操作标签。');
+        if (planning) parts.push(PLAN_INSTRUCTIONS);
+        else if (readOnly) parts.push('本对话为只读模式。仅阅读和分析，不执行修改或派单，不输出操作标签。');
         else if (sync) parts.push(protocolBrief);
         if (targetMember.driverKind === 'remote-bridge') parts.push('严禁调用旧版 Agent Hub (1.9.6) 的 schedule / board_task；通过 DuolaWork 派单。');
         if (stateBlocks.members && shouldShare('members', full)) parts.push('[成员] ' + stateBlocks.members);
@@ -1290,9 +1445,9 @@ export class ThreadEngine {
       const interactive = !input.isTaskReceipt && !input.workMate;
       const userCanEnterSecret = interactive && !readOnly &&
         ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(effectiveDriverKind);
-      const dynamicTools = readOnly ? [] : observing || revising
+      const dynamicTools = readOnly ? planning ? [SUBMIT_PLAN_TOOL] : [] : observing || revising
         ? workMateTools.filter(tool => tool.name === 'workmate_file_read' || tool.name === 'workmate_material_read')
-        : this.buildThreadOwnerTools().filter(tool => !input.isTaskReceipt || !THREAD_TASK_TOOL_NAMES.has(tool.name));
+        : this.buildThreadOwnerTools(thread).filter(tool => !input.isTaskReceipt || !THREAD_TASK_TOOL_NAMES.has(tool.name));
       if (userCanEnterSecret) dynamicTools.push(SECRET_REQUEST_TOOL);
       const previewTools = interactive && !readOnly ? this.preview?.tools(thread.id) ?? [] : [];
       dynamicTools.push(...previewTools);
@@ -1370,9 +1525,12 @@ export class ThreadEngine {
         member: targetMember,
         scopeKey: `thread:${thread.id}:${targetMember.id}`,
         cwd: staging?.cwd ?? cwd,
-        existingNativeSessionId: observing || revising || staging ? null : cursor?.nativeSessionId ?? null,
+        existingNativeSessionId: observing || revising || staging ||
+          (thread.worktreePath && existingBridgeMeta?.duolaworkWorkspace !== thread.workspacePath) ||
+          (existingBridgeMeta?.duolaworkWorkspace !== undefined && existingBridgeMeta.duolaworkWorkspace !== thread.workspacePath)
+          ? null : cursor?.nativeSessionId ?? null,
         existingBridgeMeta: observing || revising || staging ? null : existingBridgeMeta,
-        readOnly: observing,
+        readOnly: observing || readOnly,
         workspaceOnly: revising,
         baseArtifactId: pinnedArtifactId,
         baseArtifactVersion: pinnedArtifactVersion,
@@ -1394,7 +1552,8 @@ export class ThreadEngine {
         permissionMode,
         ...(humanTurn ? {
           onApproval: (request: import('../shared/types.js').TurnApprovalRequest) =>
-            (request.kind === 'secret' ? userCanEnterSecret : request.kind === 'mcp_connection' || permissionMode === 'approval_required')
+            (request.kind === 'secret' ? userCanEnterSecret : request.kind === 'mcp_connection' ||
+              permissionMode === 'approval_required' || permissionMode === 'auto_accept_edits')
               ? this.approvals.request({ threadId: thread.id, attemptId, messageId: placeholderAgentMsg.id }, request)
               : Promise.resolve(null),
           cancelApprovals: () => this.approvals.cancelAttempt(attemptId)
@@ -1402,7 +1561,18 @@ export class ThreadEngine {
         dynamicTools,
         ...(turnImages.length > 0 ? { images: turnImages } : {}),
         onToolCall: async (toolName, args, _toolAttemptId, approve) => {
+          if(toolName==='submit_plan'){
+            if(!planning||this.getMessage(placeholderAgentMsg.id)?.turnStatus!=='running')throw new Error('当前回合不可提交方案');
+            proposedPlan=normalizePlan(args);
+            return{ok:true,status:'awaiting_user_approval',note:'方案已保存，等待用户回答问题并批准后执行，请结束本轮。'};
+          }
           if (readOnly) throw new Error('只读回合禁止更改会话或外部资源');
+          if (DEVELOPMENT_TOOL_NAMES.has(toolName)) {
+            if (!this.development || !dynamicTools.some(tool => tool.name === toolName)) throw new Error('当前回合没有项目工具权限');
+            return this.development.tool(thread.id, toolName, args, permissionMode, approve,
+              () => this.getMessage(placeholderAgentMsg.id)?.turnStatus === 'running' &&
+                (this.getThread(thread.id)?.permissionMode ?? 'full_access') === permissionMode);
+          }
           if (toolName.startsWith('preview_')) {
             if (!previewTools.some(tool => tool.name === toolName)) throw new Error('当前回合没有预览浏览器权限');
             return this.preview!.tool(thread.id, toolName, args, permissionMode, approve,
@@ -1506,6 +1676,10 @@ export class ThreadEngine {
         placeholderAgentMsg.id,
         toolClarificationCard
       );
+      if(planning){
+        proposedPlan ||= parsePlanReply(cleanedBody);
+        if(proposedPlan)cleanedBody=planMarkdown(proposedPlan);
+      }
       if (remoteRevision) cleanedBody = this.applyRemoteRevision(cleanedBody, staging, targetMember.name);
       let published: ReturnType<NonNullable<typeof staging>['publish']> = [];
       if (staging && this.getMessage(placeholderAgentMsg.id)?.turnStatus !== 'canceled') {
@@ -1526,7 +1700,7 @@ export class ThreadEngine {
       this.db.sqlite
         .prepare(
           `UPDATE v2_thread_messages
-           SET body = ?, turn_status = 'completed', usage_json = ?, tool_trace_json = ?, updated_at = ?,
+           SET body = ?, turn_status = 'completed', usage_json = ?, tool_trace_json = ?, updated_at = ?, plan_json = ?,
                inline_actions_applied = CASE WHEN ? THEN 1 ELSE inline_actions_applied END
            WHERE id = ? AND turn_status != 'canceled'`
         )
@@ -1535,6 +1709,7 @@ export class ThreadEngine {
           JSON.stringify(attempt.usage),
           settledToolTrace.length > 0 ? JSON.stringify(settledToolTrace) : null,
           now,
+          proposedPlan ? JSON.stringify(proposedPlan) : null,
           Number(observing || revising),
           placeholderAgentMsg.id
         );
@@ -1552,7 +1727,7 @@ export class ThreadEngine {
           targetMember.id,
           placeholderAgentMsg.seq,
           result.nativeSessionId,
-          { ...(result.bridgeMeta ?? existingBridgeMeta), duolaworkPromptState: stateSignatures },
+          { ...(result.bridgeMeta ?? existingBridgeMeta), duolaworkPromptState: stateSignatures, duolaworkWorkspace: thread.workspacePath },
           deliveredRevisionsPatch,
           protocolVersion
         );
@@ -2593,8 +2768,9 @@ export class ThreadEngine {
     return [raw.replace(/<duolawork_watch>[\s\S]*?<\/duolawork_watch>/gi, '').trim(), ...receipts].filter(Boolean).join('\n\n');
   }
 
-  private buildThreadOwnerTools(): DynamicToolDefinition[] {
+  private buildThreadOwnerTools(thread: ThreadRecord): DynamicToolDefinition[] {
     return [
+      ...(thread.workspacePath && !thread.workspaceNodeId ? DEVELOPMENT_TOOLS : []),
       ...workMateTools,
       {
         name: 'artifact_read',
@@ -2835,6 +3011,11 @@ function mapThreadRow(row: Record<string, unknown>): ThreadRecord {
     projectId: String(row.project_id),
     workspacePath: row.workspace_path ? String(row.workspace_path) : null,
     workspaceNodeId: row.workspace_node_id ? String(row.workspace_node_id) : null,
+    workspaceStrategy: (row.workspace_strategy as ThreadRecord['workspaceStrategy']) ?? 'root',
+    worktreePath: row.worktree_path ? String(row.worktree_path) : null,
+    branchName: row.branch_name ? String(row.branch_name) : null,
+    baseRef: row.base_ref ? String(row.base_ref) : null,
+    interactionMode: row.interaction_mode === 'plan' ? 'plan' : 'default',
     title: String(row.title),
     activeOwnerMemberId: String(row.active_owner_member_id),
     permissionMode: isPermissionMode(row.permission_mode) ? row.permission_mode : 'full_access',
@@ -2903,6 +3084,7 @@ function mapMessageRow(row: Record<string, unknown>): ThreadMessageRecord {
     targetMemberId: row.target_member_id ? String(row.target_member_id) : null,
     attemptId: row.attempt_id ? String(row.attempt_id) : null,
     body: String(row.body),
+    plan: row.plan_json ? JSON.parse(String(row.plan_json)) as PlanProposal : null,
     artifactRefs: JSON.parse(String(row.artifact_refs_json || '[]')) as string[],
     toolTrace: row.tool_trace_json
       ? (JSON.parse(String(row.tool_trace_json)) as ToolTraceItem[])
@@ -2922,4 +3104,3 @@ function mapMessageRow(row: Record<string, unknown>): ThreadMessageRecord {
     updatedAt: String(row.updated_at)
   };
 }
-import { ensureWorkspaceProject } from './projects.js';

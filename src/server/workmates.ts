@@ -80,6 +80,8 @@ export class WorkMateEngine {
   }
 
   public workspacePath(threadId: string) {
+    const selected = this.threads.getThread(threadId);
+    if (selected?.worktreePath) return selected.workspacePath;
     return this.threads.getThread(this.mainThreadId(threadId))?.workspacePath ?? null;
   }
 

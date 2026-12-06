@@ -4,6 +4,7 @@ import { PermissionPicker } from './PermissionPicker.js';
 import { useI18n } from './lib/i18n.js';
 import { workMateRequest } from './WorkMatePanel.js';
 import type { AuthSessionRecord, PermissionMode, SettingsTab } from '../shared/types.js';
+const ProjectSettings=React.lazy(()=>import('./ProjectSettings.js'));
 const Notifications = React.lazy(() => import('./SettingsNotifications.js'));
 const Pairing = React.lazy(() => import('./ConnectPhoneModal.js'));
 declare const __DW_NATIVE_SHELL__: boolean;
@@ -49,6 +50,7 @@ export default function SettingsPage({ tab, onTab, close, dark, toggleTheme, bui
               try { const result = await workMateRequest<{ permissionMode: PermissionMode }>('/api/v2/settings/default-permission-mode', 'PATCH', { permissionMode }); setPermission(result.permissionMode); }
               catch (error) { setError((error as Error).message); }
             }}/></div>
+          <React.Suspense fallback={null}><ProjectSettings/></React.Suspense>
           <section><h2>{L('历史归档', 'Archives')}</h2>{archives.length ? archives.map(archive =>
             <button type="button" className="settings-archive" key={archive.id} onClick={() => onArchive(archive.id)}>{archive.name}</button>) : <p>{L('暂无历史归档', 'No archives')}</p>}</section>
           <p className="settings-version" title={buildId}>DuolaWork · {buildId || '4.0'}</p>

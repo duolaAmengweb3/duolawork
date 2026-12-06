@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
+import { DEVELOPMENT_TOOL_NAMES } from '../development-tools.js';
 import { SPACE_AND_DUOLABASE_TOOLS, SPACE_TOOL_NAMES, THREAD_TASK_TOOL_NAMES, redactSecrets,
   type DynamicToolDefinition, type McpHttpServerConfig } from './types.js';
 
@@ -31,7 +32,7 @@ export class ScopedTurnMcp {
     tools?: readonly DynamicToolDefinition[] }): Promise<McpHttpServerConfig | null> {
     const tools = (input.tools ?? []).filter(tool =>
       SPACE_TOOL_NAMES.has(tool.name) || THREAD_TASK_TOOL_NAMES.has(tool.name) || externalTools.has(tool.name) ||
-      tool.name === 'user_secret_request' || tool.name.startsWith('preview_'));
+      tool.name === 'user_secret_request' || tool.name === 'submit_plan' || tool.name.startsWith('preview_') || DEVELOPMENT_TOOL_NAMES.has(tool.name));
     if (!tools.length) return null;
     const port = await this.listen();
     const key = createHash('sha256').update(JSON.stringify([input.memberId, input.scopeKey, input.cwd, tools])).digest('hex');
@@ -140,7 +141,8 @@ export class ScopedTurnMcp {
       } };
       if (msg.method === 'ping') return { ...base, result: {} };
       if (msg.method === 'tools/list') return { ...base, result: {
-        tools: [...route.tools].map(([name, tool]) => ({ name, description: tool.description, inputSchema: tool.inputSchema }))
+        tools: [...route.tools].map(([name, tool]) => ({ name, description: tool.description, inputSchema: tool.inputSchema,
+          ...(name === 'submit_plan' ? {annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}} : {}) }))
       } };
       if (msg.method !== 'tools/call') return { ...base, error: { code: -32601, message: 'Method not found' } };
       const tool = route.tools.get(msg.params?.name);

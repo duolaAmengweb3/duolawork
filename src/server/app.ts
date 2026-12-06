@@ -41,11 +41,17 @@ import { SpaceStore } from './space.js';
 import { TaskEngine } from './tasks-fsm.js';
 import { ThreadEngine } from './threads.js';
 import { WorktreeManager } from './worktrees.js';
+import { PullRequests } from './pull-requests.js';
+import { Issues } from './issues.js';
+import { DevelopmentTools, DEVELOPMENT_TOOL_NAMES } from './development-tools.js';
+import type { GitHubExecutor } from './github-cli.js';
+import { ProjectScripts } from './project-scripts.js';
 import { WorkMateEngine } from './workmates.js';
 import { listLocalWorkspaceDirectories } from './workspace-directories.js';
 import { EMPTY_TURN_REPLY, redactSecrets } from './drivers/types.js';
 import { DesktopNodeTunnels, desktopTunnelConfig } from './desktop-node-tunnels.js';
-import { discoverGitWorkspace, gitWorkspaceStatus, gitWorkspaceDiff, discardGitFile, switchGitBranch } from './git-workspace.js';
+import { discoverGitWorkspace, gitWorkspaceStatus, gitWorkspaceDiff, discardGitFile, switchGitBranch,
+  gitStage, gitCommit, gitPush, gitPull, gitLog } from './git-workspace.js';
 import { PreviewWorkspace, type PreviewNative } from './preview-workspace.js';
 export { normalizePreviewUrl, previewIsLoopback, shareablePreviewUrl } from './preview-workspace.js';
 import {
@@ -73,6 +79,7 @@ export interface BuildInfoMeta {
 }
 
 export interface DuolaWorkAppOptions {
+  githubExecutor?: GitHubExecutor;
   desktopHost?: DesktopHost;
   onDaemonShutdown?: () => void;
   dbPath?: string;
@@ -97,6 +104,7 @@ export interface DuolaWorkAppOptions {
 
 export class DuolaWorkApp {
   public draining = false;
+  private activeControls = 0;
   private readonly startedAt = Date.now();
   private readonly desktopHost?: DesktopHost;
   private readonly onDaemonShutdown?: () => void;
@@ -105,7 +113,7 @@ export class DuolaWorkApp {
     const runningTasks = this.db.sqlite.prepare("SELECT COUNT(*) AS count FROM v2_task_runs WHERE status='running'").get() as { count: number };
     return { pid: process.pid, uptimeMs: Date.now() - this.startedAt, buildId: this.buildInfo.id,
       serverSha256: this.buildInfo.serverSha256, draining: this.draining,
-      activeTurnCount: active.count + runningTasks.count, activeTerminalCount: 0,
+      activeTurnCount: active.count + runningTasks.count + this.activeControls, activeTerminalCount: 0,
       desktopConnected: this.desktopHost?.connected ?? this.desktopClientView.ready,
       theme: this.db.getSetting('ui_theme', 'light'),
       stopOnQuit: this.db.getSetting('desktop.stop_daemon_on_quit', false) };
@@ -125,6 +133,10 @@ export class DuolaWorkApp {
   public readonly handoff: HandoffEngine;
   public readonly registry: DriverRegistry;
   public readonly worktrees: WorktreeManager;
+  public readonly pullRequests: PullRequests;
+  public readonly issues: Issues;
+  public readonly development: DevelopmentTools;
+  public readonly projectScripts: ProjectScripts;
   public readonly threads: ThreadEngine;
   public readonly preview: PreviewWorkspace;
   public readonly tasks: TaskEngine;
@@ -182,17 +194,29 @@ export class DuolaWorkApp {
     this.handoff = new HandoffEngine(this.db);
     this.registry = new DriverRegistry(this.db);
     this.registry.remoteNodeDriver.bindNodeHub(this.nodeHub);
-    this.worktrees = new WorktreeManager(worktreesRoot);
+    this.worktrees = new WorktreeManager(worktreesRoot, options.worktreesRoot ?? path.join(os.homedir(), '.config/agent-hub/worktrees'));
     this.threads = new ThreadEngine(
       this.db,
       this.artifacts,
       this.handoff,
       this.sandbox,
-      this.registry
+      this.registry,
+      this.worktrees
     );
     this.preview = new PreviewWorkspace(this.db, options.previewNative, threadId =>
       this.threads.emit({ type: 'thread.preview_updated', threadId }));
     this.threads.preview = this.preview;
+    this.pullRequests = new PullRequests(this.db, this.threads, options.githubExecutor);
+    this.pullRequests.paused = () => this.draining;
+    this.issues = new Issues(this.db, this.threads, this.pullRequests.run);
+    this.development = new DevelopmentTools(this.threads, this.pullRequests, this.issues);
+    this.threads.development = this.development;
+    this.projectScripts = new ProjectScripts(this.db, this.threads);
+    this.threads.onWorkspaceCreated = thread => this.projectScripts.run(thread, 'create');
+    this.pullRequests.onSettle = threadId => {
+      const thread = this.threads.getThread(threadId);
+      if (thread) this.projectScripts.run(thread, 'settle');
+    };
     this.tasks = new TaskEngine(
       this.db,
       this.artifacts,
@@ -783,6 +807,17 @@ export class DuolaWorkApp {
     args: Record<string, unknown>
   ): Promise<unknown> {
     const step = claims.principalKind === 'task_worker' ? claims.stepId : null;
+    if (DEVELOPMENT_TOOL_NAMES.has(toolName)) {
+      if (claims.principalKind !== 'thread_owner' || claims.toolPolicy === 'none') throw new SandboxForbiddenError('forbidden_project', '仅会话负责人可操作项目');
+      const thread = this.threads.getThread(claims.threadId);
+      if (!thread || thread.interactionMode === 'plan') throw new SandboxForbiddenError('forbidden_project', '方案调研期间不可操作项目');
+      const mode = thread.permissionMode ?? 'full_access';
+      return this.development.tool(thread.id, toolName, args, mode, async request => {
+        const row = this.db.sqlite.prepare('SELECT id FROM v2_thread_messages WHERE attempt_id=? AND thread_id=? AND turn_status=\'running\'').get(claims.attemptId, thread.id);
+        return row ? this.threads.approvals.request({threadId:thread.id,attemptId:claims.attemptId,messageId:String(row.id)},request) : null;
+      }, () => this.threads.activeTurnMessage(thread.id)?.attemptId === claims.attemptId &&
+        this.threads.getThread(thread.id)?.permissionMode === mode);
+    }
     if (toolName.startsWith('workmate_')) {
       if (claims.principalKind !== 'thread_owner') throw new SandboxForbiddenError('forbidden_workmate', '仅会话负责人可控制 Mate');
       if (toolName === 'workmate_context') return this.workmates.familyHistory(claims.threadId, String(args.threadId || ''),
@@ -1373,6 +1408,8 @@ export class DuolaWorkApp {
     }
     this.sseClients.clear();
     this.workmates.close();
+    this.pullRequests.close();
+    await this.projectScripts.close();
     this.desktopHost?.close();
     this.threads.queue.close();
     this.threads.approvals.close();
@@ -1451,6 +1488,7 @@ export class DuolaWorkApp {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = url.pathname;
     const method = req.method || 'GET';
+    let countedControl = false;
     const effectiveAuthRequired = forceAuth || this.auth.isAuthRequired();
 
     if (pathname.startsWith('/api/v2/')) {
@@ -1507,8 +1545,12 @@ export class DuolaWorkApp {
         }
         return sendJson(res, 404, { message: '后台操作不存在' });
       }
-      if (this.draining && method === 'POST' && (/\/messages$|\/run$/.test(pathname) || pathname === '/api/v2/tasks')) {
+      if (this.draining && ['POST','PATCH','PUT'].includes(method) && !/\/(abort|approvals|cancel-all|cancel)(?:\/|$)/.test(pathname)) {
         return sendJson(res, 503, { message: '后台正在准备更新，请稍后重试', error: 'draining' });
+      }
+      if (['POST','PATCH','PUT'].includes(method) && (/\/(git|development|worktree-handoff|worktree-select)(?:\/|$)/.test(pathname) || pathname === '/api/v2/threads')) {
+        this.activeControls++;
+        countedControl = true;
       }
       if (pathname === NODE_BUNDLE_PATH && method === 'GET') {
         res.setHeader('Cache-Control', 'no-store');
@@ -2443,7 +2485,7 @@ export class DuolaWorkApp {
           capabilities: {
             supportsIsolatedSessions: Boolean(body.supportsIsolatedSessions ?? driverKind !== 'webhook-bot'),
             supportsSessionResume: Boolean(body.supportsSessionResume ?? driverKind !== 'webhook-bot'),
-            supportsCancel: driverKind === 'codex-app-server' || driverKind === 'acp-stdio',
+            supportsCancel: ['codex-app-server','acp-stdio','claude-cli'].includes(driverKind),
             maxConcurrentRuns: Number(body.maxConcurrentRuns ?? (driverKind === 'webhook-bot' ? 1 : 2))
           },
           status: 'ready',
@@ -2481,15 +2523,24 @@ export class DuolaWorkApp {
 
       if (pathname === '/api/v2/threads' && method === 'POST') {
         const body = await readJsonBody(req);
+        if (body.workspaceStrategy !== undefined && !['root','worktree','existing_worktree'].includes(String(body.workspaceStrategy))) return sendJson(res,400,{error:'无效的工作目录方式'});
         const members = this.db.listMembers();
         const ownerId =
           typeof body.activeOwnerMemberId === 'string' && body.activeOwnerMemberId
             ? body.activeOwnerMemberId
-            : (members[0]?.id ?? '');
-        const thread = this.threads.createThread({
+            : (typeof body.projectId === 'string' ? getProject(this.db,body.projectId)?.defaultMemberId : null) || members[0]?.id || '';
+        const thread = await this.threads.createWorkspaceThread({
           title: String(body.title || '新对话'),
           activeOwnerMemberId: ownerId,
+          workspaceStrategy: ['root', 'worktree', 'existing_worktree'].includes(body.workspaceStrategy as string)
+            ? body.workspaceStrategy as 'root' | 'worktree' | 'existing_worktree' : undefined,
+          branch: typeof body.branch === 'string' ? body.branch : undefined,
+          baseRef: typeof body.baseRef === 'string' ? body.baseRef : undefined,
+          startFromOrigin: typeof body.startFromOrigin === 'boolean' ? body.startFromOrigin : undefined,
+          permissionMode: isPermissionMode(body.permissionMode) ? body.permissionMode : undefined,
+          interactionMode: body.interactionMode === 'plan' ? 'plan' : 'default',
           projectId: typeof body.projectId === 'string' ? body.projectId : 'default',
+          workspaceNodeId: typeof body.workspaceNodeId === 'string' ? body.workspaceNodeId : null,
           workspacePath: typeof body.workspacePath === 'string' ? body.workspacePath
             : typeof body.projectId === 'string' ? getProject(this.db, body.projectId)?.workspaceRoot : null
         });
@@ -2636,6 +2687,16 @@ export class DuolaWorkApp {
         }
       }
 
+      const approvePlanMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/approve-plan$/);
+      if (approvePlanMatch && method === 'POST') {
+        const body = await readJsonBody(req);
+        const threadId = decodeURIComponent(approvePlanMatch[1]);
+        const execution = this.threads.approvePlan(threadId, {messageId:String(body.messageId??''),
+          memberId:typeof body.memberId==='string'?body.memberId:undefined,
+          answers:body.answers&&typeof body.answers==='object'?body.answers as Record<string,unknown>:undefined});
+        void execution.catch(()=>{});
+        return sendJson(res,202,{thread:this.threads.getThread(threadId),messageId:body.messageId});
+      }
       const forkMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/fork$/);
       if (forkMatch && method === 'POST') {
         const body = await readJsonBody(req);
@@ -2666,9 +2727,34 @@ export class DuolaWorkApp {
           this.preview.update(threadId, await readJsonBody(req, 16 * 1024)));
       }
 
-      const gitMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/git\/(status|diff|discard|branch)$/);
+      const developmentMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/(development|pull-requests|issues)$/);
+      if (developmentMatch) {
+        const threadId = decodeURIComponent(developmentMatch[1]);
+        if (!this.threads.getThread(threadId)) return sendJson(res, 404, {error:'对话不存在'});
+        if (method === 'GET' && developmentMatch[2] === 'pull-requests') return sendJson(res, 200, {pullRequests:this.pullRequests.list(threadId)});
+        if (method === 'GET' && developmentMatch[2] === 'issues') return sendJson(res, 200, {issues:this.issues.listLinked(threadId)});
+        if (method === 'POST' && developmentMatch[2] === 'development') {
+          const body = await readJsonBody(req, 256 * 1024);
+          return sendJson(res, 200, await this.development.tool(threadId, String(body.tool),
+            body.arguments && typeof body.arguments === 'object' ? body.arguments as Record<string,unknown> : {}));
+        }
+      }
+      const worktreeMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/(worktree-status|worktree-handoff|worktree-select)$/);
+      if (worktreeMatch && method === 'GET') return sendJson(res, 200, await this.threads.worktreeStatus(decodeURIComponent(worktreeMatch[1])));
+      if (worktreeMatch && method === 'POST' && worktreeMatch[2] === 'worktree-select') {
+        const body=await readJsonBody(req);
+        return sendJson(res,200,await this.threads.selectWorktree(decodeURIComponent(worktreeMatch[1]),body.path));
+      }
+      if (worktreeMatch && method === 'POST' && worktreeMatch[2] === 'worktree-handoff') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await this.threads.handoffWorktree(decodeURIComponent(worktreeMatch[1]), {
+          branch: String(body.branch ?? ''), baseRef: typeof body.baseRef === 'string' ? body.baseRef : undefined,
+          startFromOrigin: body.startFromOrigin === true }));
+      }
+      const gitMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/git\/(status|diff|discard|branch|stage|unstage|commit|push|pull|log)$/);
       if (gitMatch) {
-        const thread = this.threads.getThread(this.workmates.mainThreadId(decodeURIComponent(gitMatch[1])));
+        const selected = this.threads.getThread(decodeURIComponent(gitMatch[1]));
+        const thread = selected?.worktreePath ? selected : this.threads.getThread(this.workmates.mainThreadId(decodeURIComponent(gitMatch[1])));
         if (!thread) return sendJson(res, 404, { error: '对话不存在' });
         const workspaceStatus = gitMatch[2] === 'status' && method === 'GET';
         const linked = thread.workspaceNodeId ? this.nodeHub.getNode(thread.workspaceNodeId) : null;
@@ -2682,6 +2768,17 @@ export class DuolaWorkApp {
           return sendJson(res, 409, { message });
         }
         if (workspaceStatus) return sendJson(res, 200, await gitWorkspaceStatus(root));
+        if (gitMatch[2] === 'log' && method === 'GET') return sendJson(res, 200, await gitLog(root));
+        if (method === 'POST' && ['stage','unstage','commit','push','pull'].includes(gitMatch[2])) {
+          const body = await readJsonBody(req, 128 * 1024);
+          const action = gitMatch[2];
+          const result = action === 'stage' || action === 'unstage'
+            ? await gitStage(root, { paths: body.paths, all: body.all === true }, action === 'unstage')
+            : action === 'commit' ? await gitCommit(root, body.message)
+              : action === 'push' ? await gitPush(root, body.setUpstream !== false) : await gitPull(root, body.rebase === true);
+          this.threads.emit({ type: 'thread.git_updated', threadId: selected?.id });
+          return sendJson(res, 200, result);
+        }
         if (gitMatch[2] === 'diff' && method === 'GET') {
           return sendJson(res, 200, await gitWorkspaceDiff(root, url.searchParams.get('path')));
         }
@@ -2767,6 +2864,7 @@ export class DuolaWorkApp {
       if (threadMatch && method === 'PATCH') {
         const threadId = decodeURIComponent(threadMatch[1]);
         const body = await readJsonBody(req);
+        if (body.interactionMode!==undefined&&!['default','plan'].includes(String(body.interactionMode)))return sendJson(res,400,{error:'无效的方案模式'});
         if (body.permissionMode !== undefined) {
           if (!isPermissionMode(body.permissionMode)) return sendJson(res, 400, { error: '无效的权限档位' });
           const thread = this.threads.getThread(threadId);
@@ -2786,6 +2884,7 @@ export class DuolaWorkApp {
           status: body.status === 'active' || body.status === 'archived' ? body.status : undefined,
           pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
           permissionMode: isPermissionMode(body.permissionMode) ? body.permissionMode : undefined
+          ,interactionMode: body.interactionMode === 'plan' || body.interactionMode === 'default' ? body.interactionMode : undefined
         } as const;
         const updated = this.db.inTransaction(() => {
           if (mainThreadId === threadId) return this.threads.updateThread(threadId, { ...conversationPatch, ...workspacePatch });
@@ -3635,7 +3734,7 @@ export class DuolaWorkApp {
         message: (err as Error).message || '请求处理失败',
         ...(persistedUserMessageId ? { persistedUserMessageId } : {})
       });
-    }
+    } finally { if (countedControl) this.activeControls--; }
   }
 
   private getWorkbenchName(): string {
