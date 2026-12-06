@@ -108,7 +108,8 @@ export async function transactionalAppInstall({
   copyBundle,
   rename,
   rmTree,
-  verifyInstalled
+  verifyInstalled,
+  restartRestoredApp
 }) {
   mkdir(targetReleaseDir);
   const stamp = `${Date.now()}-${process.pid}`;
@@ -138,6 +139,7 @@ export async function transactionalAppInstall({
       if (exists(targetApp)) rmTree(targetApp);
       if (hadPrevious && exists(rollbackTarget)) {
         rename(rollbackTarget, targetApp);
+        await restartRestoredApp?.(targetApp);
       }
     } catch (rollbackErr) {
       throw new Error(

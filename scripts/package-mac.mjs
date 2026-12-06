@@ -303,6 +303,7 @@ async function launchAndWaitHealth(port) {
       DUOLAWORK_STOP_DAEMON_ON_QUIT: '1',
       DUOLAWORK_V2_HEADLESS: '1',
       DUOLAWORK_V2_AUTO_IMPORT: '0',
+      DUOLAWORK_START_DRAINED: '1',
       DUOLAWORK_V2_PORT: String(port),
       DUOLAWORK_V2_DB: testDbPath,
       DUOLAWORK_V2_USER_DATA: testUserData,
@@ -320,6 +321,9 @@ async function launchAndWaitHealth(port) {
       if (res.ok) {
         const health = await res.json();
         if (health.desktopReady && health.renderedBuildId === buildInfo.id) {
+          const adminUrl = `http://127.0.0.1:${port}/api/v2/admin/`;
+          assert.equal((await (await fetch(adminUrl + 'status')).json()).draining, true);
+          assert.equal((await fetch(adminUrl + 'resume', { method: 'POST' })).status, 200);
           return { child, health };
         }
       }

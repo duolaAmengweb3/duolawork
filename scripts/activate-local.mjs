@@ -203,6 +203,15 @@ function rmTreeForce(dirPath) {
   }
 }
 
+function desktopLaunchEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^(?:ELECTRON_RUN_AS_NODE$|HTTP_PROXY$|HTTPS_PROXY$|ALL_PROXY$|http_proxy$|https_proxy$|all_proxy$|AGY_|ANTIGRAVITY_|GEMINI_HOME$|T3_|T3CODE_)/.test(key)) delete env[key];
+  }
+  if (env.TMPDIR && /(?:antigravity-tmp|\/\.t3\/)/.test(env.TMPDIR)) delete env.TMPDIR;
+  return env;
+}
+
 const protectedBefore = hashProtectedFiles();
 const chromePidsBefore = listManagedChromePids();
 const bootMode = resolveActiveBootMode();
@@ -331,31 +340,11 @@ const { result: verifyReport } = await transactionalAppInstall({
     fs.mkdirSync(evidenceDir, { recursive: true });
     fs.rmSync(launchPng, { force: true });
     const appExec = path.join(installedAppPath, 'Contents', 'MacOS', 'Electron');
-    const cleanLaunchEnv = { ...process.env };
-    for (const k of [
-      'ELECTRON_RUN_AS_NODE',
-      'HTTP_PROXY',
-      'HTTPS_PROXY',
-      'ALL_PROXY',
-      'http_proxy',
-      'https_proxy',
-      'all_proxy'
-    ]) {
-      delete cleanLaunchEnv[k];
-    }
-    for (const k of Object.keys(cleanLaunchEnv)) {
-      if (/^(?:AGY_|ANTIGRAVITY_|GEMINI_HOME$|T3_|T3CODE_)/.test(k)) {
-        delete cleanLaunchEnv[k];
-      }
-    }
-    if (cleanLaunchEnv.TMPDIR && /(?:antigravity-tmp|\/\.t3\/)/.test(cleanLaunchEnv.TMPDIR)) {
-      delete cleanLaunchEnv.TMPDIR;
-    }
     const launched = spawn(appExec, [], {
       detached: true,
       stdio: 'ignore',
       env: {
-        ...cleanLaunchEnv,
+        ...desktopLaunchEnv(),
         DUOLAWORK_START_DRAINED: '1',
         DUOLAWORK_V2_LAUNCH_EVIDENCE: launchPng
       }
@@ -474,6 +463,27 @@ const { result: verifyReport } = await transactionalAppInstall({
       }
       throw verifyErr;
     }
+  },
+  restartRestoredApp: async (restoredApp) => {
+    const restored = spawn(path.join(restoredApp, 'Contents/MacOS/Electron'), [], {
+      detached: true, stdio: 'ignore',
+      env: { ...desktopLaunchEnv(), DUOLAWORK_START_DRAINED: '0' }
+    });
+    restored.unref();
+    if (bootMode.mode !== 'local') return;
+    const expectedVersion = readBundleVersion(restoredApp);
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      const health = await fetch('http://127.0.0.1:8780/api/v2/health', { signal: AbortSignal.timeout(1500) })
+        .then(response => response.json()).catch(() => null);
+      if (health?.status === 'ok' && health.version === expectedVersion && health.desktopReady) {
+        await fetch('http://127.0.0.1:8780/api/v2/admin/resume', { method: 'POST' }).catch(() => {});
+        console.log(`[activate] 已恢复原版服务 ${expectedVersion}`);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    throw new Error('安装包已回滚，但原版服务未在预期时间内恢复');
   }
 });
 

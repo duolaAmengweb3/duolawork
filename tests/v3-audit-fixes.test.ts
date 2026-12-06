@@ -614,7 +614,7 @@ test('AUDIT-05: mode switch respects unsaved draft cancel, and local upgrade avo
     fs.mkdirSync(targetApp, { recursive: true });
     fs.writeFileSync(path.join(targetApp, 'version.txt'), 'old-2.9');
     fs.writeFileSync(path.join(builtApp, 'version.txt'), 'new-3.0');
-
+    let restoredStarts = 0;
     await assert.rejects(
       transactionalAppInstall({
         builtApp,
@@ -627,11 +627,17 @@ test('AUDIT-05: mode switch respects unsaved draft cancel, and local upgrade avo
         rmTree: (p: string) => fs.rmSync(p, { recursive: true, force: true }),
         verifyInstalled: async () => {
           throw new Error('health check failed');
+        },
+        restartRestoredApp: async (restored: string) => {
+          assert.equal(restored, targetApp);
+          assert.equal(fs.readFileSync(path.join(restored, 'version.txt'), 'utf8'), 'old-2.9');
+          restoredStarts++;
         }
       }),
       /已回滚至升级前版本/
     );
     assert.equal(fs.readFileSync(path.join(targetApp, 'version.txt'), 'utf8'), 'old-2.9');
+    assert.equal(restoredStarts, 1, 'A failed activation must restart the restored service');
 
     await transactionalAppInstall({
       builtApp,

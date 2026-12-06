@@ -74,6 +74,13 @@ test('Desktop bridge authenticates loopback calls and reports a disconnected win
     assert.equal((await fetch(url+'/api/v2/admin/drain',{method:'POST',headers:{Origin:'https://external.test'}})).status,403);
     const drain=await fetch(url+'/api/v2/admin/drain',{method:'POST'});assert.equal((await drain.json()).draining,true);
     assert.equal((await fetch(url+'/api/v2/threads/a/messages',{method:'POST'})).status,503);
+    const readyUrl=url+'/api/v2/desktop-ready';
+    const ready={method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+host.token},body:JSON.stringify({buildId:'drained-build'})};
+    assert.equal((await fetch(readyUrl,{...ready,headers:{'Content-Type':'application/json'}})).status,403);
+    assert.equal((await fetch(readyUrl,{...ready,headers:{...ready.headers,Origin:'https://external.test'}})).status,403);
+    assert.equal((await fetch(readyUrl,ready)).status,200);
+    assert.equal((await (await fetch(url+'/api/v2/health')).json()).renderedBuildId,'drained-build');
+    assert.equal(app.adminStatus().draining,true,'Renderer readiness must not resume tasks');
     await fetch(url+'/api/v2/admin/resume',{method:'POST'});
     assert.equal(app.adminStatus().draining,false);
   } finally {client?.close();await app.close();}

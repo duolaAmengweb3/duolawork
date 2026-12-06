@@ -1589,6 +1589,19 @@ export class DuolaWorkApp {
         }
         return sendJson(res, 404, { message: '后台操作不存在' });
       }
+      // The new shell must acknowledge its renderer before an upgrade resumes work.
+      // This is an internal notification, not a new task; it must work while drained.
+      if (pathname === '/api/v2/desktop-ready' && method === 'POST') {
+        const local = !forceAuth && !req.headers.origin &&
+          /^(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(req.headers.host ?? '') &&
+          ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+        if (!local || (this.desktopHost && !bridgeAuthorized(req, this.desktopHost.token))) {
+          return sendJson(res, 403, { error: 'desktop_bridge_required' });
+        }
+        const body = await readJsonBody(req);
+        this.setDesktopReady(typeof body.buildId === 'string' ? body.buildId : null);
+        return sendJson(res, 200, { ok: true, desktopClientView: this.desktopClientView });
+      }
       if (this.draining && ['POST','PATCH','PUT'].includes(method) && !/\/(abort|approvals|cancel-all|cancel)(?:\/|$)/.test(pathname)) {
         return sendJson(res, 503, { message: '后台正在准备更新，请稍后重试', error: 'draining' });
       }
@@ -1963,13 +1976,6 @@ export class DuolaWorkApp {
         const nodeId = decodeURIComponent(nodeDelMatch[1]);
         const ok = this.nodeHub.revokeNode(nodeId);
         sendJson(res, 200, { ok, nodes: this.nodeHub.listNodes() });
-        return;
-      }
-
-      if (pathname === '/api/v2/desktop-ready' && method === 'POST') {
-        const body = await readJsonBody(req);
-        this.setDesktopReady(typeof body.buildId === 'string' ? body.buildId : null);
-        sendJson(res, 200, { ok: true, desktopClientView: this.desktopClientView });
         return;
       }
 
