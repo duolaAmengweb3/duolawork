@@ -122,3 +122,31 @@ test('Delegations expose only agents that can access the selected workspace',asy
  assert.equal(f.app.delegations.list(f.parent.id).length,0);
  }finally{await f.close();}
 });
+
+test('Canceling a delegated child thread disables its active PR watch', async () => {
+  const f = await fixture();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  try {
+    f.app.registry.mockDriver.handlers.set('m', async () => {
+      await gate;
+      return { text: 'done' };
+    });
+    const task: any = await f.app.delegations.delegate(f.parent.id, { task: 'Work with PR watch' });
+    const now = new Date().toISOString();
+    f.app.db.sqlite.prepare(
+      `INSERT INTO v2_thread_pull_requests(id,thread_id,repository,number,url,last_known_state,watch_until,created_at,updated_at)
+       VALUES('pr_watch_child',?,'owner/repo',42,'https://github.com/owner/repo/pull/42','open','checks',?,?)`
+    ).run(task.childThreadId, now, now);
+
+    f.app.delegations.cancel(f.parent.id, task.taskId);
+    const watchRow = f.app.db.sqlite
+      .prepare("SELECT watch_until FROM v2_thread_pull_requests WHERE id = 'pr_watch_child'")
+      .get() as { watch_until: string } | undefined;
+    assert.equal(watchRow?.watch_until, 'off');
+  } finally {
+    release();
+    await delay(30);
+    await f.close();
+  }
+});

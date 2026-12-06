@@ -15,6 +15,7 @@ export class Delegations {
   private closed = false;
   private readonly unsubscribe: () => void;
   private readonly preparing = new Set<Promise<void>>();
+  public onCancelChild?: (childThreadId: string) => void;
   constructor(private readonly db: DuolaWorkDatabase, private readonly threads: ThreadEngine, private readonly registry: DriverRegistry) {
     db.sqlite.exec(`CREATE TABLE IF NOT EXISTS v2_delegations(
       id TEXT PRIMARY KEY, parent_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
@@ -184,6 +185,7 @@ export class Delegations {
   cancel(parentId: string, taskId: unknown) {
     const task=this.status(parentId,taskId);if(!['working','waiting_for_children'].includes(String(task.status)))return task;
     this.db.sqlite.prepare("UPDATE v2_delegations SET status='canceled',stop_pending=1,settled_at=? WHERE id=?").run(new Date().toISOString(),String(taskId));
+    this.onCancelChild?.(String(task.childThreadId));
     // abortActiveTurn performs local cancellation synchronously before awaiting the driver.
     // Start every stop now; do not serialize native acknowledgements in the HTTP response.
     void this.threads.abortActiveTurn(String(task.childThreadId)).then(result=>{

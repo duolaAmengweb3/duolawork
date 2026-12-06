@@ -67,3 +67,69 @@ test('Settings have six working destinations and leave the sidebar for conversat
     }
   } finally { await browser.close(); await app.close(); await fs.rm(temp,{recursive:true,force:true}); }
 });
+
+test('Sidebar layout aligns footer settings, warning dot color, single-line rows, and mobile drawer controls cleanly', { timeout: 45_000 }, async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-sidebar-layout-'));
+  const app = new DuolaWorkApp({ dbPath: path.join(temp, 'db'), staticWebDir: path.resolve('dist/web'), autoImportAgentHub: false });
+  app.db.setSetting('duolabase', { enabled: false });
+  app.db.upsertMember({
+    id: 'm',
+    name: 'Codex',
+    platformId: 'codex',
+    location: 'local',
+    driverKind: 'mock',
+    config: {},
+    capabilities: { supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: true, maxConcurrentRuns: 1 },
+    status: 'auth_required',
+    statusMessage: '需要验证'
+  });
+  app.threads.createThread({ title: '这是一个需要单行省略展示的较长会话标题名称', activeOwnerMemberId: 'm', workspacePath: temp });
+  const { url } = await app.listen(0);
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+    await page.goto(url);
+    await page.getByTestId('sidebar-settings-btn').waitFor();
+    await page.locator('.settings-warning').waitFor();
+
+    const desktopMetrics = await page.evaluate(() => {
+      const btn = document.querySelector<HTMLElement>('[data-testid="sidebar-settings-btn"]')!;
+      const svg = btn.querySelector('svg')!;
+      const label = btn.querySelector('span')!;
+      const warning = btn.querySelector<HTMLElement>('.settings-warning')!;
+      const copy = document.querySelector<HTMLElement>('.channel-copy')!;
+      return {
+        justifyContent: getComputedStyle(btn).justifyContent,
+        iconGapPx: label.getBoundingClientRect().left - svg.getBoundingClientRect().right,
+        warningBg: getComputedStyle(warning).backgroundColor,
+        copyWhiteSpace: getComputedStyle(copy).whiteSpace,
+        copyTextOverflow: getComputedStyle(copy).textOverflow
+      };
+    });
+    assert.ok(
+      ['flex-start', 'flow-start', 'start'].includes(desktopMetrics.justifyContent),
+      `unexpected justifyContent: ${desktopMetrics.justifyContent}`
+    );
+    assert.ok(desktopMetrics.iconGapPx >= 0 && desktopMetrics.iconGapPx <= 20, `unexpected icon gap: ${desktopMetrics.iconGapPx}`);
+    assert.notEqual(desktopMetrics.warningBg, 'rgb(78, 169, 140)');
+    assert.equal(desktopMetrics.copyWhiteSpace, 'nowrap');
+    assert.equal(desktopMetrics.copyTextOverflow, 'ellipsis');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('.mobile-nav-trigger').click();
+    const mobileMetrics = await page.evaluate(() => {
+      const toggle = document.querySelector<HTMLElement>('.sidebar-collapse-toggle')!;
+      const caption = document.querySelector<HTMLElement>('.comm-sidebar .sidebar-caption')!;
+      return {
+        toggleDisplay: getComputedStyle(toggle).display,
+        captionDirection: getComputedStyle(caption).flexDirection
+      };
+    });
+    assert.equal(mobileMetrics.toggleDisplay, 'none');
+    assert.equal(mobileMetrics.captionDirection, 'row');
+  } finally {
+    await browser.close();
+    await app.close();
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});

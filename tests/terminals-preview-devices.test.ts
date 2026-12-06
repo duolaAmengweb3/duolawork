@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import test from 'node:test';import {setTimeout as delay} from 'node:timers/promises';import {once} from 'node:events';import WebSocket from 'ws';import {chromium} from 'playwright';
-import {DuolaWorkApp} from '../src/server/app.js';import {Devices} from '../src/server/devices.js';import {validateInlineHtml} from '../src/server/html-render.js';
+import {DuolaWorkApp} from '../src/server/app.js';import {Devices,resolveAdbBinary} from '../src/server/devices.js';import {validateInlineHtml} from '../src/server/html-render.js';
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1cAAAAASUVORK5CYII=','base64');
 async function fixture(){const root=await fs.mkdtemp(path.join(os.tmpdir(),'dw-debug-'));const app=new DuolaWorkApp({dbPath:path.join(root,'db'),autoImportAgentHub:false,filesDir:path.join(root,'files'),staticWebDir:path.resolve('dist/web')});app.db.setSetting('duolabase',{enabled:false});
  const member=app.db.upsertMember({id:'m',name:'Debug fixture',platformId:'codex',location:'local',driverKind:'mock',config:{},status:'ready',statusMessage:'',capabilities:{supportsIsolatedSessions:true,supportsSessionResume:true,supportsCancel:true,maxConcurrentRuns:1}});
@@ -30,6 +30,13 @@ test('Device commands use known simulator IDs and exact execFile arguments; scre
  const list=await devices.list();assert.equal(list.devices.length,2);await assert.rejects(devices.open('ios:; rm -rf /'),/不存在/);
  const ios=await devices.screenshot('ios:'+deviceId);assert.equal(devices.image(ios.url.split('/').at(-1)!)?.toString('hex'),png.toString('hex'));
  const android=await devices.screenshot('android:Pixel_Fixture');assert.equal(android.image?.mimeType,'image/png');assert.ok(calls.some(call=>call.args.join(' ')==='-s emulator-5554 exec-out screencap -p'));devices.close();
+});
+test('resolveAdbBinary prioritizes ANDROID_HOME, ANDROID_SDK_ROOT, Homebrew, /usr/local, then PATH fallback',()=>{
+ assert.equal(resolveAdbBinary({ANDROID_HOME:'/custom/sdk'} as any,p=>p==='/custom/sdk/platform-tools/adb'||p==='/opt/homebrew/bin/adb'),'/custom/sdk/platform-tools/adb');
+ assert.equal(resolveAdbBinary({ANDROID_SDK_ROOT:'/alt/sdk'} as any,p=>p==='/alt/sdk/platform-tools/adb'||p==='/opt/homebrew/bin/adb'),'/alt/sdk/platform-tools/adb');
+ assert.equal(resolveAdbBinary({} as any,p=>p==='/opt/homebrew/bin/adb'||p==='/usr/local/bin/adb'),'/opt/homebrew/bin/adb');
+ assert.equal(resolveAdbBinary({} as any,p=>p==='/usr/local/bin/adb'),'/usr/local/bin/adb');
+ assert.equal(resolveAdbBinary({} as any,()=>false),'adb');
 });
 test('HTML validates natural height, survives a transcript fork and renders with isolated scripts, resize and theme synchronization',async()=>{
  assert.throws(()=>validateInlineHtml('<style>body{height:100%}</style>'),/自然高度/);assert.throws(()=>validateInlineHtml('<style>body{min-height:100vh}</style>'),/自然高度/);

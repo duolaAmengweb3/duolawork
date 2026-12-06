@@ -228,6 +228,7 @@ export class DuolaWorkApp {
     this.threads.preview = this.preview;
     this.pullRequests = new PullRequests(this.db, this.threads, options.githubExecutor);
     this.pullRequests.paused = () => this.draining;
+    this.delegations.onCancelChild = childThreadId => this.pullRequests.unwatchThread(childThreadId);
     this.issues = new Issues(this.db, this.threads, this.pullRequests.run);
     this.development = new DevelopmentTools(this.threads, this.pullRequests, this.issues);
     this.threads.development = this.development;

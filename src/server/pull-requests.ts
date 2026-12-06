@@ -102,6 +102,12 @@ export class PullRequests {
     this.db.sqlite.prepare('DELETE FROM v2_thread_pull_requests WHERE thread_id=? AND repository=? AND number=?').run(threadId,repositoryName(repository),githubNumber(number));
     this.changed(threadId);this.ensureTimer();return{ok:true};
   }
+  unwatchThread(threadId:string):void {
+    const result=this.db.sqlite.prepare("UPDATE v2_thread_pull_requests SET watch_until='off',updated_at=? WHERE thread_id=? AND watch_until!='off'")
+      .run(new Date().toISOString(),threadId);
+    this.ensureTimer();
+    if(result.changes>0)this.changed(threadId);
+  }
   async create(threadId:string,args:Record<string,unknown>) {
     const cwd=this.cwd(threadId);const repository=await this.repository(threadId,args.repository);
     await gitPush(cwd,true);

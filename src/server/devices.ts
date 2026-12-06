@@ -1,11 +1,21 @@
 import {execFile,spawn,type ChildProcess} from 'node:child_process';
-import {promisify} from 'node:util';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
+import {promisify} from 'node:util';import fsSync from 'node:fs';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
 const exec=promisify(execFile);const fail=(message:string)=>Object.assign(new Error(message),{statusCode:409});
+export function resolveAdbBinary(env:NodeJS.ProcessEnv=process.env,exists:(filePath:string)=>boolean=fsSync.existsSync):string{
+ const sdkRoot=env.ANDROID_HOME||env.ANDROID_SDK_ROOT||'';
+ const candidates=[
+  sdkRoot?path.join(sdkRoot,'platform-tools','adb'):'',
+  path.join(os.homedir(),'Library','Android','sdk','platform-tools','adb'),
+  '/opt/homebrew/bin/adb',
+  '/usr/local/bin/adb'
+ ].filter(Boolean);
+ return candidates.find(candidate=>exists(candidate))??'adb';
+}
 export type DevDevice={id:string;platform:'ios'|'android';name:string;state:string;runtime?:string;serial?:string};
 export class Devices{
  private owned=new Map<string,ChildProcess>();private images=new Map<string,{deviceId:string;bytes:Buffer}>();
  private cache?:{expires:number;data:{devices:DevDevice[];unavailable:string[]}};private pending?:Promise<{devices:DevDevice[];unavailable:string[]}>;
- private adb='/opt/homebrew/bin/adb';private emulator=path.join(process.env.ANDROID_HOME||process.env.ANDROID_SDK_ROOT||path.join(os.homedir(),'Library/Android/sdk'),'emulator/emulator');
+ private adb=resolveAdbBinary();private emulator=path.join(process.env.ANDROID_HOME||process.env.ANDROID_SDK_ROOT||path.join(os.homedir(),'Library/Android/sdk'),'emulator/emulator');
  constructor(private readonly run:typeof exec=exec){}
  async list(){if(this.cache&&this.cache.expires>Date.now())return this.cache.data;if(this.pending)return this.pending;const pending=this.readList();this.pending=pending;try{const data=await pending;this.cache={expires:Date.now()+2500,data};return data;}finally{if(this.pending===pending)this.pending=undefined;}}
  private async readList(){const devices:DevDevice[]=[];const unavailable:string[]=[];

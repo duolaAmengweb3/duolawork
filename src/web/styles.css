@@ -186,8 +186,9 @@
   opacity: 1;
 }
 
-/* Pin button inside channel row */
+/* Pin & archive buttons inside channel row */
 .channel-list .channel-row {
+  position: relative;
   width: 100%;
   display: flex;
   align-items: center;
@@ -209,15 +210,24 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 11px 6px 11px 11px;
+  padding: 11px 8px 11px 11px;
   text-align: left;
   color: #78869c;
+}
+.channel-list .channel-row:hover > .channel-open-btn,
+.channel-list .channel-row:focus-within > .channel-open-btn,
+.channel-list .channel-row:has(> .channel-pin-btn.is-pinned) > .channel-open-btn {
+  padding-right: 58px;
 }
 .channel-list .channel-row.selected > .channel-open-btn .channel-copy {
   color: #3558b2;
   font-weight: 600;
 }
 .channel-row > .channel-pin-btn {
+  position: absolute;
+  right: 30px;
+  top: 50%;
+  transform: translateY(-50%);
   opacity: 0;
   width: 24px;
   height: 24px;
@@ -1323,6 +1333,10 @@ button.turn-tool-row { cursor: pointer; }
 
 /* Sidebar archive action & member/task status indicators */
 .channel-row > .channel-archive-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
   opacity: 0;
   width: 24px;
   height: 24px;
