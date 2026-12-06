@@ -131,6 +131,8 @@ const VaultPage = React.lazy(() =>
 );
 const HtmlRenderFrame=React.lazy(()=>import('./HtmlRenderFrame.js'));
 const PlanCard = React.lazy(() => import('./PlanCard.js'));
+const ThreadSearchResults=React.lazy(()=>import('./ThreadSearchResults.js'));
+const DelegationPanel=React.lazy(()=>import('./DelegationPanel.js'));
 const ThreadProjectBar = React.lazy(() => import('./ThreadProjectBar.js'));
 import type {PullRequestTarget} from './ThreadProjectBar.js';
 const ConversationControls = React.lazy(() => import('./ConversationControls.js'));
@@ -1182,6 +1184,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       try {
         const parsed = JSON.parse(ev.data);
         const cur = liveViewRef.current;
+        if(parsed.type==='thread.delegations_updated'){window.dispatchEvent(new CustomEvent('dw-delegations-updated',{detail:parsed}));return;}
         if (['terminal.updated','project.script_started','project.script_error'].includes(parsed.type)) {window.dispatchEvent(new CustomEvent('dw-terminal-state',{detail:parsed}));return;}
         if (['thread.pr_updated','thread.git_updated','thread.pr_error'].includes(parsed.type)) {
           window.dispatchEvent(new CustomEvent('dw-project-state',{detail:parsed}));
@@ -3265,6 +3268,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
             type="text"
             value={threadSearch}
             onChange={(e) => setThreadSearch(e.target.value)}
+            onKeyDown={event=>{if(event.key==='Escape')setThreadSearch('');if(event.key==='ArrowDown'){event.preventDefault();document.querySelector<HTMLButtonElement>('.thread-search-results button')?.focus();}}}
             placeholder={t('searchThreads')}
             aria-label={t('searchThreads')}
           />
@@ -3287,7 +3291,11 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           </button>
         </div>
 
-        <div className="channel-list coss-scroll">
+        <div className="channel-list coss-scroll" data-search-active={Boolean(threadSearch.trim())}>
+          {threadSearch.trim()&&<React.Suspense fallback={null}><ThreadSearchResults query={threadSearch.trim()} onOpen={hit=>{
+            setThreadSearch('');if(hit.kind==='archive'){setActiveArchiveId(hit.threadId);setViewMode('archive');setMobileSidebarOpen(false);}
+            else {handleSelectExistingThread(hit.threadId);if(hit.messageId){const id=hit.messageId;const started=Date.now();const reveal=()=>{const node=document.getElementById(id);if(node){node.scrollIntoView({block:'center'});node.focus({preventScroll:true});}else if(Date.now()-started<5000)requestAnimationFrame(reveal);};requestAnimationFrame(reveal);}}
+          }}/></React.Suspense>}
           {pendingNewThread && (() => {
             const pOwner = memberById.get(pendingNewThread.activeOwnerMemberId);
             const pOwnerName = pOwner?.name || pendingNewThread.activeOwnerMemberId;
@@ -3643,6 +3651,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               </div>
 
               <div className="comm-thread-actions">
+                {!isPendingThreadId(activeThread.id)&&<React.Suspense fallback={null}><DelegationPanel key={activeThread.id} thread={activeThread} members={members} onOpen={id=>{void loadBootstrap(true).then(()=>handleSelectExistingThread(id));}}/></React.Suspense>}
                 {__DW_NATIVE_SHELL__ && (
                   <NativeWorkspaceAction
                     thread={activeThread}
@@ -4829,7 +4838,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 <div>
                   <h1>{archiveDetail?.archive.name || L('历史归档（只读）', 'Archive (Read-only)')}</h1>
                   <p>
-                    {L('1.x 只读历史归档记录 · 不触发当前模型派单', '1.x read-only archive · Does not dispatch live models')}
+                    {L('只读历史归档 · 不触发模型执行', 'Read-only archive · Does not dispatch models')}
                     {archiveDetail?.note ? ` · ${archiveDetail.note}` : ''}
                   </p>
                 </div>

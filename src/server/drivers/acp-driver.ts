@@ -1,3 +1,4 @@
+import {THREAD_READ_NAMES,THREAD_ORCHESTRATION_NAMES} from '../thread-tools.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -293,7 +294,7 @@ export class AcpStdioDriver implements AgentDriver {
       input.member, input.cwd, input.readOnly, input.workspaceOnly, input.permissionMode
     );
     const mcpServers = buildAcpMcpServers(input.workspaceOnly ? [] : input.readOnly
-      ? input.dynamicTools?.some(tool=>tool.name==='submit_plan') ? input.mcpServers?.filter(server=>server.name==='duolawork-space') : []
+      ? input.dynamicTools?.some(tool=>tool.name==='submit_plan'||THREAD_READ_NAMES.has(tool.name)) ? input.mcpServers?.filter(server=>server.name==='duolawork-space') : []
       : input.mcpServers);
     const mcpKey = JSON.stringify(mcpServers);
     let warning: string | undefined;
@@ -377,9 +378,9 @@ export class AcpStdioDriver implements AgentDriver {
         throw new Error('巡检回合仅允许读取已提供的产物');
       }
       const cancelled = { outcome: { outcome: 'cancelled' } };
-      const planOnly=input.readOnly && input.dynamicTools?.some(tool=>tool.name==='submit_plan') &&
+      const planOnly=input.readOnly && input.dynamicTools?.some(tool=>tool.name==='submit_plan'||THREAD_READ_NAMES.has(tool.name)) &&
         (!params.sessionId||params.sessionId===sessionId) &&
-        /^(?:Run\s+)?mcp(?:__|_)duolawork[-_]space(?:__|_)submit_plan$/i.test(String(params.toolCall?.title??'')) &&
+        Boolean(input.dynamicTools?.some(tool=>(tool.name==='submit_plan'||THREAD_READ_NAMES.has(tool.name))&&new RegExp('^(?:Run\\s+)?mcp(?:__|_)duolawork[-_]space(?:__|_)'+tool.name+'$','i').test(String(params.toolCall?.title??'')))) &&
         !params.toolCall?.locations?.length && !['edit','delete','move','execute'].includes(params.toolCall?.kind);
       if(planOnly){
         const option=(params.options??[]).find((option:any)=>option.kind==='allow_once');
@@ -388,8 +389,8 @@ export class AcpStdioDriver implements AgentDriver {
       if (input.readOnly || input.workspaceOnly || input.permissionMode === 'read_only' || params.sessionId !== sessionId && params.sessionId) {
         return cancelled;
       }
-      const forwarded=/^(?:Run\s+)?mcp(?:__|_)duolawork[-_]space(?:__|_)((?:preview_|device_)\w+)$/i.exec(String(params.toolCall?.title??''))?.[1];
-      if(forwarded&&input.dynamicTools?.some(tool=>tool.name===forwarded)&&!['edit','delete','move','execute'].includes(params.toolCall?.kind)){
+      const forwarded=/^(?:Run\s+)?mcp(?:__|_)duolawork[-_]space(?:__|_)(\w+)$/i.exec(String(params.toolCall?.title??''))?.[1];
+      if(forwarded&&(forwarded.startsWith('preview_')||forwarded.startsWith('device_')||THREAD_ORCHESTRATION_NAMES.has(forwarded))&&input.dynamicTools?.some(tool=>tool.name===forwarded)&&!['edit','delete','move','execute'].includes(params.toolCall?.kind)){
         const option=(params.options??[]).find((option:any)=>option.kind==='allow_once');
         return option?{outcome:{outcome:'selected',optionId:option.optionId}}:cancelled;
       }

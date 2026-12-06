@@ -1,3 +1,6 @@
+import { ThreadSearch } from './thread-search.js';
+import { Delegations } from './delegations.js';
+import { ThreadTools, THREAD_ORCHESTRATION_NAMES } from './thread-tools.js';
 import {Terminals} from './terminals.js';
 import {Devices} from './devices.js';
 import {HtmlRenders} from './html-render.js';
@@ -5,6 +8,7 @@ import {DebugTools,DEBUG_TOOL_NAMES} from './debug-tools.js';
 import { NodeUpgradePackages } from './node-upgrade.js';
 import { NODE_BUNDLE_PATH } from '../node-runner/updater.js';
 import { MOBILE_RELEASE_DOWNLOAD_PATH, MobileReleaseStore } from './mobile-releases.js';
+export { MobileReleaseStore };
 import { RemoteAccessManager } from './remote-access.js';
 import { DesktopHost, bridgeAuthorized } from './desktop-host.js';
 export { connectDesktopHost } from './desktop-host.js';
@@ -31,6 +35,7 @@ import { CloudAuthManager, hashPassword, type CloudAuthOptions } from './auth.js
 export { hashPassword };
 import { AuthSandbox, SandboxForbiddenError, isReadOnlyConnectorTool } from './auth-sandbox.js';
 import { DuolaWorkDatabase } from './db.js';
+export { DuolaWorkDatabase };
 import { activateDiscoveredAgent, discoverLocalAgents, ForbiddenDiscoveryError } from './discovery.js';
 import { DriverRegistry } from './drivers/registry.js';
 import {
@@ -117,7 +122,7 @@ export class DuolaWorkApp {
     const runningTasks = this.db.sqlite.prepare("SELECT COUNT(*) AS count FROM v2_task_runs WHERE status='running'").get() as { count: number };
     return { pid: process.pid, uptimeMs: Date.now() - this.startedAt, buildId: this.buildInfo.id,
       serverSha256: this.buildInfo.serverSha256, draining: this.draining,
-      activeTurnCount: active.count + runningTasks.count + this.activeControls, activeTerminalCount: this.terminals?.activeCount??0,
+      activeTurnCount: active.count + runningTasks.count + this.activeControls + (this.delegations?.pendingCount??0), activeTerminalCount: this.terminals?.activeCount??0,
       desktopConnected: this.desktopHost?.connected ?? this.desktopClientView.ready,
       theme: this.db.getSetting('ui_theme', 'light'),
       stopOnQuit: this.db.getSetting('desktop.stop_daemon_on_quit', false) };
@@ -146,6 +151,9 @@ export class DuolaWorkApp {
   public readonly development: DevelopmentTools;
   public readonly projectScripts: ProjectScripts;
   public readonly threads: ThreadEngine;
+  public readonly search: ThreadSearch;
+  public readonly delegations: Delegations;
+  public readonly threadTools: ThreadTools;
   public readonly preview: PreviewWorkspace;
   public readonly tasks: TaskEngine;
   public readonly scheduler: TaskScheduler;
@@ -202,7 +210,7 @@ export class DuolaWorkApp {
     this.handoff = new HandoffEngine(this.db);
     this.registry = new DriverRegistry(this.db);
     this.registry.remoteNodeDriver.bindNodeHub(this.nodeHub);
-    this.worktrees = new WorktreeManager(worktreesRoot, options.worktreesRoot ?? path.join(os.homedir(), '.config/agent-hub/worktrees'));
+    this.worktrees = new WorktreeManager(worktreesRoot, options.worktreesRoot ?? path.join(os.homedir(), '.config/agent-hub',process.env.DUOLAWORK_PROFILE==='dev'?'worktrees-dev':'worktrees'));
     this.threads = new ThreadEngine(
       this.db,
       this.artifacts,
@@ -211,6 +219,10 @@ export class DuolaWorkApp {
       this.registry,
       this.worktrees
     );
+    this.search = new ThreadSearch(this.db);
+    this.delegations = new Delegations(this.db,this.threads,this.registry);
+    this.threadTools = new ThreadTools(this.db,this.threads,this.search,this.delegations);
+    this.threads.threadTools = this.threadTools;
     this.preview = new PreviewWorkspace(this.db, options.previewNative, threadId =>
       this.threads.emit({ type: 'thread.preview_updated', threadId }));
     this.threads.preview = this.preview;
@@ -818,6 +830,14 @@ export class DuolaWorkApp {
     args: Record<string, unknown>
   ): Promise<unknown> {
     const step = claims.principalKind === 'task_worker' ? claims.stepId : null;
+    if(THREAD_ORCHESTRATION_NAMES.has(toolName)){
+      if(claims.principalKind!=='thread_owner')throw new SandboxForbiddenError('forbidden_thread','仅会话负责人可操作会话工具');
+      const thread=this.threads.getThread(claims.threadId);const message=this.threads.activeTurnMessage(claims.threadId);
+      if(!thread||message?.attemptId!==claims.attemptId)throw new SandboxForbiddenError('forbidden_thread','原回合已结束');
+      const mode=thread.interactionMode==='plan'?'read_only':thread.permissionMode??'full_access';
+      return this.threadTools.tool(thread.id,toolName,args,mode,claims.attemptId,request=>this.threads.approvals.request({threadId:thread.id,messageId:message.id,attemptId:claims.attemptId},request),
+        ()=>this.threads.activeTurnMessage(thread.id)?.attemptId===claims.attemptId);
+    }
     if(DEBUG_TOOL_NAMES.has(toolName)){
       if(claims.principalKind!=='thread_owner'||claims.toolPolicy==='none')throw new SandboxForbiddenError('forbidden_debug','仅会话负责人可操作调试工具');
       const thread=this.threads.getThread(claims.threadId);const message=this.threads.activeTurnMessage(claims.threadId);
@@ -1427,6 +1447,7 @@ export class DuolaWorkApp {
       }
     }
     this.sseClients.clear();
+    this.delegations.close();
     this.workmates.close();
     this.pullRequests.close();
     await this.projectScripts.close();
@@ -1571,7 +1592,7 @@ export class DuolaWorkApp {
       if (this.draining && ['POST','PATCH','PUT'].includes(method) && !/\/(abort|approvals|cancel-all|cancel)(?:\/|$)/.test(pathname)) {
         return sendJson(res, 503, { message: '后台正在准备更新，请稍后重试', error: 'draining' });
       }
-      if (['POST','PATCH','PUT'].includes(method) && (/\/(git|development|worktree-handoff|worktree-select|devices|terminals|preview)(?:\/|$)/.test(pathname) || pathname === '/api/v2/threads')) {
+      if (['POST','PATCH','PUT'].includes(method) && (/\/(git|development|worktree-handoff|worktree-select|devices|terminals|preview|delegations)(?:\/|$)/.test(pathname) || pathname === '/api/v2/threads')) {
         this.activeControls++;
         countedControl = true;
       }
@@ -2138,9 +2159,8 @@ export class DuolaWorkApp {
           };
         });
         const duolabase = this.duolabase.getPublicStatus();
-        const archives = this.db.sqlite
-          .prepare(`SELECT * FROM v2_legacy_archives ORDER BY imported_at DESC LIMIT 30`)
-          .all();
+        const archives = this.db.sqlite.prepare(`SELECT id,name,imported_at FROM v2_legacy_archives
+          UNION ALL SELECT id,title AS name,imported_at FROM v2_archives UNION ALL SELECT id,title AS name,updated_at AS imported_at FROM v2_threads WHERE status='archived' ORDER BY imported_at DESC LIMIT 100`).all();
 
         sendJson(res, 200, {
           members,
@@ -2167,6 +2187,7 @@ export class DuolaWorkApp {
       const legacyArchiveMatch = pathname.match(/^\/api\/v2\/legacy-archives\/([^/]+)$/);
       if (legacyArchiveMatch && method === 'GET') {
         const channelId = decodeURIComponent(legacyArchiveMatch[1]);
+        const imported=this.search.archive(channelId);if(imported)return sendJson(res,200,imported);
         const creds = this.loadHubCredentialsReadOnly();
         const storedRow = this.db.sqlite
           .prepare(`SELECT * FROM v2_legacy_archives WHERE id = ?`)
@@ -2719,6 +2740,15 @@ export class DuolaWorkApp {
           answers:body.answers&&typeof body.answers==='object'?body.answers as Record<string,unknown>:undefined});
         void execution.catch(()=>{});
         return sendJson(res,202,{thread:this.threads.getThread(threadId),messageId:body.messageId});
+      }
+      if(pathname==='/api/v2/thread-search'&&method==='GET')return sendJson(res,200,this.search.search({query:url.searchParams.get('q'),projectId:url.searchParams.get('projectId'),limit:url.searchParams.get('limit')}));
+      if(pathname==='/api/v2/settings/delegations'&&(method==='GET'||method==='PATCH'))return sendJson(res,200,method==='GET'?{maxConcurrent:this.delegations.limit()}:this.delegations.setLimit((await readJsonBody(req)).maxConcurrent));
+      const delegationRoute=pathname.match(/^\/api\/v2\/threads\/([^/]+)\/delegations(?:\/(cancel-all|[^/]+))?$/);
+      if(delegationRoute){const id=decodeURIComponent(delegationRoute[1]);if(!this.threads.getThread(id))return sendJson(res,404,{error:'对话不存在'});
+        if(method==='GET')return sendJson(res,200,delegationRoute[2]?this.delegations.status(id,decodeURIComponent(delegationRoute[2])):{tasks:this.delegations.list(id),...this.delegations.capabilities(id)});
+        if(method==='POST'&&delegationRoute[2]==='cancel-all')return sendJson(res,202,this.delegations.cancelAll(id));
+        if(method==='DELETE'&&delegationRoute[2])return sendJson(res,202,this.delegations.cancel(id,decodeURIComponent(delegationRoute[2])));
+        if(method==='POST'&&!delegationRoute[2])return sendJson(res,202,await this.delegations.delegate(id,await readJsonBody(req)));
       }
       const forkMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/fork$/);
       if (forkMatch && method === 'POST') {

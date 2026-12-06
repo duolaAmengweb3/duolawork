@@ -1,3 +1,4 @@
+import { migrateThreadSearch } from './thread-search.js';
 import { DatabaseSync } from 'node:sqlite';
 import { migrateProjects } from './projects.js';
 import fs from 'node:fs';
@@ -24,6 +25,7 @@ export class DuolaWorkDatabase {
     `);
     this.migrate();
     migrateProjects(this);
+    migrateThreadSearch(this);
   }
 
   public inTransaction<T>(fn: () => T): T {

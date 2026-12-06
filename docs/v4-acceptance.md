@@ -26,8 +26,7 @@ HTTP、SQLite、定时任务和远程中继改为独立后台进程，桌面通�
 
 ## 待完成
 
-- M3 51,000 个全部跟踪文件的 3 秒压力目标；功能实现与其他验收见下节。
-- M5 全文检索、受控委托、历史导入和完整发布验收。
+- 最终签名安装包、原生手机升级与生产激活验收。
 
 ## M3 实施与验收
 
@@ -40,9 +39,9 @@ HTTP、SQLite、定时任务和远程中继改为独立后台进程，桌面通�
 - **已验证并修正手册映射假设**：Codex `on-request + workspace-write` 会直接运行工作区内命令，不能实现界面描述的命令确认。因此自动编辑采用 `untrusted + workspace-write`，人工审批采用 `untrusted + read-only`，由原生 fileChange/commandExecution 回调逐次确认。工作树内自动编辑不弹卡，命令拒绝后未写入文件。官方应用服务协议参考：https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md 。
 - 真实 Agy：编辑批准/拒绝、自动编辑后拦命令、只读 Plan 提交与批准执行、运行中插话均通过。修复了只读权限误拒绝 `submit_plan` 以及只有结构化方案、无末尾正文时被当成空回复的问题。拒绝原生操作时 ACP 会终止当前回合并显示拒绝原因。
 - Claude 真实模型验收按用户 2026-12-06 明确指示取消：没有 Claude 账号，不再要求登录，也不作为交付阻断。持久进程、审批允许/拒绝、自动编辑范围、只读工具、插话双结果和方案批准的受控协议测试已通过；这些不替代真实 Claude 账号验收。
-- **工作树性能实测范围**：`/Users/duola/Desktop/applestore` 顶层并非 Git 仓库，不能按手册直接创建工作树。其有效子仓库 `apps/live/35_Mealry` 创建约 79ms、迁出约 60ms，保持原目录改动；HTTP 健康约 1ms。另加的 51,000 个全部跟踪文件压力夹具，在开启 Git 并行检出后约 3.98s/3.94s，未达到 3s 目标；服务健康约 8ms，未阻塞。保留完整检出，不通过删文件或稀疏检出来掩盖耗时。
+- **工作树性能实测范围**：`/Users/duola/Desktop/applestore` 顶层是多项目聚合目录，并非 Git 仓库；其有效子仓库 `apps/live/35_Mealry` 新建约 90.6ms、迁出约 59.3ms。额外 51,000 个全部跟踪文件的完整检出夹具，新建 2757ms、迁出 2780ms；执行期间 54 次健康请求最高 8.7ms。按本机实测将 Git 并行检出从 8 调为 4，达成 3s 目标，没有删文件、稀疏检出或提前返回。证据 `release/v4/m5/worktree-benchmark.log`。
 
-Claude 不列为待办；大仓压力耗时仍需在最终签收中明确列出，不将未达标压力指标标为通过。
+Claude 真实账号验收已按用户明确要求取消，不要求重新登录；大仓压力指标已在 M5 补齐。
 
 
 ## M4 已完成（2026-12-06）
@@ -56,3 +55,24 @@ Claude 不列为待办；大仓压力耗时仍需在最终签收中明确列出�
 - `npm run package:mac`：ad-hoc 签名成功，两次隔离冷启动、状态保留、打包版 PTY `pwd && node -v`、刷新回放全部通过。包体 core gzip 259.62 KiB，入口约 71.63 KiB，xterm 未预加载。
 - 录屏经 ffprobe 独立解码为 VP8，12 帧有效。证据保存在本机 `release/v4/m4/` 的 full-tests.log、mobile.log、package-mac.log、native-cdp.log、devices-live.log 及截图/WebM。真实 iOS/Android 面板截图已人工查看。
 - 此阶段只完成构建、隔离验收和源码提交，生产激活留在 M5 总验收之后。
+
+
+## M5 功能已完成（待最终发布验收）
+
+- 跨线程搜索使用 SQLite FTS5：英文 unicode61、中文 trigram，两个汉字的短词用原生 SQLite 匹配。插入、修改、删除、改标题和首次回填均有覆盖；触发器只使用 SQLite 内置功能，旧版程序回退后仍能正常写入。2 万条消息的英文与中文长词检索合计约 1.2ms，短词也验证命中。
+- 搜索侧栏可以定位消息，打开导入历史或已归档对话时保持只读。`thread_list/search/read/launch/send/transfer` 已接入，长消息支持序号与 textOffset 游标，分叉保留历史，merge_back 返回上下文并保留代码合并的显式审查步骤。
+- `delegate_task` 默认并发 3，可在常规设置调整为 1–6；深度固定 1，子任务没有继续派发入口。停止请求并行发出，未收到执行端确认时继续占用名额。子任务权限不高于父会话，成员必须能访问对应工作区，独立工作区使用真实 Git Worktree。
+- 结果通过持久队列回到父会话；已归档父会话恢复后补投，重启不会重复投递。JSON Schema 校验后的 submit_output 可作为完整交付。桌面/390px 手机界面覆盖搜索、只读归档、新建子任务、进度、一键停止以及子会话返回主会话。
+- **真实 Codex**：`gpt-6.2-sol` 主会话通过原生工具派发两个独立工作树任务，分别修改实现与编写单测；两名子任务提交文件与结构化结果，自动回传两条队列，主会话合入两分支并提交集成说明。独立复跑 6 项测试全绿，两个子提交均是主分支祖先，共 5 次原生回合。证据 `release/v4/m5/native-codex-report.json`。
+- **真实 Agy**：只读回合经 thread_search 取到未写在提示词中的历史 nonce，同时读取项目 `.agents/skills/` 与 AGENTS.md 并执行约定标记。没有启用写操作。证据 `release/v4/m5/native-agy-report.json`。Claude 只保留受控驱动测试，按用户要求不做真实账号验收。
+- T3 导入支持本机实际 `orchestration_v2_projection_*` 与旧 projection SQLite，以及线程 JSON/JSONL/导出目录；源 SQLite 以 readOnly 打开。真实当前线程 dry-run 识别到 1 个线程、1530 条文本消息，未执行实际历史迁入。隔离导入验证源文件 SHA 不变、重复执行零重复；文本存入只读归档并可检索。附件文件、账号密钥和 CLI 运行会话不迁移。
+- `node scripts/import-t3-archive.mjs --source <导出或SQLite> --dry-run` 预演；实际导入必须另传 `--target <隔离目标SQLite>`。构建需先完成，脚本拒绝覆盖源文件及运行中的目标数据库。
+- 新增 `npm run release:android` 与 `npm run publish:mobile`：先构建签名 APK，再验证包名、版本、真实签名与 SHA，原子发布到运行工作台的手机更新源。更新文件名带内容摘要，拒绝更换签名、降版或复用版本号覆盖不同 APK。
+- 版本统一为 4.0.0，Android/iOS build 16。最终安装与上线结果见下一节，未把源码测试当成生产已生效。
+
+## 最终构建与手机安装验收（2026-12-06）
+
+- 主项目完整回归 **178 PASS / 0 FAIL / 0 SKIP**；手机完整回归 **11 PASS / 0 FAIL / 0 SKIP**。手机 typecheck 与 4.0.0 build 均通过，iOS 模拟器原生 Xcode 构建成功。
+- 专用 Android 模拟器实际安装旧版 3.2.1（code 15）、以原生接入链接登录，再使用相同签名覆盖安装 4.0.0（code 16）。重新从桌面入口启动后，服务端确认沿用同一认证 session，直接进入原会话，未要求重新接入。旧版在连接后自动检查更新两次。证据 `release/v4/m5/native-mobile.log` 与升级前后截图。
+- 4.0.0 APK 实际签名 SHA-256 与既有更新源一致。APK SHA-256 为 `4e589f7a8e1360aa4899d4ddbc9d3c691004d89c954ec5d8271302761c7b3447`。Android 的系统安装确认仍由用户完成；没有宣称已安装到用户的实体手机。
+- iOS 原生包编译、安装及启动通过；首次接入链接停在系统“在 DuolaWork 中打开”确认，当前电脑控制接口无法取得模拟器窗口，因此未把 iOS 接入与 Keychain 恢复计为通过。此项是额外手机原生检查，不替代已通过的 M4 iOS 设备面板与手机浏览器连接恢复测试。没有修改用户原有模拟器。

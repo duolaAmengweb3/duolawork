@@ -95,7 +95,7 @@ export class WorktreeManager {
       const slug = branch.replace(/[^\w-]/g, '-').slice(0, 100);
       const worktreePath = path.join(this.threadWorktreesRoot, safeProject, slug + '-' + createHash('sha256').update(branch).digest('hex').slice(0,8));
       await fs.mkdir(path.dirname(worktreePath), { recursive: true, mode: 0o700 });
-      await git('-c','checkout.workers=8','-c','checkout.thresholdForParallelism=100','worktree', 'add', '-b', branch, worktreePath, baseSha);
+      await git('-c','checkout.workers=4','-c','checkout.thresholdForParallelism=100','worktree', 'add', '-b', branch, worktreePath, baseSha);
       return { worktreePath, branchName: branch, baseSha, baseRef: base };
     });
   }

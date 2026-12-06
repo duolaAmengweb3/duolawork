@@ -1,3 +1,5 @@
+import {workspaceGuidance} from '../workspace-guidance.js';
+import {THREAD_READ_NAMES} from '../thread-tools.js';
 import { runWithChatImages, type ChatImageDelivery } from './chat-image-delivery.js';
 import { ScopedTurnMcp } from './scoped-turn-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -509,7 +511,7 @@ export class DriverRegistry {
       const effectiveMcpServers = [...input.mcpServers ?? []];
       const dynamicTools = input.toolPolicy === 'none'
         ? input.dynamicTools?.filter(tool => !tool.name.startsWith('duolabase:')) : input.dynamicTools;
-      if (input.onToolCall && (!input.readOnly || dynamicTools?.some(tool=>tool.name==='submit_plan')) && !input.workspaceOnly &&
+      if (input.onToolCall && (!input.readOnly || dynamicTools?.some(tool=>tool.name==='submit_plan'||THREAD_READ_NAMES.has(tool.name))) && !input.workspaceOnly &&
           (driver.kind === 'acp-stdio' || driver.kind === 'claude-cli')) {
         const scoped = await this.turnMcp.prepare({ attemptId, memberId: input.member.id,
           scopeKey: input.scopeKey, cwd: input.cwd, tools: dynamicTools });
@@ -640,6 +642,7 @@ export class DriverRegistry {
       const planOnly=Boolean(input.readOnly&&dynamicTools?.some(tool=>tool.name==='submit_plan'));
       const canRender=Boolean(dynamicTools?.some(tool=>tool.name==='html_render'));
       let htmlSubmitted=false;
+      const canSubmit=Boolean(dynamicTools?.some(tool=>tool.name==='submit_output'));let outputSubmitted=false;
       const callTool = input.onToolCall ? async (name: string, args: Record<string, unknown>) => {
         if (timedOutReleased || cancelReason) throw new Error('ATTEMPT_CANCELED');
         noteProgress();
@@ -653,6 +656,7 @@ export class DriverRegistry {
           const result=await input.onToolCall!(name, secrets.args(args), attemptId, ask);
           if(planOnly&&name==='submit_plan')planSubmitted=true;
           if(canRender&&name==='html_render')htmlSubmitted=true;
+          if(canSubmit&&name==='submit_output'&&(result as any)?.ok===true)outputSubmitted=true;
           return result;
         } finally {
           noteProgress();
@@ -666,14 +670,14 @@ export class DriverRegistry {
       const execPromise = runWithChatImages(driver,
         {
           attemptId,
-          allowEmptyReply: input.targetKind !== 'thread_message'||planOnly||canRender,
+          allowEmptyReply: input.targetKind !== 'thread_message'||planOnly||canRender||canSubmit,
           member: input.member,
           scopeKey: input.scopeKey,
           cwd: input.cwd,
           nativeSessionId: ensured.nativeSessionId,
           bridgeMeta: currentBridgeMeta,
-          prompt: activePrompt,
-          fallbackFullPrompt,
+          prompt: activePrompt+workspaceGuidance(input.cwd,driver.kind),
+          fallbackFullPrompt: fallbackFullPrompt?fallbackFullPrompt+workspaceGuidance(input.cwd,driver.kind):fallbackFullPrompt,
           readOnly: input.readOnly,
           workspaceOnly: input.workspaceOnly,
           permissionMode: input.permissionMode,
@@ -755,7 +759,7 @@ export class DriverRegistry {
       if (cancelReason) {
         throw new Error(cancelReason);
       }
-      if((planSubmitted||htmlSubmitted)&&!res.text.trim())res.text=planSubmitted?'方案已生成':'已生成可视内容';
+      if((planSubmitted||htmlSubmitted||outputSubmitted)&&!res.text.trim())res.text=planSubmitted?'方案已生成':outputSubmitted?'结构化结果已提交':'已生成可视内容';
       if (input.targetKind === 'thread_message') requireTurnReply(res.text);
 
       const settledPrompt = res.sessionReset && fallbackFullPrompt ? fallbackFullPrompt : activePrompt;

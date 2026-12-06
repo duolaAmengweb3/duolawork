@@ -1,3 +1,4 @@
+import {THREAD_READ_NAMES} from '../src/server/thread-tools.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -84,7 +85,7 @@ test('A Plan is read-only, stores structured questions and executes only once af
  const app=new DuolaWorkApp({dbPath:path.join(root,'db'),autoImportAgentHub:false});
  app.db.upsertMember({id:'m',name:'Fixture',platformId:'codex',location:'local',driverKind:'mock',config:{},status:'ready',statusMessage:'',capabilities:{supportsIsolatedSessions:true,supportsSessionResume:true,supportsCancel:true,maxConcurrentRuns:1}});
  let executed=0;app.registry.mockDriver.handlers.set('m',async input=>{
-  if(input.readOnly){assert.deepEqual(input.dynamicTools?.map(tool=>tool.name),['submit_plan']);
+  if(input.readOnly){assert.ok(input.dynamicTools?.some(tool=>tool.name==='submit_plan'));assert.ok(input.dynamicTools?.every(tool=>tool.name==='submit_plan'||THREAD_READ_NAMES.has(tool.name)));
    await assert.rejects(input.onToolCall!('space_save_document',{title:'No write',content:'No'}),/只读/);
    await input.onToolCall!('submit_plan',{summary:'Update the page',steps:[{title:'Build the layout'},{title:'Verify on mobile'}],questions:[{id:'color',question:'Which theme?',options:['Light','Dark']}]});
    return{text:''};

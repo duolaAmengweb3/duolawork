@@ -1,3 +1,4 @@
+import { THREAD_ORCHESTRATION_NAMES, type ThreadTools } from './thread-tools.js';
 import {DEBUG_TOOL_NAMES,type DebugTools} from './debug-tools.js';
 import { actionBlocks } from './action-blocks.js';
 import { outcomeSchema } from './task-outcomes.js';
@@ -148,6 +149,7 @@ export class ThreadEngine {
   private activityRevision = 0;
   public space?: SpaceStore;
   public debugging?:DebugTools;
+  public threadTools?:ThreadTools;
   public preview?: PreviewWorkspace;
   public development?: DevelopmentTools;
   public onWorkspaceCreated?: (thread: ThreadRecord) => void;
@@ -1459,6 +1461,8 @@ export class ThreadEngine {
       dynamicTools.push(...previewTools);
       const debugTools=interactive&&!readOnly?this.debugging?.tools(thread.id)??[]:[];
       dynamicTools.push(...debugTools);
+      const threadTools=interactive?this.threadTools?.tools(thread.id,readOnly)??[]:[];
+      dynamicTools.push(...threadTools);
       const promptForDriver = formatPromptForDriver(initialPacket);
 
       // Extract any user-attached chat/space images referenced in this message for multimodal delivery
@@ -1573,6 +1577,11 @@ export class ThreadEngine {
             if(!planning||this.getMessage(placeholderAgentMsg.id)?.turnStatus!=='running')throw new Error('当前回合不可提交方案');
             proposedPlan=normalizePlan(args);
             return{ok:true,status:'awaiting_user_approval',note:'方案已保存，等待用户回答问题并批准后执行，请结束本轮。'};
+          }
+          if(THREAD_ORCHESTRATION_NAMES.has(toolName)){
+            if(!threadTools.some(tool=>tool.name===toolName))throw new Error('当前回合没有此会话工具权限');
+            return this.threadTools!.tool(thread.id,toolName,args,readOnly?'read_only':permissionMode,_toolAttemptId,approve,
+              ()=>this.getMessage(placeholderAgentMsg.id)?.turnStatus==='running'&&(this.getThread(thread.id)?.permissionMode??'full_access')===permissionMode);
           }
           if (readOnly) throw new Error('只读回合禁止更改会话或外部资源');
           if (DEVELOPMENT_TOOL_NAMES.has(toolName)) {

@@ -1,3 +1,4 @@
+import {THREAD_READ_NAMES,THREAD_ORCHESTRATION_NAMES} from '../thread-tools.js';
 import {spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {createHash,randomUUID} from 'node:crypto';
@@ -48,7 +49,7 @@ export class ClaudeStreamClient {
   const readOnly=input.readOnly||input.permissionMode==='read_only';
   const mcpServers=readOnly?input.mcpServers?.filter(server=>server.name==='duolawork-space'):input.mcpServers;
   const mode=readOnly?'plan':input.workspaceOnly||input.permissionMode==='auto_accept_edits'?'acceptEdits':input.permissionMode==='approval_required'?'manual':'bypassPermissions';
-  if(mcpServers?.length&&(!readOnly||input.dynamicTools?.some(tool=>tool.name==='submit_plan'))){
+  if(mcpServers?.length&&(!readOnly||input.dynamicTools?.some(tool=>tool.name==='submit_plan'||THREAD_READ_NAMES.has(tool.name)))){
    this.mcpFile=path.join(os.tmpdir(),'dw-claude-mcp-'+randomUUID()+'.json');
    fs.writeFileSync(this.mcpFile,JSON.stringify({mcpServers:Object.fromEntries(mcpServers.map(server=>[server.name,{type:'http',url:server.url,headers:server.headers}]))}),{mode:0o600});
   }
@@ -154,9 +155,10 @@ export class ClaudeStreamClient {
    const file=args.file_path??args.notebook_path??args.path;
    const inside=isPathInWorkspace(input.cwd,file??input.cwd);
    const forwarded=/^mcp__duolawork[-_]space__((?:preview_|device_)\w+)$/.exec(tool)?.[1];
-   const hostControlled=Boolean(forwarded&&input.dynamicTools?.some(definition=>definition.name===forwarded));
+   const threadTool=/^mcp__duolawork[-_]space__(\w+)$/.exec(tool)?.[1];
+   const hostControlled=Boolean((forwarded||threadTool&&THREAD_ORCHESTRATION_NAMES.has(threadTool))&&input.dynamicTools?.some(definition=>definition.name===(forwarded||threadTool)));
    const reading=readTools.has(tool)&&(!['Read','Glob','Grep'].includes(tool)||inside)||
-    Boolean(input.dynamicTools?.some(definition=>definition.name==='submit_plan')&&/^mcp__duolawork[-_]space__submit_plan$/.test(tool));
+    Boolean(input.dynamicTools?.some(definition=>(definition.name==='submit_plan'||THREAD_READ_NAMES.has(definition.name))&&new RegExp('^mcp__duolawork[-_]space__'+definition.name+'$').test(tool)));
    const editing=fileTools.has(tool)&&isPathInWorkspace(input.cwd,file);
    const scope=createHash('sha256').update(JSON.stringify([tool,file??args])).digest('hex');
    let choice:string|null|undefined;

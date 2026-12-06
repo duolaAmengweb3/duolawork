@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
+import {Menu,MenuTrigger,MenuPopup,MenuItem} from './components/ui/menu.js';
 import { PermissionPicker } from './PermissionPicker.js';
 import { useI18n } from './lib/i18n.js';
 import { workMateRequest } from './WorkMatePanel.js';
@@ -18,11 +19,13 @@ export default function SettingsPage({ tab, onTab, close, dark, toggleTheme, bui
   const [sessions, setSessions] = useState<AuthSessionRecord[]>([]);
   const [error, setError] = useState('');
   const [stopOnQuit, setStopOnQuit] = useState(false);
+  const [maxChildren,setMaxChildren]=useState(3);
   const labels: [SettingsTab, string][] = [['general', L('常规', 'General')], ['members', L('成员与节点', 'Members & nodes')],
     ['connectors', L('连接器', 'Connectors')], ['vault', L('凭证', 'Credentials')], ['schedules', L('定时任务', 'Schedules')], ['mobile', L('手机与通知', 'Mobile & notifications')]];
   useEffect(() => {
     if (tab === 'general') void workMateRequest<{ permissionMode: PermissionMode }>('/api/v2/settings/default-permission-mode')
       .then(value => setPermission(value.permissionMode)).catch(error => setError(error.message));
+    if(tab==='general')void workMateRequest<{maxConcurrent:number}>('/api/v2/settings/delegations').then(value=>setMaxChildren(value.maxConcurrent)).catch(error=>setError(error.message));
     if (tab === 'general') void workMateRequest<{ stopOnQuit: boolean }>('/api/v2/settings/desktop')
       .then(value => setStopOnQuit(value.stopOnQuit)).catch(error => setError(error.message));
     if (tab === 'mobile') void workMateRequest<{ sessions: AuthSessionRecord[] }>('/api/v2/auth/sessions')
@@ -50,6 +53,7 @@ export default function SettingsPage({ tab, onTab, close, dark, toggleTheme, bui
               try { const result = await workMateRequest<{ permissionMode: PermissionMode }>('/api/v2/settings/default-permission-mode', 'PATCH', { permissionMode }); setPermission(result.permissionMode); }
               catch (error) { setError((error as Error).message); }
             }}/></div>
+          <div className="settings-row"><strong>{L('每个对话最多同时运行的子任务','Concurrent subtasks per conversation')}</strong><Menu><MenuTrigger render={<button className="dw-btn dw-btn-outline">{maxChildren}</button>}/><MenuPopup>{[1,2,3,4,5,6].map(value=><MenuItem key={value} onClick={()=>{void workMateRequest<{maxConcurrent:number}>('/api/v2/settings/delegations','PATCH',{maxConcurrent:value}).then(result=>setMaxChildren(result.maxConcurrent)).catch(error=>setError(error.message));}}>{value}</MenuItem>)}</MenuPopup></Menu></div>
           <React.Suspense fallback={null}><ProjectSettings/></React.Suspense>
           <section><h2>{L('历史归档', 'Archives')}</h2>{archives.length ? archives.map(archive =>
             <button type="button" className="settings-archive" key={archive.id} onClick={() => onArchive(archive.id)}>{archive.name}</button>) : <p>{L('暂无历史归档', 'No archives')}</p>}</section>

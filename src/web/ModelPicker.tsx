@@ -37,11 +37,13 @@ type ConfigView = { catalog: ModelCatalog; preference: ModelPreference | null };
 export function ModelPicker({
   threadId,
   memberId,
-  perModel
+  perModel,
+  onSelect
 }: {
   threadId: string;
   memberId: string;
   perModel: boolean;
+  onSelect?: (preference: ModelPreference) => void;
 }) {
   const views = useViewCache();
   const { locale, L } = useI18n();
@@ -137,7 +139,7 @@ export function ModelPicker({
     const cached = views.peek<ConfigView>(key);
     const preference = views.peek<{ preference: ModelPreference | null }>(url)?.preference;
     const show = (data: ConfigView) => {
-      const pref = preference === undefined ? data.preference : preference;
+      const pref = onSelect ? saved ?? data.preference : preference === undefined ? data.preference : preference;
       const requested = id ?? pref?.model ?? data.catalog.defaultModel;
       const item = data.catalog.models.find((m) => m.id === requested) ?? data.catalog.models[0];
       setCatalog(data.catalog);
@@ -171,6 +173,7 @@ export function ModelPicker({
     setBusy(true);
     setError('');
     try {
+      if(onSelect){const preference={model,effort:effort||null};onSelect(preference);setSaved(preference);setOpen(false);trigger.current?.focus();return;}
       const r = await fetch(url, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
