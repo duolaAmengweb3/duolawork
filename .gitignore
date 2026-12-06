@@ -35,4 +35,5 @@ mobile/android/app/build/
 mobile/android/build/
 mobile/ios/App/build/
 mobile/ios/DerivedData/
+mobile/ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
 release/*.apk

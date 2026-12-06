@@ -16,7 +16,7 @@ import { toast } from 'sonner';
 import type { DuolaBasePublicStatus } from '../shared/types.js';
 import { ServiceIcon } from './ServiceIcon.js';
 import { Badge } from './components/ui/badge.js';
-import { Button } from './components/ui/button.js';
+import { Button, buttonVariants } from './components/ui/button.js';
 import { Card } from './components/ui/card.js';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from './components/ui/empty.js';
 import { Frame, FramePanel } from './components/ui/frame.js';
@@ -34,6 +34,9 @@ interface ConnectorItem {
   status?: string;
   health?: string;
   issueCode?: string | null;
+  issueMessage?: string | null;
+  authOrigin?: string;
+  createdBy?: string;
   endpointUrl?: string;
   toolCount?: number;
   tools?: Array<{ name: string; description?: string }>;
@@ -43,6 +46,7 @@ interface ConnectorItem {
 
 function isConnectorReady(c: ConnectorItem): boolean {
   if (c.status === 'disabled' || c.status === 'inactive') return false;
+  if ((c.health && c.health !== 'ready') || Boolean(c.issueCode)) return false;
   return c.health === 'ready' || c.status === 'active' || c.status === 'connected';
 }
 
@@ -552,6 +556,17 @@ export function ConnectorsPage({
               {connectorsPager.pageItems.map((conn) => {
               const isOk = isConnectorReady(conn);
               const isDisabled = conn.status === 'disabled' || conn.status === 'inactive';
+              const isConsoleManaged =
+                conn.authOrigin === 'oauth' ||
+                conn.authOrigin === 'duolawork_bridge' ||
+                conn.createdBy === 'owner';
+              const issueText =
+                conn.issueCode === 'oauth_authorization_required'
+                  ? L(
+                      'OAuth 授权已过期，请前往 DuolaBase 控制台重新授权',
+                      'OAuth expired. Re-authorize in DuolaBase Console.'
+                    )
+                  : conn.lastError || (!isOk ? conn.issueMessage || conn.issueCode || '' : '');
               const expanded = expandedConnId === conn.id;
               const tools = toolsByConn[conn.id] ?? conn.tools ?? [];
               return (
@@ -579,7 +594,15 @@ export function ConnectorsPage({
                       size="sm"
                       className="shrink-0"
                     >
-                      {isDisabled ? L('已停用', 'Disabled') : isOk ? L('可用', 'Ready') : conn.health || conn.status || L('待检测', 'Pending')}
+                      {isDisabled
+                        ? L('已停用', 'Disabled')
+                        : isOk
+                          ? L('可用', 'Ready')
+                          : conn.issueCode === 'oauth_authorization_required'
+                            ? L('需重新授权', 'Re-auth Needed')
+                            : conn.health === 'attention'
+                              ? L('需处理', 'Needs Attention')
+                              : conn.health || conn.status || L('待检测', 'Pending')}
                     </Badge>
                   </div>
 
@@ -592,9 +615,9 @@ export function ConnectorsPage({
                     </div>
                   )}
 
-                  {conn.lastError && (
+                  {issueText && (
                     <div className="rounded-lg bg-destructive/8 px-2.5 py-1.5 text-[11px] text-destructive-foreground">
-                      {conn.lastError}
+                      {issueText}
                     </div>
                   )}
 
@@ -625,22 +648,38 @@ export function ConnectorsPage({
                         <span>{L('检测', 'Check')}</span>
                       </Button>
                     </div>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => {
-                        setEditId(conn.id);
-                        setEditName(conn.name);
-                        setEditProvider(conn.provider || 'custom');
-                        setEditCategory(conn.category || 'general');
-                        setEditTransport(conn.transport === 'http_api' ? 'http_api' : 'http_mcp');
-                        setEditUrl(conn.endpointUrl || '');
-                        setEditToken('');
-                        setEditorOpen(true);
-                      }}
-                    >
-                      {L('编辑', 'Edit')}
-                    </Button>
+                    {isConsoleManaged && duolabaseStatus.consoleUrl ? (
+                      <a
+                        href={duolabaseStatus.consoleUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={buttonVariants({ variant: 'ghost', size: 'xs' })}
+                      >
+                        <ExternalLink size={11} />
+                        <span>
+                          {conn.issueCode === 'oauth_authorization_required'
+                            ? L('前往授权', 'Re-authorize')
+                            : L('控制台', 'Console')}
+                        </span>
+                      </a>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          setEditId(conn.id);
+                          setEditName(conn.name);
+                          setEditProvider(conn.provider || 'custom');
+                          setEditCategory(conn.category || 'general');
+                          setEditTransport(conn.transport === 'http_api' ? 'http_api' : 'http_mcp');
+                          setEditUrl(conn.endpointUrl || '');
+                          setEditToken('');
+                          setEditorOpen(true);
+                        }}
+                      >
+                        {L('编辑', 'Edit')}
+                      </Button>
+                    )}
                   </div>
 
                   {expanded && (
