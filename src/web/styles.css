@@ -188,9 +188,10 @@
 
 /* Pin & archive buttons inside channel row */
 .channel-list .channel-row {
+  --row-surface: #f7f8fb;
   position: relative;
   width: 100%;
-  height: 34px;
+  height: 36px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -200,6 +201,7 @@
   transition: background-color 0.12s ease;
 }
 .channel-list .channel-row:hover {
+  --row-surface: #eef0f5;
   background: #eef0f5;
   padding-right: 54px;
 }
@@ -207,8 +209,9 @@
   padding-right: 54px;
 }
 .channel-list .channel-row.selected {
+  --row-surface: #e8edfb;
   background: #e8edfb;
-  color: #3e60bc;
+  color: #2f54b3;
 }
 .channel-list .channel-row > .channel-open-btn {
   flex: 1;
@@ -217,12 +220,16 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 4px 0 9px;
+  padding: 0 4px 0 8px;
   text-align: left;
-  color: #586981;
+  color: #243146;
+}
+.channel-list .channel-row > .channel-open-btn .channel-copy {
+  color: #243146;
+  font-weight: 500;
 }
 .channel-list .channel-row.selected > .channel-open-btn .channel-copy {
-  color: #3558b2;
+  color: #2f54b3;
   font-weight: 600;
 }
 .channel-row > .channel-mate-jump {
@@ -380,20 +387,50 @@ html.dark {
 .dark .nav-home {
   color: #a6b2c6;
 }
+.dark .channel-list .channel-row {
+  --row-surface: #161920;
+}
 .dark .nav-home:hover,
 .dark .channel-list .channel-row:hover {
+  --row-surface: #202531;
   background: #202531;
 }
 .dark .nav-home.selected,
 .dark .channel-list .channel-row.selected {
+  --row-surface: #1e2a45;
   background: #1e2a45;
   color: #7ea4fb;
 }
 .dark .channel-list .channel-row > .channel-open-btn .channel-copy {
-  color: #cbd4e6;
+  color: #dce5f4;
 }
 .dark .channel-list .channel-row.selected > .channel-open-btn .channel-copy {
   color: #93b5ff;
+}
+.dark .channel-list > section + section {
+  border-top-color: #252b38;
+}
+.dark .project-group-heading button,
+.dark .project-group-label {
+  color: #8391aa;
+}
+.dark .project-group-heading button:hover {
+  color: #dce5f4;
+}
+.dark .project-group-count {
+  background: rgba(148, 163, 184, 0.14);
+  color: #8f9db5;
+}
+.dark .project-group-items {
+  border-left-color: #272d3b;
+}
+.dark .thread-status-dot.is-corner.is-idle {
+  background: #4a5568;
+}
+.dark .channel-agent-logo.agent-avatar.small:not(:has(img[data-artwork="app-icon"])):not(:has(img[data-artwork="mascot"])) {
+  background: #202633;
+  border-color: #2d3546;
+  color: #9fb0c9;
 }
 .dark .comm-main,
 .dark .comm-header {

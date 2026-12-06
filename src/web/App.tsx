@@ -423,7 +423,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
-  const [buildVersion, setBuildVersion] = useState<string>('4.0.1');
+  const [buildVersion, setBuildVersion] = useState<string>('4.0.2');
   const [hasDesktopDialog, setHasDesktopDialog] = useState<boolean>(() => Boolean(getDesktopBridge()));
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
@@ -3591,7 +3591,15 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     aria-current={selected ? 'true' : undefined}
                     title={metaTitle}
                   >
-                    <span className={`thread-status-dot is-${dotState}`} aria-hidden="true" />
+                    <span className="channel-avatar-wrap" aria-hidden="true">
+                      <AgentAvatar
+                        small
+                        name={ownerName}
+                        platformId={owner?.platformId}
+                        className="channel-agent-logo"
+                      />
+                      <span className={`thread-status-dot is-${dotState} is-corner`} />
+                    </span>
                     <span className="channel-copy">{t.title}</span>
                   </button>
                   {mainLive === 'waiting_approval' ? (

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, Pin, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, FolderOpen, Pin, Plus } from 'lucide-react';
 import type { ProjectRecord, ThreadRecord } from '../shared/types.js';
 import { Menu, MenuTrigger, MenuPopup, MenuItem } from './components/ui/menu.js';
 import { useI18n } from './lib/i18n.js';
@@ -111,7 +111,12 @@ export function ProjectThreads({
                   aria-expanded={!isCollapsed}
                   onClick={() => toggleCollapsed(project.id)}
                 >
-                  {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                  {isCollapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                  {isCollapsed ? (
+                    <Folder size={13} className="project-group-folder" aria-hidden="true" />
+                  ) : (
+                    <FolderOpen size={13} className="project-group-folder" aria-hidden="true" />
+                  )}
                   <span className="project-group-name">{project.id === 'default' ? L('通用对话', 'General') : project.title}</span>
                   <span className="project-group-count">{rows.length}</span>
                 </button>
@@ -149,7 +154,7 @@ export function ProjectThreads({
                 )}
               </div>
               {!isCollapsed && (
-                <>
+                <div className="project-group-items">
                   {visibleRows.map(renderThread)}
                   {rows.length > PER_PROJECT_LIMIT && !filterActive && (
                     <button
@@ -162,7 +167,7 @@ export function ProjectThreads({
                         : L('收起', 'Show less')}
                     </button>
                   )}
-                </>
+                </div>
               )}
             </section>
           );

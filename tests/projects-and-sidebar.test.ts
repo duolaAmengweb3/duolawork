@@ -176,6 +176,14 @@ test('Two-layer sidebar filters multi-status Main+Mate, caps 5 per project, and 
     assert.equal(await page.locator('#workbench-sidebar .thread-mate-list').count(), 0);
 
     const projectSection = page.locator('[data-project-id]').filter({ hasText: 'applestore' });
+    assert.ok(await projectSection.locator('.project-group-folder').count() >= 1);
+    assert.ok(await projectSection.locator('.channel-agent-logo').count() >= 5);
+    const indentCheck = await projectSection.evaluate((section) => {
+      const heading = section.querySelector<HTMLElement>('.project-group-heading')?.getBoundingClientRect();
+      const row = section.querySelector<HTMLElement>('.project-group-items .channel-row')?.getBoundingClientRect();
+      return heading && row ? row.left - heading.left : -1;
+    });
+    assert.ok(indentCheck > 0, `expected project rows to indent inside folder group, got ${indentCheck}`);
     assert.equal(await projectSection.locator('.channel-row').count(), 5);
     await projectSection.getByRole('button', { name: '展开其余 2 条…' }).click();
     assert.equal(await projectSection.locator('.channel-row').count(), 7);
