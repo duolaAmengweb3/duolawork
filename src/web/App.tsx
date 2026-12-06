@@ -1,5 +1,6 @@
 import { ProjectThreads } from './ProjectThreads.js';
-import type { ProjectRecord, SettingsTab, MemberQuotaSnapshot } from '../shared/types.js';
+import { MateTabBar, dotClassForStatus } from './MateTabBar.js';
+import type { ProjectRecord, SettingsTab, MemberQuotaSnapshot, ThreadLiveStatus } from '../shared/types.js';
 import { mobileRuntime, useWorkbenchMedia } from './lib/mobile-runtime.js';
 import { MobileSheet } from './lib/mobile-sheet.js';
 import type { MobileTarget } from '../shared/notification-types.js';
@@ -174,10 +175,38 @@ function isPendingThreadId(id: string): boolean {
   return id.startsWith('__pending_new_');
 }
 
+const THREAD_SEEN_KEY = 'dw2-thread-seen-v1';
+
+function formatShortTime(iso: string, locale: 'zh' | 'en'): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return date.toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', { hour: '2-digit', minute: '2-digit' });
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate()
+  ) {
+    return locale === 'en' ? 'Yest' : '昨天';
+  }
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
 interface DesktopBridge {
   isDesktop?: boolean;
   chooseDirectory?: (defaultPath?: string) => Promise<string | null>;
   setTheme?: (theme: 'light' | 'dark') => Promise<unknown>;
+  setActiveThread?: (threadId: string) => void;
+  showNotification?: (notice: unknown) => Promise<unknown>;
+  onOpenNotice?: (callback: (payload: { threadId?: string; cardId?: string }) => void) => () => void;
 }
 
 const workspaceToolLabels: Record<string, { zh: string; en: string }> = {
@@ -376,12 +405,25 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
   const [threadSearch, setThreadSearch] = useState<string>('');
+  const [sidebarFilter, setSidebarFilter] = useState<'all' | 'running' | 'waiting'>('all');
+  const seenInitializedRef = useRef<boolean>((() => {
+    try { return Boolean(localStorage.getItem(THREAD_SEEN_KEY)); } catch { return false; }
+  })());
+  const [seenThreads, setSeenThreads] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem(THREAD_SEEN_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [tasks, setTasks] = useState<TaskWithLatestRun[]>([]);
   const [duolabaseStatus, setDuolabaseStatus] = useState<DuolaBasePublicStatus>(DEFAULT_DB_STATUS);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
+  const [buildVersion, setBuildVersion] = useState<string>('4.0.1');
   const [hasDesktopDialog, setHasDesktopDialog] = useState<boolean>(() => Boolean(getDesktopBridge()));
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
@@ -461,7 +503,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [openChatTask, setOpenChatTask] = useState<{ id: string; runId?: string } | null>(null);
   const chatTaskDetailRef = useRef<HTMLDivElement>(null);
   const taskNavigation = useRef(0);
-  const [collapsedMateGroups, setCollapsedMateGroups] = useState<Set<string>>(() => new Set());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mateInbox, setMateInbox] = useState<{ threadId: string; flows: WorkMateFlowRecord[] } | null>(null);
   const [newTaskThreadId, setNewTaskThreadId] = useState('');
@@ -699,7 +740,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     if (pendingNewThread && activeThreadId === pendingNewThread.tempId) {
       return {
         id: pendingNewThread.tempId,
-        projectId: 'default',
+        projectId: pendingNewThread.projectId || 'default',
         workspacePath: null,
         title: pendingNewThread.title,
         activeOwnerMemberId: pendingNewThread.activeOwnerMemberId,
@@ -714,15 +755,110 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     return { ...activeMate.thread, workspacePath: activeMate.thread.workspacePath ?? mainThread?.workspacePath ?? null, workspaceNodeId: activeMate.thread.workspaceNodeId ?? mainThread?.workspaceNodeId };
   }, [activeThreadId, activeMate, mainThread, pendingNewThread]);
 
+  const allExistingShortIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const thread of threads) {
+      if (thread.shortId) set.add(thread.shortId.toLowerCase());
+    }
+    for (const mate of sidebarMates) {
+      if (mate.thread.shortId) set.add(mate.thread.shortId.toLowerCase());
+    }
+    return set;
+  }, [threads, sidebarMates]);
+
   const visibleThreads = useMemo(() => {
     const q = threadSearch.trim().toLowerCase();
     if (!q) return threads;
     return threads.filter((t) => {
       const owner = memberById.get(t.activeOwnerMemberId)?.name || '';
-      return t.title.toLowerCase().includes(q) || owner.toLowerCase().includes(q) ||
-        sidebarMates.some(mate => mate.mainThreadId === t.id && mate.thread.title.toLowerCase().includes(q));
+      return t.title.toLowerCase().includes(q) ||
+        (t.shortId?.toLowerCase().includes(q) ?? false) ||
+        owner.toLowerCase().includes(q) ||
+        sidebarMates.some(mate => mate.mainThreadId === t.id && (
+          mate.thread.title.toLowerCase().includes(q) ||
+          (mate.thread.shortId?.toLowerCase().includes(q) ?? false)
+        ));
     });
   }, [threads, threadSearch, memberById, sidebarMates]);
+
+  const threadSummariesById = useMemo(() => {
+    const matesByMain = new Map<string, WorkMateRecord[]>();
+    for (const mate of sidebarMates) {
+      const list = matesByMain.get(mate.mainThreadId) ?? [];
+      list.push(mate);
+      matesByMain.set(mate.mainThreadId, list);
+    }
+    const map = new Map<string, {
+      mates: WorkMateRecord[];
+      mainLive: ThreadLiveStatus;
+      waitingMate?: WorkMateRecord;
+      runningMate?: WorkMateRecord;
+      watchingMate?: WorkMateRecord;
+      isRunning: boolean;
+      isWaiting: boolean;
+      dotState: 'wait' | 'run' | 'watch' | 'done' | 'idle';
+    }>();
+    const mateStatusOf = (mate: WorkMateRecord): ThreadLiveStatus =>
+      mate.activity ?? mate.thread.liveStatus ?? 'idle';
+
+    for (const t of threads) {
+      const mates = matesByMain.get(t.id) ?? [];
+      const mainLive: ThreadLiveStatus = t.liveStatus ?? 'idle';
+      const waitingMate = mates.find(m => mateStatusOf(m) === 'waiting_approval');
+      const runningMate = mates.find(m => ['running', 'queued'].includes(mateStatusOf(m)));
+      const watchingMate = mates.find(m => mateStatusOf(m) === 'watching');
+      const isRunning = mainLive === 'running' || mainLive === 'queued' || Boolean(runningMate);
+      const isWaiting = mainLive === 'waiting_approval' || Boolean(waitingMate);
+      const hasUnseen = seenInitializedRef.current && t.id !== mainThreadId && (
+        t.updatedAt > (seenThreads[t.id] || '') ||
+        mates.some(m => m.thread.updatedAt > (seenThreads[m.thread.id] || ''))
+      );
+      const dotState: 'wait' | 'run' | 'watch' | 'done' | 'idle' =
+        mainLive === 'waiting_approval' ? 'wait'
+          : (mainLive === 'running' || mainLive === 'queued') ? 'run'
+            : (mainLive === 'watching' || Boolean(watchingMate)) ? 'watch'
+              : hasUnseen ? 'done' : 'idle';
+      map.set(t.id, { mates, mainLive, waitingMate, runningMate, watchingMate, isRunning, isWaiting, dotState });
+    }
+    return map;
+  }, [threads, sidebarMates, mainThreadId, seenThreads]);
+
+  const { runningCount, waitingCount, urgentIds, sidebarThreads } = useMemo(() => {
+    let run = 0;
+    let wait = 0;
+    const urgent = new Set<string>();
+    for (const t of visibleThreads) {
+      const s = threadSummariesById.get(t.id);
+      if (s?.isRunning) run += 1;
+      if (s?.isWaiting) wait += 1;
+      if (s?.isRunning || s?.isWaiting) urgent.add(t.id);
+    }
+    const filtered = sidebarFilter === 'running'
+      ? visibleThreads.filter(t => threadSummariesById.get(t.id)?.isRunning)
+      : sidebarFilter === 'waiting'
+        ? visibleThreads.filter(t => threadSummariesById.get(t.id)?.isWaiting)
+        : visibleThreads;
+    return { runningCount: run, waitingCount: wait, urgentIds: urgent, sidebarThreads: filtered };
+  }, [visibleThreads, threadSummariesById, sidebarFilter]);
+
+  useEffect(() => {
+    if (viewMode !== 'thread' || !activeThread || isPendingThreadId(activeThread.id)) return;
+    setSeenThreads(prev => {
+      const next = { ...prev };
+      let changed = false;
+      if (next[activeThread.id] !== activeThread.updatedAt) {
+        next[activeThread.id] = activeThread.updatedAt;
+        changed = true;
+      }
+      if (mainThread && next[mainThread.id] !== mainThread.updatedAt) {
+        next[mainThread.id] = mainThread.updatedAt;
+        changed = true;
+      }
+      if (!changed) return prev;
+      try { localStorage.setItem(THREAD_SEEN_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, [viewMode, activeThread?.id, activeThread?.updatedAt, mainThread?.id, mainThread?.updatedAt]);
 
   const serviceScope = (status: DuolaBasePublicStatus) =>
     JSON.stringify([status.endpoint, status.enabled, status.hasToken, status.tokenSource]);
@@ -763,6 +899,17 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     setProjects(data.projects || []);
     if (data.buildInfo?.id) {
       setBuildId(String(data.buildInfo.id));
+    }
+    if (data.buildInfo?.version) {
+      setBuildVersion(String(data.buildInfo.version));
+    }
+    if (!seenInitializedRef.current) {
+      const initialSeen: Record<string, string> = {};
+      for (const th of (data.threads || []) as ThreadRecord[]) initialSeen[th.id] = th.updatedAt;
+      for (const m of (data.mates || []) as WorkMateRecord[]) initialSeen[m.thread.id] = m.thread.updatedAt;
+      seenInitializedRef.current = true;
+      setSeenThreads(initialSeen);
+      try { localStorage.setItem(THREAD_SEEN_KEY, JSON.stringify(initialSeen)); } catch { /* ignore */ }
     }
     setHasDesktopDialog(Boolean(data.hasDesktopDialog || getDesktopBridge()));
 
@@ -1194,6 +1341,10 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           window.dispatchEvent(new CustomEvent('dw-notice', { detail: parsed.payload }));
           return;
         }
+        if (parsed.type === 'device.alert') {
+          window.dispatchEvent(new CustomEvent('dw-device-alert', { detail: parsed.payload }));
+          return;
+        }
         if (/^(approval\.|task\.run_|thread\.message(?:_updated)?$|connected$)/.test(parsed.type) &&
           matchMedia('(max-width: 768px)').matches) window.dispatchEvent(new Event('dw-mobile-status'));
 
@@ -1251,6 +1402,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           const approvalUrl = pendingApprovalsUrl(parsed.threadId);
           views.invalidate(approvalUrl);
           if (parsed.threadId === cur.activeThreadId) void views.json(approvalUrl, 0).catch(() => {});
+          void cur.loadBootstrap(true);
           return;
         }
         if (parsed.type === 'workmate.list_updated' || parsed.type === 'workmate.updated') void cur.loadBootstrap(true);
@@ -1622,6 +1774,38 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     setMobileSidebarOpen(false);
   };
 
+  const openNoticeRef = useRef((threadId: string, cardId?: string) => {
+    handleSelectExistingThread(threadId);
+    setSpaceOpen(false);
+    if (cardId) revealCard(cardId);
+  });
+  openNoticeRef.current = (threadId: string, cardId?: string) => {
+    handleSelectExistingThread(threadId);
+    setSpaceOpen(false);
+    if (cardId) revealCard(cardId);
+  };
+
+  useEffect(() => {
+    const activeId = viewMode === 'thread' && activeThreadId && !isPendingThreadId(activeThreadId) ? activeThreadId : '';
+    document.documentElement.dataset.dwActiveThread = activeId;
+    getDesktopBridge()?.setActiveThread?.(activeId);
+  }, [viewMode, activeThreadId]);
+
+  useEffect(() => {
+    const offDesktop = getDesktopBridge()?.onOpenNotice?.((payload) => {
+      if (payload?.threadId) openNoticeRef.current(payload.threadId, payload.cardId);
+    });
+    const onOpenThread = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; cardId?: string }>).detail;
+      if (detail?.threadId) openNoticeRef.current(detail.threadId, detail.cardId);
+    };
+    window.addEventListener('dw-open-thread', onOpenThread);
+    return () => {
+      offDesktop?.();
+      window.removeEventListener('dw-open-thread', onOpenThread);
+    };
+  }, []);
+
   useEffect(() => {
     if (!mobileRuntime()) return;
     const back = (event: Event) => {
@@ -1655,19 +1839,31 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     return () => window.removeEventListener('keydown', shortcut);
   }, []);
 
-  const handleCreateMate = async (rootId: string) => {
+  const handleCreateMate = async (rootId: string, input?: { title?: string; shortId?: string }) => {
     if (creatingMateFor) return;
     const navigation = taskNavigation.current;
     setCreatingMateFor(rootId);
     try {
-      const mate = await workMateRequest<WorkMateRecord>(threadUrl(rootId) + '/workmates', 'POST');
+      const mate = await workMateRequest<WorkMateRecord>(threadUrl(rootId) + '/workmates', 'POST', input ?? {});
       setSidebarMates(current => current.some(item => item.thread.id === mate.thread.id) ? current : [...current, mate]);
       if (navigation === taskNavigation.current) handleSelectExistingThread(mate.thread.id, rootId);
-    } catch (error) {
-      showChatNotice((error as Error).message);
     } finally {
       setCreatingMateFor('');
     }
+  };
+
+  const handleUpdateMate = async (mateThreadId: string, patch: { title?: string; shortId?: string }) => {
+    if (!patch.title && !patch.shortId) return;
+    const res = await fetch(threadUrl(mateThreadId), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.message || data.error || L('更新失败', 'Failed to update Mate'));
+    }
+    await loadBootstrap(true);
   };
 
   const openFullTask = (taskId: string, runId?: string) => {
@@ -3262,32 +3458,64 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           </div>
         </div>
 
-        <div className="comm-search">
-          <Search size={15} />
-          <input
-            type="text"
-            value={threadSearch}
-            onChange={(e) => setThreadSearch(e.target.value)}
-            onKeyDown={event=>{if(event.key==='Escape')setThreadSearch('');if(event.key==='ArrowDown'){event.preventDefault();document.querySelector<HTMLButtonElement>('.thread-search-results button')?.focus();}}}
-            placeholder={t('searchThreads')}
-            aria-label={t('searchThreads')}
-          />
-          {threadSearch && (
-            <button type="button" onClick={() => setThreadSearch('')} aria-label={L('清空搜索', 'Clear search')}>
-              <X size={13} />
-            </button>
-          )}
-        </div>
-
-        <div className="sidebar-caption">
-          <span>{t('sidebarThreads')}</span>
+        <div className="sidebar-search-row">
+          <div className="comm-search">
+            <Search size={14} />
+            <input
+              type="text"
+              value={threadSearch}
+              onChange={(e) => setThreadSearch(e.target.value)}
+              onKeyDown={event=>{if(event.key==='Escape')setThreadSearch('');if(event.key==='ArrowDown'){event.preventDefault();document.querySelector<HTMLButtonElement>('.thread-search-results button')?.focus();}}}
+              placeholder={t('searchThreads')}
+              aria-label={t('searchThreads')}
+            />
+            {threadSearch && (
+              <button type="button" onClick={() => setThreadSearch('')} aria-label={L('清空搜索', 'Clear search')}>
+                <X size={13} />
+              </button>
+            )}
+          </div>
           <button
             type="button"
+            className="sidebar-new-thread-btn"
             aria-label={t('newThreadAria')}
             title={t('newThreadTitle')}
             onClick={() => void handleCreateThread()}
           >
-            <Plus size={17} />
+            <Plus size={16} />
+          </button>
+        </div>
+
+        <div className="sidebar-status-filters" role="tablist" aria-label={L('会话状态筛选', 'Filter conversations by status')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarFilter === 'all'}
+            className={`sidebar-filter-pill ${sidebarFilter === 'all' ? 'active' : ''}`}
+            onClick={() => setSidebarFilter('all')}
+          >
+            <span>{L('全部', 'All')}</span>
+            <span className="pill-num">{visibleThreads.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarFilter === 'running'}
+            className={`sidebar-filter-pill ${sidebarFilter === 'running' ? 'active' : ''}`}
+            onClick={() => setSidebarFilter('running')}
+          >
+            <span>{L('进行中', 'Active')}</span>
+            <span className={`pill-num ${runningCount > 0 ? 'is-run' : ''}`}>{runningCount}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarFilter === 'waiting'}
+            className={`sidebar-filter-pill ${sidebarFilter === 'waiting' ? 'active' : ''}`}
+            onClick={() => setSidebarFilter('waiting')}
+          >
+            <span>{L('待确认', 'Approval')}</span>
+            <span className={`pill-num ${waitingCount > 0 ? 'is-wait' : ''}`}>{waitingCount}</span>
           </button>
         </div>
 
@@ -3304,8 +3532,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               pendingNewThread.status === 'creating'
                 ? L('正在创建…', 'Creating…')
                 : pendingNewThread.status === 'canceled'
-                  ? L('已取消 · 草稿已保留', 'Canceled · Draft saved')
-                  : L('创建失败 · 草稿已保留', 'Failed · Draft saved');
+                  ? L('已取消', 'Canceled')
+                  : L('创建失败', 'Failed');
             return (
               <div
                 key={pendingNewThread.tempId}
@@ -3324,100 +3552,117 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   }}
                   className="channel-open-btn"
                   aria-current={pSelected ? 'true' : undefined}
+                  title={`${pOwnerName} · ${pSubtitle}`}
                 >
-                  <AgentAvatar
-                    small
-                    name={pOwnerName}
-                    platformId={pOwner?.platformId}
-                    status={pOwner?.status}
-                  />
-                  <span className="channel-copy">
-                    {pendingNewThread.title}
-                    <small>
-                      {pOwnerName} · {pSubtitle}
-                    </small>
+                  <span className="thread-status-dot is-run" aria-hidden="true" />
+                  <span className="channel-copy">{pendingNewThread.title}</span>
+                  <span className="channel-trailing">
+                    <span className="channel-time">{pSubtitle}</span>
                   </span>
                 </button>
               </div>
             );
           })()}
-          <ProjectThreads projects={projects} threads={visibleThreads} onCreate={(id,strategy) => void handleCreateThread(projects.find(project => project.id === id)?.defaultMemberId || undefined, id, strategy)} renderThread={(t) => {
-            const owner = memberById.get(t.activeOwnerMemberId);
-            const ownerName = owner?.name || t.activeOwnerMemberId;
-            const selected = viewMode === 'thread' && activeThreadId === t.id;
-            const mates = sidebarMates.filter(mate => mate.mainThreadId === t.id);
-            const expanded = !collapsedMateGroups.has(t.id);
-            return (
-              <React.Fragment key={t.id}>
-              <div className={`channel-row ${selected ? 'selected' : ''}`}>
-                <button type="button" className="thread-mate-disclosure" aria-expanded={expanded} data-connected={expanded && mates.length > 0 || undefined}
-                  aria-label={expanded ? L('折叠搭档', 'Collapse mates') : L('展开搭档', 'Expand mates')}
-                  onClick={() => setCollapsedMateGroups(previous => {
-                    const next = new Set(previous);
-                    if (next.has(t.id)) next.delete(t.id);
-                    else next.add(t.id);
-                    return next;
-                  })}>{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectExistingThread(t.id)}
-                  className="channel-open-btn"
-                  aria-current={selected ? 'true' : undefined}
-                >
-                  <AgentAvatar
-                    small
-                    name={ownerName}
-                    platformId={owner?.platformId}
-                    status={owner?.status}
-                  />
-                  <span className="channel-copy">
-                    {t.title}
-                    <small>
-                      {ownerName} · {new Date(t.updatedAt).toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', { hour: '2-digit', minute: '2-digit' })}
-                    </small>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => void handleTogglePinThread(t, e)}
-                  className={`channel-pin-btn ${t.pinnedAt ? 'is-pinned' : ''}`}
-                  aria-label={t.pinnedAt ? L('取消置顶对话', 'Unpin thread') : L('置顶对话', 'Pin thread')}
-                  title={t.pinnedAt ? L('取消置顶', 'Unpin') : L('置顶对话', 'Pin thread')}
-                >
-                  {t.pinnedAt ? <PinOff size={12} /> : <Pin size={12} />}
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => void handleArchiveThread(t, e)}
-                  className="channel-archive-btn"
-                  aria-label={L('归档对话', 'Archive thread')}
-                  title={L('归档对话', 'Archive thread')}
-                >
-                  <Archive size={12} />
-                </button>
-              </div>
-              {expanded && <div className="thread-mate-list" role="group" aria-label={L('对话搭档', 'Conversation mates')}>
-                {mates.length > 0 && <div className="thread-mate-children">
-                  {mates.map(mate => <button key={mate.thread.id} type="button" className="thread-mate-item"
-                    aria-label={mate.thread.title}
-                    aria-description={mate.activity === 'running' ? L('执行中', 'Running') : mate.activity === 'queued' ? L('排队中', 'Queued')
-                      : mate.activity === 'watching' ? L('已设唤醒', 'Watching') : undefined}
-                    aria-current={viewMode === 'thread' && activeThreadId === mate.thread.id ? 'true' : undefined}
-                    onClick={() => handleSelectExistingThread(mate.thread.id)}>
-                    <MessageSquare size={13} /><span>{mate.thread.title}</span>
-                    {mate.activity && <small className="thread-mate-badge">{mate.activity === 'running' ? L('执行中', 'Running')
-                      : mate.activity === 'queued' ? L('排队中', 'Queued') : L('已设唤醒', 'Watching')}</small>}
-                  </button>)}
-                </div>}
-                <button type="button" disabled={Boolean(creatingMateFor)} onClick={() => void handleCreateMate(t.id)}>
-                  <Plus size={13} />{creatingMateFor === t.id ? L('创建中…', 'Creating…') : L('新建 Mate', 'New Mate')}
-                </button>
-              </div>}
-              </React.Fragment>
-            );
-          }} />
-          {visibleThreads.length === 0 && !pendingNewThread && (
-            <p className="sidebar-empty">{t('sidebarEmpty')}</p>
+          <ProjectThreads
+            projects={projects}
+            threads={sidebarThreads}
+            filterActive={sidebarFilter !== 'all' || Boolean(threadSearch.trim())}
+            urgentIds={urgentIds}
+            activeMainId={mainThreadId}
+            onCreate={(id, strategy) => void handleCreateThread(projects.find(project => project.id === id)?.defaultMemberId || undefined, id, strategy)}
+            renderThread={(t) => {
+              const owner = memberById.get(t.activeOwnerMemberId);
+              const ownerName = owner?.name || t.activeOwnerMemberId;
+              const selected = viewMode === 'thread' && mainThreadId === t.id;
+              const summary = threadSummariesById.get(t.id);
+              const mates = summary?.mates ?? [];
+              const dotState = summary?.dotState ?? 'idle';
+              const mainLive = summary?.mainLive ?? 'idle';
+              const waitingMate = summary?.waitingMate;
+              const runningMate = summary?.runningMate;
+              const hasExtraMates = mates.length > 1 || mates.some(m => !m.isDefault);
+              const metaTitle = [ownerName, t.shortId, t.branchName].filter(Boolean).join(' · ');
+              return (
+                <div key={t.id} className={`channel-row ${selected ? 'selected' : ''}`}>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectExistingThread(t.id)}
+                    className="channel-open-btn"
+                    aria-current={selected ? 'true' : undefined}
+                    title={metaTitle}
+                  >
+                    <span className={`thread-status-dot is-${dotState}`} aria-hidden="true" />
+                    <span className="channel-copy">{t.title}</span>
+                  </button>
+                  {mainLive === 'waiting_approval' ? (
+                    <span className="channel-trailing">
+                      <span className="sidebar-chip is-wait">{L('待确认', 'Approval')}</span>
+                    </span>
+                  ) : waitingMate ? (
+                    <button
+                      type="button"
+                      className="channel-mate-jump sidebar-chip is-wait is-clickable"
+                      title={L(`直达 ${waitingMate.thread.title}`, `Jump to ${waitingMate.thread.title}`)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSelectExistingThread(waitingMate.thread.id, t.id);
+                      }}
+                    >
+                      <i aria-hidden="true" />
+                      <span>{L('Mate 待确认', 'Mate approval')}</span>
+                    </button>
+                  ) : runningMate ? (
+                    <button
+                      type="button"
+                      className="channel-mate-jump sidebar-chip is-run is-clickable"
+                      title={L(`直达 ${runningMate.thread.title}`, `Jump to ${runningMate.thread.title}`)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSelectExistingThread(runningMate.thread.id, t.id);
+                      }}
+                    >
+                      <i aria-hidden="true" />
+                      <span>{L('Mate 运行', 'Mate running')}</span>
+                    </button>
+                  ) : hasExtraMates ? (
+                    <span className="channel-trailing is-passive">
+                      <span className="sidebar-chip is-muted">{mates.length} Mate</span>
+                    </span>
+                  ) : (
+                    <span className="channel-trailing is-passive">
+                      <span className="channel-time">{formatShortTime(t.updatedAt, locale)}</span>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => void handleTogglePinThread(t, e)}
+                    className={`channel-pin-btn ${t.pinnedAt ? 'is-pinned' : ''}`}
+                    aria-label={t.pinnedAt ? L('取消置顶对话', 'Unpin thread') : L('置顶对话', 'Pin thread')}
+                    title={t.pinnedAt ? L('取消置顶', 'Unpin') : L('置顶对话', 'Pin thread')}
+                  >
+                    {t.pinnedAt ? <PinOff size={12} /> : <Pin size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => void handleArchiveThread(t, e)}
+                    className="channel-archive-btn"
+                    aria-label={L('归档对话', 'Archive thread')}
+                    title={L('归档对话', 'Archive thread')}
+                  >
+                    <Archive size={12} />
+                  </button>
+                </div>
+              );
+            }}
+          />
+          {sidebarThreads.length === 0 && !pendingNewThread && (
+            <p className="sidebar-empty">
+              {sidebarFilter === 'running'
+                ? L('暂无进行中的会话', 'No active conversations')
+                : sidebarFilter === 'waiting'
+                  ? L('暂无待确认的会话', 'No pending approvals')
+                  : t('sidebarEmpty')}
+            </p>
           )}
         </div>
 
@@ -3428,7 +3673,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
             {(updateAvailable || lowQuota || nodes.some(node => node.status === 'offline') || members.some(member => member.status === 'auth_required') || (duolabaseStatus.enabled && !duolabaseStatus.hasToken)) && <i className="settings-warning" aria-label={L('需要关注', 'Needs attention')}/>}
           </button>
           <button className="comm-theme-toggle" type="button" aria-label={t('toggleTheme')} onClick={() => setDark(value => !value)}>{dark ? <Sun size={15}/> : <Moon size={15}/>}</button>
-          <small title={buildId}>v4.0</small>
+          <small title={buildId}>v{buildVersion}</small>
         </div>
       </aside>
       <ColumnDivider side="sidebar" />
@@ -3561,6 +3806,18 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           </React.Suspense>
         ) : viewMode === 'thread' && activeThread ? (
           <>
+            {mainThread && !isPendingThreadId(activeThread.id) && (
+              <MateTabBar
+                mainThread={mainThread}
+                mates={familyMates}
+                activeThreadId={activeThread.id}
+                creatingMate={Boolean(creatingMateFor)}
+                allExistingShortIds={allExistingShortIds}
+                onSelect={id => handleSelectExistingThread(id, mainThread.id)}
+                onCreateMate={input => handleCreateMate(mainThread.id, input)}
+                onUpdateMate={handleUpdateMate}
+              />
+            )}
             <header className="comm-header">
               <div className={__DW_NATIVE_SHELL__ ? 'phone-conversation-header' : undefined}>
                 {mobileNavigation}
@@ -3601,6 +3858,14 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       ) : (
                         <>
                           <h1>{activeThread.title}</h1>
+                          {activeThread.shortId && (
+                            <code
+                              className="thread-id-pill"
+                              title={L('唯一短 ID，可在任意对话中通过该 ID 直接引用或发消息', 'Unique short ID for cross-thread messaging')}
+                            >
+                              {activeThread.shortId}
+                            </code>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -3619,6 +3884,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   {__DW_NATIVE_SHELL__ ? (
                     <p className="phone-header-subtitle">
                       {[
+                        activeThread.shortId || '',
                         activeThread.workspacePath ? activeThread.workspacePath.split(/[/\\]/).filter(Boolean).at(-1) : '',
                         props.mobileWorkbenchName || currentOwner?.name || ''
                       ].filter(Boolean).join(' · ')}
@@ -3659,6 +3925,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     disabled={switchingThreads.has(activeThread.id)}
                     onWorkspace={workspace => {
                       setThreads(previous => previous.map(thread => thread.id === mainThreadId ? { ...thread, ...workspace } : thread));
+                      void loadBootstrap(true);
                     }}
                   />
                 )}

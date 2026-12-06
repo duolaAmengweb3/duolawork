@@ -30,7 +30,11 @@ export function normalizeNotifications(input: Partial<NotificationSettings> | nu
     cooldownMinutes: Math.min(1440, Math.max(15, Math.floor(Number(value.cooldownMinutes) || 15))),
     dndStart: timeValue(value.dndStart), dndEnd: timeValue(value.dndEnd), timezone,
     connectorId: textValue(value.connectorId), connectorTool: textValue(value.connectorTool),
-    connectorFormat: ['feishu', 'wecom', 'webhook'].includes(value.connectorFormat ?? '') ? value.connectorFormat! : 'text'
+    connectorFormat: ['feishu', 'wecom', 'webhook'].includes(value.connectorFormat ?? '') ? value.connectorFormat! : 'text',
+    desktopAlerts: value.desktopAlerts !== false,
+    mobileAlerts: value.mobileAlerts !== false,
+    alertOnApproval: value.alertOnApproval !== false,
+    alertOnCompletion: value.alertOnCompletion !== false
   };
 }
 
@@ -41,6 +45,10 @@ function quiet(settings: NotificationSettings, now: number) {
     timeZone: settings.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
   }).format(now);
   return start < end ? local >= start && local < end : local >= start || local < end;
+}
+
+export function isQuietHours(settings: NotificationSettings, now = Date.now()) {
+  return quiet(settings, now);
 }
 
 export class Notifications {

@@ -1,5 +1,6 @@
 package com.duolawork.mobile;
 
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -20,7 +21,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SecureSessionPlugin.class);
         registerPlugin(QrScannerPlugin.class);
         registerPlugin(AppUpdaterPlugin.class);
+        registerPlugin(NativeNotifierPlugin.class);
         super.onCreate(savedInstanceState);
+        NativeNotifierPlugin.handleLaunchIntent(getIntent());
 
         updateSystemBarAppearance(getResources().getConfiguration());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
@@ -38,6 +41,13 @@ public class MainActivity extends BridgeActivity {
             });
             ViewCompat.requestApplyInsets(webView);
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        NativeNotifierPlugin.handleLaunchIntent(intent);
     }
 
     @Override

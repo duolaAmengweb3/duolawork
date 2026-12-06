@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session, nativeTheme, powerMonitor, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, shell, session, nativeTheme, powerMonitor, powerSaveBlocker } = require('electron');
 const { resolveDesktopBootMode } = require('./boot-mode.cjs');
 const { handleWillPreventUnload } = require('./mode-switch.cjs');
 const { createPreviewRuntime } = require('./preview.cjs');
@@ -47,6 +47,43 @@ let shuttingDown = false;
 let currentRuntimeInfo = { mode: 'local', cloudUrl: '', clientConfigPath: '' };
 let powerBlockerId = null;
 let previewRuntime = null;
+let activeDesktopThreadId = '';
+let pendingNoticeTarget = null;
+
+function showDesktopNotification(notice) {
+  const hiddenForTest = process.env.DUOLAWORK_V2_HEADLESS === '1';
+  if (testMode || hiddenForTest || !Notification || !Notification.isSupported()) {
+    return { ok: false, skipped: true };
+  }
+  const noticeId = typeof notice?.id === 'string' ? notice.id : '';
+  const threadId = typeof notice?.threadId === 'string' ? notice.threadId : '';
+  const cardId = typeof notice?.cardId === 'string' ? notice.cardId : '';
+  const isTestNotice = noticeId.startsWith('device:test:');
+  if (!isTestNotice && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && threadId && threadId === activeDesktopThreadId) {
+    return { ok: true, suppressed: true };
+  }
+  const notification = new Notification({
+    title: typeof notice?.title === 'string' && notice.title.trim() ? notice.title.trim().slice(0, 120) : 'DuolaWork',
+    body: typeof notice?.body === 'string' ? notice.body.trim().slice(0, 180) : '',
+    silent: false
+  });
+  notification.on('click', () => {
+    const target = threadId ? { threadId, ...(cardId ? { cardId } : {}) } : null;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      pendingNoticeTarget = target;
+      if (activeAppUrl) createMainWindow(activeAppUrl, readBuildInfo(), currentThemeMode);
+      return;
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (target && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('dw2:open-notice', target);
+    }
+  });
+  notification.show();
+  return { ok: true, shown: true };
+}
 
 function syncPowerSaveBlocker(policy) {
   const shouldPrevent = Boolean(policy && policy.active && policy.preventSleep);
@@ -282,6 +319,10 @@ function createMainWindow(url, buildInfo, initialTheme = 'light') {
     if (duolaApp) {
       duolaApp.setDesktopReady(renderedId || buildInfo.id);
     }
+    if (pendingNoticeTarget && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('dw2:open-notice', pendingNoticeTarget);
+      pendingNoticeTarget = null;
+    }
   });
 
   win.on('closed', () => {
@@ -425,6 +466,16 @@ app.whenReady().then(async () => {
     return { ok: true, mode: boot.mode, cloudUrl: '' };
   });
 
+  ipcMain.on('dw2:active-thread', (event, threadId) => {
+    if (!isAllowedSender(event)) return;
+    activeDesktopThreadId = typeof threadId === 'string' ? threadId : '';
+  });
+
+  ipcMain.handle('dw2:show-notification', (event, notice) => {
+    if (!isAllowedSender(event)) return { ok: false };
+    return showDesktopNotification(notice);
+  });
+
   ipcMain.handle('dw2:set-always-on-top', (event, flag) => {
     if (!isAllowedSender(event)) return { ok: false };
     const senderWin = BrowserWindow.fromWebContents(event.sender);
@@ -539,6 +590,7 @@ app.whenReady().then(async () => {
           return result.canceled || !result.filePaths?.length ? null : result.filePaths[0];
         }
         case 'desktop.setTheme': applyWindowTheme(args.theme); return { ok: true };
+        case 'desktop.notify': return showDesktopNotification(args);
         case 'desktop.openPopout': return openPopout(args);
         case 'desktop.syncPowerSaveBlocker': syncPowerSaveBlocker(args); return { ok: true };
         case 'preview.command': return previewRuntime.command(args.threadId, args.action, args.args);

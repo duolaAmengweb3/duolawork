@@ -57,6 +57,34 @@ import {
 
 export const DEFAULT_WORKBENCH_PROTOCOL_VERSION = 'dw2-proto-2026-12-04-v7';
 
+const SHORT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$/;
+
+export function normalizeShortId(raw: string): string {
+  const cleaned = raw.trim().replace(/^#+/, '');
+  if (!SHORT_ID_RE.test(cleaned)) {
+    throw threadControlError(400, 'ID 仅支持 1-24 位字母、数字、短横线或下划线，且需以字母或数字开头');
+  }
+  return cleaned;
+}
+
+export function assertShortIdAvailable(db: DuolaWorkDatabase, shortId: string, excludeThreadId?: string): void {
+  const row = excludeThreadId
+    ? db.sqlite.prepare('SELECT id FROM v2_threads WHERE LOWER(short_id) = LOWER(?) AND id != ?').get(shortId, excludeThreadId)
+    : db.sqlite.prepare('SELECT id FROM v2_threads WHERE LOWER(short_id) = LOWER(?)').get(shortId);
+  if (row) {
+    throw threadControlError(409, '该 ID 已被占用，请换一个');
+  }
+}
+
+export function allocateShortId(db: DuolaWorkDatabase, prefix: 'M' | 'T'): string {
+  const rows = db.sqlite.prepare('SELECT short_id FROM v2_threads WHERE short_id IS NOT NULL')
+    .all() as Array<{ short_id: string }>;
+  const usedLower = new Set(rows.map(row => row.short_id.toLowerCase()));
+  let n = 1;
+  while (usedLower.has(`${prefix.toLowerCase()}${n}`)) n += 1;
+  return `${prefix}${n}`;
+}
+
 export type ServerEventListener = (event: {
   type: string;
   threadId?: string;
@@ -241,6 +269,8 @@ export class ThreadEngine {
     forkedFrom?: { threadId: string; messageId: string };
     initialDocTitle?: string;
     initialDocContent?: string;
+    shortId?: string;
+    shortIdPrefix?: 'M' | 'T';
   }): ThreadRecord {
     const member = this.db.getMember(input.activeOwnerMemberId);
     if (!member) {
@@ -254,31 +284,42 @@ export class ThreadEngine {
     const now = new Date().toISOString();
 
     return this.db.inTransaction(() => {
-      this.db.sqlite
-        .prepare(
-          `INSERT INTO v2_threads (
-            id, project_id, workspace_path, title, active_owner_member_id,
-            bound_artifact_id, status, created_at, updated_at, workspace_node_id,
-            permission_mode, forked_from_thread_id, forked_from_message_id,
-            workspace_strategy, worktree_path, branch_name, base_ref, interaction_mode
-          ) VALUES (?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          threadId,
-          input.projectId && input.projectId !== 'default' ? input.projectId
-            : input.workspacePath ? ensureWorkspaceProject(this.db, input.workspacePath).id : 'default',
-          input.workspacePath ?? null,
-          input.title.trim() || '新对话',
-          member.id,
-          now,
-          now,
-          input.workspaceNodeId ?? null,
-          input.permissionMode ?? this.defaultPermissionMode(),
-          input.forkedFrom?.threadId ?? null,
-          input.forkedFrom?.messageId ?? null,
-          input.workspaceStrategy ?? 'root', input.worktreePath ?? null, input.branchName ?? null,
-          input.baseRef ?? null, input.interactionMode ?? 'default'
-        );
+      const shortId = input.shortId !== undefined
+        ? normalizeShortId(input.shortId)
+        : allocateShortId(this.db, input.shortIdPrefix ?? 'T');
+      if (input.shortId !== undefined) assertShortIdAvailable(this.db, shortId);
+      try {
+        this.db.sqlite
+          .prepare(
+            `INSERT INTO v2_threads (
+              id, project_id, workspace_path, title, active_owner_member_id,
+              bound_artifact_id, status, created_at, updated_at, workspace_node_id,
+              permission_mode, forked_from_thread_id, forked_from_message_id,
+              workspace_strategy, worktree_path, branch_name, base_ref, interaction_mode, short_id
+            ) VALUES (?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            threadId,
+            input.projectId && input.projectId !== 'default' ? input.projectId
+              : input.workspacePath ? ensureWorkspaceProject(this.db, input.workspacePath).id : 'default',
+            input.workspacePath ?? null,
+            input.title.trim() || '新对话',
+            member.id,
+            now,
+            now,
+            input.workspaceNodeId ?? null,
+            input.permissionMode ?? this.defaultPermissionMode(),
+            input.forkedFrom?.threadId ?? null,
+            input.forkedFrom?.messageId ?? null,
+            input.workspaceStrategy ?? 'root', input.worktreePath ?? null, input.branchName ?? null,
+            input.baseRef ?? null, input.interactionMode ?? 'default', shortId
+          );
+      } catch (err) {
+        if (String((err as Error).message).includes('idx_threads_short_id') || String((err as Error).message).includes('UNIQUE constraint failed: v2_threads.short_id')) {
+          throw threadControlError(409, '该 ID 已被占用，请换一个');
+        }
+        throw err;
+      }
 
       if (input.initialDocTitle !== undefined || input.initialDocContent !== undefined) {
         const art = this.artifacts.createArtifact({
@@ -686,6 +727,7 @@ export class ThreadEngine {
       pinned?: boolean;
       permissionMode?: PermissionMode;
       interactionMode?: ThreadRecord['interactionMode'];
+      shortId?: string;
     }
   ): ThreadRecord {
     const existing = this.getThread(threadId);
@@ -693,6 +735,13 @@ export class ThreadEngine {
     if (patch.interactionMode !== undefined && patch.interactionMode !== existing.interactionMode && this.activeTurnMessage(threadId)) {
       throw threadControlError(409,'请等待当前回合结束后切换方案模式');
     }
+    const nextShortId = patch.shortId !== undefined
+      ? (() => {
+          const normalized = normalizeShortId(patch.shortId);
+          assertShortIdAvailable(this.db, normalized, threadId);
+          return normalized;
+        })()
+      : existing.shortId ?? null;
 
     const nextTitle =
       typeof patch.title === 'string' && patch.title.trim()
@@ -722,15 +771,22 @@ export class ThreadEngine {
           ? existing.pinnedAt ?? now
           : null;
 
-    this.db.sqlite
-      .prepare(
-        `UPDATE v2_threads
-         SET title = ?, workspace_path = ?, workspace_node_id = ?, status = ?, pinned_at = ?, permission_mode = ?, updated_at = ?, project_id = ?, interaction_mode = ?
-         WHERE id = ?`
-      )
-      .run(nextTitle, nextWorkspace, nextWorkspaceNodeId, nextStatus, nextPinnedAt,
-        patch.permissionMode ?? existing.permissionMode ?? 'full_access', now, projectId,
-        patch.interactionMode ?? existing.interactionMode ?? 'default', threadId);
+    try {
+      this.db.sqlite
+        .prepare(
+          `UPDATE v2_threads
+           SET title = ?, workspace_path = ?, workspace_node_id = ?, status = ?, pinned_at = ?, permission_mode = ?, updated_at = ?, project_id = ?, interaction_mode = ?, short_id = ?
+           WHERE id = ?`
+        )
+        .run(nextTitle, nextWorkspace, nextWorkspaceNodeId, nextStatus, nextPinnedAt,
+          patch.permissionMode ?? existing.permissionMode ?? 'full_access', now, projectId,
+          patch.interactionMode ?? existing.interactionMode ?? 'default', nextShortId, threadId);
+    } catch (err) {
+      if (String((err as Error).message).includes('idx_threads_short_id') || String((err as Error).message).includes('UNIQUE constraint failed: v2_threads.short_id')) {
+        throw threadControlError(409, '该 ID 已被占用，请换一个');
+      }
+      throw err;
+    }
 
     const updated = this.getThread(threadId)!;
     this.emit({ type: 'thread.updated', threadId, payload: updated });
@@ -3034,6 +3090,7 @@ function stripInlineLinkBlocks(
 function mapThreadRow(row: Record<string, unknown>): ThreadRecord {
   return {
     id: String(row.id),
+    shortId: row.short_id ? String(row.short_id) : null,
     projectId: String(row.project_id),
     workspacePath: row.workspace_path ? String(row.workspace_path) : null,
     workspaceNodeId: row.workspace_node_id ? String(row.workspace_node_id) : null,

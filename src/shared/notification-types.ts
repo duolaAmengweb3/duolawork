@@ -12,6 +12,10 @@ export interface NotificationSettings {
   connectorId: string;
   connectorTool: string;
   connectorFormat: 'text' | 'feishu' | 'wecom' | 'webhook';
+  desktopAlerts?: boolean;
+  mobileAlerts?: boolean;
+  alertOnApproval?: boolean;
+  alertOnCompletion?: boolean;
 }
 
 export interface WorkbenchNotice {
@@ -19,6 +23,10 @@ export interface WorkbenchNotice {
   title: string;
   href: string;
   createdAt: number;
+  kind?: 'approval' | 'completion' | 'failure' | 'quota';
+  body?: string;
+  threadId?: string;
+  cardId?: string;
 }
 
 export interface MobileTarget {

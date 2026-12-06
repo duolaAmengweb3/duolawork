@@ -190,15 +190,21 @@
 .channel-list .channel-row {
   position: relative;
   width: 100%;
+  height: 34px;
   display: flex;
   align-items: center;
-  gap: 4px;
-  border-radius: 8px;
-  margin-bottom: 4px;
-  padding-right: 4px;
+  gap: 6px;
+  border-radius: 7px;
+  margin-bottom: 2px;
+  padding-right: 6px;
+  transition: background-color 0.12s ease;
 }
 .channel-list .channel-row:hover {
   background: #eef0f5;
+  padding-right: 54px;
+}
+.channel-list .channel-row:focus-within {
+  padding-right: 54px;
 }
 .channel-list .channel-row.selected {
   background: #e8edfb;
@@ -207,39 +213,39 @@
 .channel-list .channel-row > .channel-open-btn {
   flex: 1;
   min-width: 0;
+  height: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 11px 8px 11px 11px;
+  gap: 8px;
+  padding: 0 4px 0 9px;
   text-align: left;
-  color: #78869c;
-}
-.channel-list .channel-row:hover > .channel-open-btn,
-.channel-list .channel-row:focus-within > .channel-open-btn,
-.channel-list .channel-row:has(> .channel-pin-btn.is-pinned) > .channel-open-btn {
-  padding-right: 58px;
+  color: #586981;
 }
 .channel-list .channel-row.selected > .channel-open-btn .channel-copy {
   color: #3558b2;
   font-weight: 600;
 }
+.channel-row > .channel-mate-jump {
+  position: relative;
+  z-index: 2;
+}
 .channel-row > .channel-pin-btn {
   position: absolute;
-  right: 30px;
+  right: 28px;
   top: 50%;
   transform: translateY(-50%);
   opacity: 0;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   display: grid;
   place-items: center;
   border-radius: 5px;
   color: #8c99ae;
   flex-shrink: 0;
+  z-index: 1;
 }
 .channel-row:hover > .channel-pin-btn,
-.channel-row:focus-within > .channel-pin-btn,
-.channel-row > .channel-pin-btn.is-pinned {
+.channel-row:focus-within > .channel-pin-btn {
   opacity: 1;
 }
 .channel-row > .channel-pin-btn.is-pinned {
@@ -1338,13 +1344,14 @@ button.turn-tool-row { cursor: pointer; }
   top: 50%;
   transform: translateY(-50%);
   opacity: 0;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   display: grid;
   place-items: center;
   border-radius: 5px;
   color: #8c99ae;
   flex-shrink: 0;
+  z-index: 1;
 }
 .channel-row:hover > .channel-archive-btn,
 .channel-row:focus-within > .channel-archive-btn {

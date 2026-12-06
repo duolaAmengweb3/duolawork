@@ -41,7 +41,10 @@ function normalizeRoot(input: string): string {
 
 export function ensureWorkspaceProject(db: DuolaWorkDatabase, root: string): ProjectRecord {
   const normalized = normalizeRoot(root);
-  const existing = db.sqlite.prepare('SELECT * FROM v2_projects WHERE workspace_root=?').get(normalized);
+  const existing = db.sqlite.prepare('SELECT * FROM v2_projects WHERE workspace_root=?').get(normalized)
+    ?? (process.platform === 'darwin'
+      ? db.sqlite.prepare('SELECT * FROM v2_projects WHERE LOWER(workspace_root)=LOWER(?) LIMIT 1').get(normalized)
+      : undefined);
   if (existing) return mapProject(existing);
   const now = new Date().toISOString();
   const id = 'project_' + randomUUID();

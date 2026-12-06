@@ -50,6 +50,38 @@ export class DuolaWorkDatabase {
     }
   }
 
+  private backfillThreadShortIds(): void {
+    const missing = this.sqlite.prepare(`
+      SELECT t.id, CASE WHEN w.thread_id IS NOT NULL THEN 1 ELSE 0 END AS is_mate
+      FROM v2_threads t
+      LEFT JOIN v2_workmates w ON w.thread_id = t.id
+      WHERE t.short_id IS NULL
+      ORDER BY t.created_at ASC, t.rowid ASC
+    `).all() as Array<{ id: string; is_mate: number }>;
+    if (missing.length === 0) return;
+
+    this.inTransaction(() => {
+      const existingRows = this.sqlite.prepare('SELECT short_id FROM v2_threads WHERE short_id IS NOT NULL')
+        .all() as Array<{ short_id: string }>;
+      const usedLower = new Set(existingRows.map(r => r.short_id.toLowerCase()));
+      let nextM = 1;
+      let nextT = 1;
+      const updateStmt = this.sqlite.prepare('UPDATE v2_threads SET short_id = ? WHERE id = ? AND short_id IS NULL');
+      for (const row of missing) {
+        let candidate = '';
+        if (row.is_mate) {
+          while (usedLower.has(`m${nextM}`)) nextM += 1;
+          candidate = `M${nextM++}`;
+        } else {
+          while (usedLower.has(`t${nextT}`)) nextT += 1;
+          candidate = `T${nextT++}`;
+        }
+        usedLower.add(candidate.toLowerCase());
+        updateStmt.run(candidate, row.id);
+      }
+    });
+  }
+
   private migrateWorkMateWatches(): void {
     if (this.sqlite.prepare("SELECT 1 FROM pragma_table_info('v2_workmate_watches') WHERE name = 'observer_thread_id'").get()) return;
     this.inTransaction(() => {
@@ -604,9 +636,25 @@ export class DuolaWorkDatabase {
       ,['branch_name', 'TEXT']
       ,['base_ref', 'TEXT']
       ,['interaction_mode', "TEXT NOT NULL DEFAULT 'default'"]
+      ,['short_id', 'TEXT']
     ]) {
       if (!threadCols.some(column => column.name === name)) this.sqlite.exec(`ALTER TABLE v2_threads ADD COLUMN ${name} ${definition}`);
     }
+    this.sqlite.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_short_id ON v2_threads(LOWER(short_id)) WHERE short_id IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS v2_thread_reply_backs (
+        id TEXT PRIMARY KEY,
+        caller_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        target_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        target_queue_id TEXT,
+        after_seq INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivered', 'canceled')),
+        created_at TEXT NOT NULL,
+        delivered_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_thread_reply_backs_target ON v2_thread_reply_backs(target_thread_id, status);
+    `);
+    this.backfillThreadShortIds();
     const memberCols = this.sqlite.prepare(`PRAGMA table_info(v2_members)`).all() as Array<{ name: string }>;
     this.sqlite.exec(`
       CREATE TABLE IF NOT EXISTS v2_thread_pull_requests (

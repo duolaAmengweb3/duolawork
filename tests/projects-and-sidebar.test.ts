@@ -119,14 +119,102 @@ test('Sidebar layout aligns footer settings, warning dot color, single-line rows
     await page.locator('.mobile-nav-trigger').click();
     const mobileMetrics = await page.evaluate(() => {
       const toggle = document.querySelector<HTMLElement>('.sidebar-collapse-toggle')!;
-      const caption = document.querySelector<HTMLElement>('.comm-sidebar .sidebar-caption')!;
+      const searchRow = document.querySelector<HTMLElement>('.comm-sidebar .sidebar-search-row')!;
+      const filters = document.querySelector<HTMLElement>('.comm-sidebar .sidebar-status-filters')!;
       return {
         toggleDisplay: getComputedStyle(toggle).display,
-        captionDirection: getComputedStyle(caption).flexDirection
+        searchDirection: getComputedStyle(searchRow).flexDirection,
+        filterCount: filters.querySelectorAll('[role="tab"]').length
       };
     });
     assert.equal(mobileMetrics.toggleDisplay, 'none');
-    assert.equal(mobileMetrics.captionDirection, 'row');
+    assert.equal(mobileMetrics.searchDirection, 'row');
+    assert.equal(mobileMetrics.filterCount, 3);
+  } finally {
+    await browser.close();
+    await app.close();
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Two-layer sidebar filters multi-status Main+Mate, caps 5 per project, and edits custom unique Mate IDs', { timeout: 60_000 }, async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-sidebar-v41-'));
+  const projDir = path.join(temp, 'applestore');
+  await fs.mkdir(projDir, { recursive: true });
+  const app = new DuolaWorkApp({ dbPath: path.join(temp, 'db'), staticWebDir: path.resolve('dist/web'), autoImportAgentHub: false });
+  app.db.setSetting('duolabase', { enabled: false });
+  app.db.upsertMember({
+    id: 'm',
+    name: 'Codex',
+    platformId: 'codex',
+    location: 'local',
+    driverKind: 'mock',
+    config: {},
+    capabilities: { supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: true, maxConcurrentRuns: 2 },
+    status: 'ready',
+    statusMessage: ''
+  });
+
+  const threads: ReturnType<typeof app.threads.createThread>[] = [];
+  for (let i = 1; i <= 7; i++) {
+    const t = app.threads.createThread({ title: `项目任务 ${i}`, activeOwnerMemberId: 'm', workspacePath: projDir });
+    app.workmates.create(t.id, { isDefault: true });
+    threads.push(t);
+  }
+  const approvalMate = app.workmates.create(threads[6].id, { title: '日志搭档', memberId: 'm', shortId: 'pay-log' }).thread;
+  app.db.sqlite.prepare(`
+    INSERT INTO v2_pending_approvals(id, thread_id, attempt_id, message_id, kind, title, summary, options_json, status, created_at)
+    VALUES('appr_1', ?, 'att_1', 'msg_1', 'permission', '确认命令', 'ls -la', '[]', 'pending', ?)
+  `).run(approvalMate.id, new Date().toISOString());
+
+  const { url } = await app.listen(0);
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+    await page.goto(url);
+    await page.locator('[data-project-id]').first().waitFor();
+    assert.equal(await page.locator('#workbench-sidebar .thread-mate-list').count(), 0);
+
+    const projectSection = page.locator('[data-project-id]').filter({ hasText: 'applestore' });
+    assert.equal(await projectSection.locator('.channel-row').count(), 5);
+    await projectSection.getByRole('button', { name: '展开其余 2 条…' }).click();
+    assert.equal(await projectSection.locator('.channel-row').count(), 7);
+
+    // Filter by pending approvals -> catches thread[6] via its Mate approval and jumps straight to Mate tab
+    await page.locator('.sidebar-status-filters').getByRole('tab', { name: /待确认/ }).click();
+    assert.equal(await projectSection.locator('.channel-row').count(), 1);
+    await projectSection.getByRole('button', { name: /Mate 待确认/ }).click();
+    await page.getByRole('heading', { name: '日志搭档', exact: true, level: 1 }).waitFor();
+    await page.locator('.sidebar-status-filters').getByRole('tab', { name: /全部/ }).click();
+
+    // Create Mate: verify NO preset role chips, verify case-insensitive duplicate ID rejected cleanly
+    await page.locator('.mate-tabbar').getByRole('button', { name: '新建 Mate', exact: true }).click();
+    const createDlg = page.getByRole('dialog', { name: '新建 Mate' });
+    assert.equal(await createDlg.getByRole('button', { name: '复核' }).count(), 0);
+    await createDlg.getByLabel('Mate 名称').fill('重复检验');
+    await createDlg.getByLabel('Mate 唯一 ID').fill('PAY-LOG');
+    assert.match(await createDlg.getByRole('alert').textContent() || '', /已被占用/);
+    await createDlg.getByLabel('Mate 唯一 ID').fill('build-qa');
+    await createDlg.getByRole('button', { name: '创建', exact: true }).click();
+    await page.getByRole('heading', { name: '重复检验', exact: true, level: 1 }).waitFor();
+    await page.locator('.thread-id-pill', { hasText: 'build-qa' }).waitFor();
+
+    // Edit Mate name & shortId via tab edit button
+    await page.locator('.mate-tab-wrap').getByRole('button', { name: '编辑 重复检验' }).click();
+    const editDlg = page.getByRole('dialog', { name: '编辑 Mate' });
+    await editDlg.getByLabel('Mate 名称').fill('构建检查');
+    await editDlg.getByLabel('Mate 唯一 ID').fill('qa-check');
+    await editDlg.getByRole('button', { name: '保存', exact: true }).click();
+    await page.getByRole('heading', { name: '构建检查', exact: true, level: 1 }).waitFor();
+    await page.locator('.thread-id-pill', { hasText: 'qa-check' }).waitFor();
+
+    for (const width of [1360, 390, 280]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const dark of [false, true]) {
+        await page.evaluate(isDark => document.documentElement.classList.toggle('dark', isDark), dark);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      }
+    }
   } finally {
     await browser.close();
     await app.close();

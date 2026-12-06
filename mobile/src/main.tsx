@@ -60,6 +60,8 @@ import {
   type AvailableUpdate,
   type InstalledAppInfo
 } from './app-updater.js';
+import { NativeNotifier } from './native-notifier.js';
+import type { WorkbenchNotice } from '../../src/shared/notification-types.js';
 import './entry.css';
 
 const Workbench = React.lazy(() => import('../../src/web/App.js').then(module => ({ default: module.App })));
@@ -67,6 +69,7 @@ const Reader = React.lazy(() => import('../../src/web/DocumentPopoutView.js').th
 const profileKey = 'workbench-profiles-v1';
 const lastProfileKey = 'lastActiveProfileId';
 const dismissedUpdateKey = 'dismissed-update-version-code-v1';
+const notifPromptPref = 'notif-prompt-seen-v1';
 const updateCheckInterval = 6 * 60 * 60_000;
 const native = Capacitor.isNativePlatform();
 const nativeScanner = QrScanner.isNativeAvailable();
@@ -847,7 +850,72 @@ function MobileShell() {
     );
   };
 
+  const appActiveRef = useRef(true);
+
+  useEffect(() => {
+    if (!NativeNotifier.isNativeAvailable()) return;
+    (window as unknown as { duolaworkMobileNotifier?: typeof NativeNotifier }).duolaworkMobileNotifier = NativeNotifier;
+    const shownIds = new Set<string>();
+    const dispatchNotice = (notice: WorkbenchNotice | undefined) => {
+      if (!notice?.id || !notice?.title) return;
+      if (Date.now() - notice.createdAt > 120_000) return;
+      if (shownIds.has(notice.id)) return;
+      const isTest = notice.id.startsWith('device:test:');
+      const activeThread = document.documentElement.dataset.dwActiveThread || '';
+      if (!isTest && appActiveRef.current && notice.threadId && notice.threadId === activeThread) {
+        return;
+      }
+      shownIds.add(notice.id);
+      if (shownIds.size > 300) {
+        const oldest = shownIds.values().next().value;
+        if (oldest) shownIds.delete(oldest);
+      }
+      void NativeNotifier.notify({
+        id: notice.id,
+        kind: notice.kind ?? 'completion',
+        title: notice.title,
+        body: notice.body,
+        threadId: notice.threadId,
+        cardId: notice.cardId
+      });
+    };
+    const onAlert = (event: Event) => dispatchNotice((event as CustomEvent<WorkbenchNotice>).detail);
+    window.addEventListener('dw-device-alert', onAlert);
+    window.addEventListener('dw-notice', onAlert);
+    const openTap = (tap: { threadId?: string; cardId?: string } | null | undefined) => {
+      if (!tap?.threadId) return;
+      window.dispatchEvent(new CustomEvent('dw-open-thread', { detail: tap }));
+    };
+    const tapHandle = NativeNotifier.addTapListener(tap => openTap(tap));
+    return () => {
+      window.removeEventListener('dw-device-alert', onAlert);
+      window.removeEventListener('dw-notice', onAlert);
+      if (tapHandle) void tapHandle.then(h => void h.remove());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!active || !NativeNotifier.isNativeAvailable()) return;
+    void (async () => {
+      const tap = await NativeNotifier.takePendingTap();
+      if (tap?.threadId) {
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('dw-open-thread', { detail: tap }));
+        }, 250);
+      }
+      const alreadyGranted = await NativeNotifier.getPermissionStatus();
+      if (!alreadyGranted) {
+        const prompted = await readPreference(notifPromptPref);
+        if (!prompted) {
+          await writePreference(notifPromptPref, '1');
+          await NativeNotifier.requestPermission();
+        }
+      }
+    })();
+  }, [active]);
+
   const foreground = (isActive: boolean) => {
+    appActiveRef.current = isActive;
     if (isActive) window.dispatchEvent(new Event('dw-update-foreground'));
     if (isActive && updatePhaseRef.current === 'permission_required') {
       void canInstallPackages().then(granted => {

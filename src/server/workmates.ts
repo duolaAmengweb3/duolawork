@@ -135,6 +135,11 @@ export class WorkMateEngine {
     const candidates = [main, ...this.list(threadId).map(mate => mate.thread)];
     const exact = candidates.find(thread => thread?.id === requested && thread.status === 'active');
     if (exact) return exact;
+    const normalizedRef = requested.trim().replace(/^#+/, '').toLowerCase();
+    const byShortId = normalizedRef
+      ? candidates.find(thread => thread?.status === 'active' && thread.shortId?.toLowerCase() === normalizedRef)
+      : undefined;
+    if (byShortId) return byShortId;
     if ((requested === '主会话' || requested === 'Main conversation') && main?.status === 'active') return main;
     const matches = candidates.filter(thread => thread?.title === requested && thread.status === 'active');
     if (matches.length !== 1) throw Object.assign(new Error('请选择本组唯一的执行会话'), { statusCode: 400 });
@@ -176,22 +181,35 @@ export class WorkMateEngine {
       SELECT turn_status FROM v2_thread_messages WHERE thread_id = ? AND turn_status IN ('running','queued')
       ORDER BY turn_status = 'running' DESC LIMIT 1
     `);
+    const queuedItem = this.db.sqlite.prepare(`SELECT 1 FROM v2_thread_queue WHERE thread_id = ? AND status = 'queued' LIMIT 1`);
+    const pendingApproval = this.db.sqlite.prepare(`SELECT 1 FROM v2_pending_approvals WHERE thread_id = ? AND status = 'pending' LIMIT 1`);
+    const pendingClarification = this.db.sqlite.prepare(`
+      SELECT 1 FROM v2_thread_messages WHERE thread_id = ? AND CASE WHEN json_valid(clarification_card_json)
+        THEN COALESCE(json_extract(clarification_card_json, '$.answered'), 0)=0
+          AND json_extract(clarification_card_json, '$.answeredAt') IS NULL
+        ELSE 0 END LIMIT 1
+    `);
     const runningTask = this.db.sqlite.prepare(`
       SELECT 1 FROM v2_task_runs r JOIN v2_tasks t ON r.task_id = t.id
       LEFT JOIN v2_workmate_task_mates m ON m.task_id = t.id
       WHERE r.status = 'running' AND COALESCE(m.mate_thread_id, t.source_thread_id) = ? LIMIT 1
     `);
     const watch = this.db.sqlite.prepare("SELECT 1 FROM v2_workmate_watches WHERE observer_thread_id = ? AND status = 'active' LIMIT 1");
+    const prWatch = this.db.sqlite.prepare("SELECT 1 FROM v2_thread_pull_requests WHERE thread_id = ? AND watch_until != 'off' LIMIT 1");
     return rows.map(row => {
       const thread = this.threads.getThread(row.thread_id)!;
       const turn = activeTurn.get(thread.id) as { turn_status: 'running' | 'queued' } | undefined;
-      const activity = runningTask.get(thread.id) ? 'running'
-        : turn?.turn_status ?? (watch.get(thread.id) ? 'watching' : undefined);
+      const activity: WorkMateRecord['activity'] =
+        (pendingApproval.get(thread.id) || pendingClarification.get(thread.id)) ? 'waiting_approval'
+          : runningTask.get(thread.id) ? 'running'
+            : turn?.turn_status
+              ?? (queuedItem.get(thread.id) ? 'queued'
+                : (watch.get(thread.id) || prWatch.get(thread.id)) ? 'watching' : undefined);
       return { thread, mainThreadId, isDefault: Boolean(row.is_default), canObserve: canObserve(this.db.getMember(thread.activeOwnerMemberId)), activity };
     });
   }
 
-  public create(threadId: string, input: { title?: string; memberId?: string; isDefault?: boolean }): WorkMateRecord {
+  public create(threadId: string, input: { title?: string; memberId?: string; isDefault?: boolean; shortId?: string }): WorkMateRecord {
     const mainThreadId = this.mainThreadId(threadId);
     const main = this.threads.getThread(mainThreadId);
     if (!main || main.status !== 'active') throw new Error('主会话不存在或已归档');
@@ -209,7 +227,9 @@ export class WorkMateEngine {
       const thread = this.threads.createThread({
         title: title || this.nextMateTitle(mainThreadId),
         activeOwnerMemberId: input.memberId || main.activeOwnerMemberId,
-        projectId: main.projectId
+        projectId: main.projectId,
+        shortId: input.shortId,
+        shortIdPrefix: 'M'
       });
       this.db.sqlite.prepare('INSERT INTO v2_workmates (thread_id, main_thread_id, is_default) VALUES (?, ?, ?)')
         .run(thread.id, mainThreadId, Number(Boolean(input.isDefault)));
@@ -509,12 +529,12 @@ export class WorkMateEngine {
   public scopeTools(threadId: string) {
     const mainThreadId = this.mainThreadId(threadId);
     const mates = this.db.sqlite.prepare(`
-      SELECT t.id, t.title FROM v2_workmates w JOIN v2_threads t ON t.id = w.thread_id
+      SELECT t.id, t.short_id AS shortId, t.title FROM v2_workmates w JOIN v2_threads t ON t.id = w.thread_id
       WHERE w.main_thread_id = ? AND t.status = 'active' AND
         (w.is_default = 0 OR EXISTS (SELECT 1 FROM v2_thread_messages m
           WHERE m.thread_id = t.id AND m.author_kind IN ('user','task_receipt')))
       ORDER BY w.is_default DESC, t.created_at LIMIT 20
-    `).all(mainThreadId) as Array<{ id: string; title: string }>;
+    `).all(mainThreadId) as Array<{ id: string; shortId: string | null; title: string }>;
     const main = this.threads.getThread(mainThreadId);
     if (!main) return '';
     const runs = this.familyThreadIds(threadId).flatMap(id => this.tasks.listTasks({ sourceThreadId: id }))
@@ -525,7 +545,7 @@ export class WorkMateEngine {
     const changedFiles = listWorkMateFileChanges(this.db, this.workspacePath(mainThreadId));
     if (!mates.length && !runs.length && !changedFiles.length) return '';
     return JSON.stringify({
-      main: { id: main.id, title: main.title },
+      main: { id: main.id, shortId: main.shortId ?? null, title: main.title },
       mates: mates.map(mate => {
         const latest = mate.id !== threadId ? this.execution(mate.id) : null;
         return { ...mate, latest: latest && { id: latest.id, seq: latest.seq, status: latest.turnStatus, excerpt: latest.body.slice(-420) } };

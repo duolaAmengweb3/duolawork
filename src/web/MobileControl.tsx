@@ -22,8 +22,15 @@ export default function MobileControl({ open, hidden = false }: { open: (target:
     };
     const notify = async (event: Event) => {
       const notice = (event as CustomEvent<WorkbenchNotice>).detail;
-      if (!document.hidden || !('Notification' in window) || Notification.permission !== 'granted'
-        || Date.now() - notice.createdAt > 30_000) return;
+      if (!notice?.id || !notice?.title) return;
+      if (typeof (window as unknown as { duolaworkMobileNotifier?: unknown }).duolaworkMobileNotifier !== 'undefined') return;
+      if ((window as unknown as { duolaworkDesktop?: { isDesktop?: boolean } }).duolaworkDesktop?.isDesktop) return;
+      const isAlert = event.type === 'dw-device-alert';
+      const maxAge = isAlert ? 120_000 : 30_000;
+      const isTest = notice.id.startsWith('device:test:');
+      const backgrounded = document.hidden || (isAlert && !document.hasFocus());
+      if ((!isTest && !backgrounded) || !('Notification' in window) || Notification.permission !== 'granted'
+        || Date.now() - notice.createdAt > maxAge) return;
       const seen = 'dw-notice:' + notice.id;
       if (sessionStorage.getItem(seen)) return;
       sessionStorage.setItem(seen, '1');
@@ -31,9 +38,16 @@ export default function MobileControl({ open, hidden = false }: { open: (target:
         const worker = await navigator.serviceWorker?.register('/workbench-notifications.js').catch(() => undefined);
         if (worker) {
           const active = await navigator.serviceWorker.ready;
-          await active.showNotification(notice.title, { tag: notice.id, data: notice.href });
+          await active.showNotification(notice.title, {
+            ...(notice.body ? { body: notice.body } : {}),
+            tag: notice.id,
+            data: notice.href
+          });
         } else {
-          const notification = new Notification(notice.title, { tag: notice.id });
+          const notification = new Notification(notice.title, {
+            ...(notice.body ? { body: notice.body } : {}),
+            tag: notice.id
+          });
           notification.onclick = () => { window.focus(); location.assign(notice.href); };
         }
       } catch { /* A revoked system permission is handled on the next settings visit. */ }
@@ -42,6 +56,7 @@ export default function MobileControl({ open, hidden = false }: { open: (target:
     mobile.addEventListener('change', load);
     window.addEventListener('dw-mobile-status', load);
     window.addEventListener('dw-notice', notify);
+    window.addEventListener('dw-device-alert', notify);
     const interval = setInterval(load, 15_000);
     return () => {
       clearTimeout(timer);
@@ -50,6 +65,7 @@ export default function MobileControl({ open, hidden = false }: { open: (target:
       mobile.removeEventListener('change', load);
       window.removeEventListener('dw-mobile-status', load);
       window.removeEventListener('dw-notice', notify);
+      window.removeEventListener('dw-device-alert', notify);
     };
   }, []);
 

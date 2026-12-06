@@ -259,8 +259,12 @@ export interface TurnApproval extends TurnApprovalRequest {
   resolvedAt: string | null;
 }
 
+export type ThreadLiveStatus = 'waiting_approval' | 'running' | 'queued' | 'watching' | 'idle';
+
 export interface ThreadRecord {
   id: string;
+  shortId?: string | null;
+  liveStatus?: ThreadLiveStatus;
   projectId: string;
   workspacePath: string | null;
   workspaceNodeId?: string | null;
@@ -288,7 +292,7 @@ export interface WorkMateRecord {
   mainThreadId: string;
   isDefault: boolean;
   canObserve?: boolean;
-  activity?: 'running' | 'queued' | 'watching';
+  activity?: 'waiting_approval' | 'running' | 'queued' | 'watching';
 }
 
 export type WorkMateFlowMode = 'queue' | 'interrupt_and_steer';

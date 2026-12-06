@@ -13,11 +13,11 @@ import { RemoteAccessManager } from './remote-access.js';
 import { DesktopHost, bridgeAuthorized } from './desktop-host.js';
 export { connectDesktopHost } from './desktop-host.js';
 export { runtimeProfile } from './runtime-profile.js';
-import { Notifications } from './notifications.js';
-import type { MobileStatus } from '../shared/notification-types.js';
+import { isQuietHours, Notifications } from './notifications.js';
+import type { MobileStatus, WorkbenchNotice } from '../shared/notification-types.js';
 import { getWorkMateStage } from './workmate-workspace.js';
 import { parseRemoteObserver } from './drivers/remote-observation.js';
-import { acceptsRemoteObserver } from '../shared/types.js';
+import { acceptsRemoteObserver, type ThreadLiveStatus, type ThreadMessageRecord, type TurnApproval } from '../shared/types.js';
 import { buildMobilePairUrl, normalizeLoginCode, normalizeWorkbenchAddress } from '../shared/mobile-pairing.js';
 import { buildQrPathData } from '../shared/qr-svg.js';
 import { parseOutcome } from './task-outcomes.js';
@@ -184,6 +184,7 @@ export class DuolaWorkApp {
   private reconcileInProgress = false;
   private readonly bootId = randomUUID().slice(0, 8);
   private eventSeq = 0;
+  private readonly sentDeviceAlerts = new Set<string>();
   private readonly eventBuffer: Array<{ id: number; event: Record<string, unknown> }> = [];
   private readonly sseClients = new Set<{
     res: http.ServerResponse;
@@ -306,43 +307,13 @@ export class DuolaWorkApp {
 
     this.threads.subscribe((ev) => {
       this.notifications.handleEvent(ev, taskId => this.tasks.getTask(taskId)?.kind === 'scheduled');
+      this.handleDeviceAlertEvent(ev);
       if (ev.type === 'thread.message' || ev.type === 'thread.message_updated' || ev.type === 'thread.activity' || ev.type?.startsWith('task.')) this.workmates.kick();
       if (ev.type === 'thread.space_updated' && ev.threadId) {
         const mainThreadId = this.workmates.mainThreadId(ev.threadId);
         if (mainThreadId !== ev.threadId) this.threads.emit({ type: 'thread.space_updated', threadId: mainThreadId });
       }
-      this.eventSeq += 1;
-      try {
-        this.db.setSetting('sse_event_seq', this.eventSeq);
-      } catch {
-        // ignore if DB already closed during shutdown
-      }
-      const entry = { id: this.eventSeq, event: ev as Record<string, unknown> };
-      this.eventBuffer.push(entry);
-      if (this.eventBuffer.length > 500) {
-        this.eventBuffer.splice(0, this.eventBuffer.length - 500);
-      }
-      const frame = `id: ${entry.id}\ndata: ${JSON.stringify(entry.event)}\n\n`;
-      for (const client of this.sseClients) {
-        if (
-          client.sessionId &&
-          this.auth.isAuthRequired() &&
-          !this.auth.isSessionActive(client.sessionId)
-        ) {
-          try {
-            client.res.end(`data: ${JSON.stringify({ type: 'auth.revoked' })}\n\n`);
-          } catch {
-            // ignore
-          }
-          this.sseClients.delete(client);
-          continue;
-        }
-        try {
-          client.res.write(frame);
-        } catch {
-          this.sseClients.delete(client);
-        }
-      }
+      this.broadcastSse(ev as Record<string, unknown>);
     });
 
     this.nodeHub.onNodesChanged = (nodes) => {
@@ -1448,6 +1419,7 @@ export class DuolaWorkApp {
       }
     }
     this.sseClients.clear();
+    this.threadTools.close();
     this.delegations.close();
     this.workmates.close();
     this.pullRequests.close();
@@ -1527,6 +1499,209 @@ export class DuolaWorkApp {
       pending: (approval?.count ?? 0) + (clarification?.count ?? 0),
       confirmation: target && { threadId: target.threadId, cardId: target.cardId }
     };
+  }
+
+  private broadcastSse(event: Record<string, unknown>): number {
+    this.eventSeq += 1;
+    try {
+      this.db.setSetting('sse_event_seq', this.eventSeq);
+    } catch {
+      // ignore if DB already closed during shutdown
+    }
+    const entry = { id: this.eventSeq, event };
+    this.eventBuffer.push(entry);
+    if (this.eventBuffer.length > 500) {
+      this.eventBuffer.splice(0, this.eventBuffer.length - 500);
+    }
+    const frame = `id: ${entry.id}\ndata: ${JSON.stringify(entry.event)}\n\n`;
+    for (const client of this.sseClients) {
+      if (
+        client.sessionId &&
+        this.auth.isAuthRequired() &&
+        !this.auth.isSessionActive(client.sessionId)
+      ) {
+        try {
+          client.res.end(`data: ${JSON.stringify({ type: 'auth.revoked' })}\n\n`);
+        } catch {
+          // ignore
+        }
+        this.sseClients.delete(client);
+        continue;
+      }
+      try {
+        client.res.write(frame);
+      } catch {
+        this.sseClients.delete(client);
+      }
+    }
+    return this.sseClients.size;
+  }
+
+  private dispatchDeviceAlert(notice: WorkbenchNotice, opts?: { forceTest?: boolean }): { desktop: boolean; clients: number } {
+    const settings = this.notifications.settings;
+    if (!opts?.forceTest) {
+      if (isQuietHours(settings)) return { desktop: false, clients: 0 };
+      if (notice.kind === 'approval' && settings.alertOnApproval === false) return { desktop: false, clients: 0 };
+      if (notice.kind === 'completion' && settings.alertOnCompletion === false) return { desktop: false, clients: 0 };
+      if (this.sentDeviceAlerts.has(notice.id)) return { desktop: false, clients: 0 };
+      this.sentDeviceAlerts.add(notice.id);
+      if (this.sentDeviceAlerts.size > 500) {
+        const oldest = this.sentDeviceAlerts.values().next().value;
+        if (oldest) this.sentDeviceAlerts.delete(oldest);
+      }
+    }
+    const safeNotice: WorkbenchNotice = {
+      ...notice,
+      title: redactSecrets(notice.title, 120),
+      ...(notice.body ? { body: redactSecrets(notice.body, 180) } : {})
+    };
+    let desktop = false;
+    if ((settings.desktopAlerts !== false || opts?.forceTest) && this.desktopHost?.connected) {
+      desktop = true;
+      void this.desktopHost.call('desktop.notify', safeNotice as unknown as Record<string, unknown>).catch(() => {});
+    }
+    let clients = 0;
+    if (settings.mobileAlerts !== false || settings.desktopAlerts !== false || opts?.forceTest) {
+      clients = this.broadcastSse({
+        type: 'device.alert',
+        ...(safeNotice.threadId ? { threadId: safeNotice.threadId } : {}),
+        payload: safeNotice
+      });
+    }
+    return { desktop, clients };
+  }
+
+  private handleDeviceAlertEvent(ev: { type?: string; threadId?: string; runId?: string; taskId?: string; payload?: unknown }) {
+    const threadId = typeof ev.threadId === 'string' && ev.threadId ? ev.threadId : undefined;
+    const thread = threadId ? this.threads.getThread(threadId) : null;
+    const threadLabel = thread
+      ? `${thread.shortId ? `[${thread.shortId}] ` : ''}${thread.title.slice(0, 40)}`
+      : '工作台';
+    const makeHref = (tid?: string, cid?: string) => {
+      const p = new URLSearchParams(tid ? { thread: tid } : {});
+      if (cid) p.set('card', cid);
+      const q = p.toString();
+      return q ? '/?' + q : '/';
+    };
+
+    if (ev.type === 'approval.created') {
+      const approval = ev.payload as TurnApproval | undefined;
+      if (!approval?.id || !threadId) return;
+      this.dispatchDeviceAlert({
+        id: 'device:approval:' + approval.id,
+        kind: 'approval',
+        title: approval.kind === 'secret' ? 'DuolaWork · 等待私密输入' : 'DuolaWork · 等待审批',
+        body: `${threadLabel} 需要你确认操作`,
+        href: makeHref(threadId, approval.id),
+        createdAt: Date.now(),
+        threadId,
+        cardId: approval.id
+      });
+      return;
+    }
+
+    if (ev.type === 'task.run_delivered' && ev.runId) {
+      this.dispatchDeviceAlert({
+        id: 'device:task:' + ev.runId,
+        kind: 'completion',
+        title: 'DuolaWork · 任务已完成',
+        body: `${threadLabel} 已交付任务结果`,
+        href: makeHref(threadId),
+        createdAt: Date.now(),
+        threadId
+      });
+      return;
+    }
+
+    if (ev.type === 'thread.message_updated' && threadId) {
+      const message = ev.payload as ThreadMessageRecord | undefined;
+      if (!message || message.authorKind !== 'agent' || message.turnStatus !== 'completed') return;
+      const pendingPlan = Boolean(message.plan && !message.plan.approvedAt);
+      const pendingClarify = Boolean(message.clarificationCard && !message.clarificationCard.answeredAt);
+      if (pendingPlan || pendingClarify) {
+        this.dispatchDeviceAlert({
+          id: 'device:confirm:' + message.id,
+          kind: 'approval',
+          title: pendingPlan ? 'DuolaWork · 方案待批准' : 'DuolaWork · 等待确认',
+          body: `${threadLabel} 需要你确认后继续`,
+          href: makeHref(threadId, message.id),
+          createdAt: Date.now(),
+          threadId,
+          cardId: message.id
+        });
+        return;
+      }
+      if (!message.attemptId) return;
+      this.dispatchDeviceAlert({
+        id: 'device:done:' + message.id,
+        kind: 'completion',
+        title: 'DuolaWork · 对话已完成',
+        body: `${threadLabel} 已完成本轮回复`,
+        href: makeHref(threadId, message.id),
+        createdAt: Date.now(),
+        threadId,
+        cardId: message.id
+      });
+    }
+  }
+
+  private computeThreadStatuses(): Map<string, ThreadLiveStatus> {
+    const map = new Map<string, ThreadLiveStatus>();
+    const mark = (id: unknown, next: ThreadLiveStatus) => {
+      if (typeof id !== 'string' || !id) return;
+      const priority: Record<ThreadLiveStatus, number> = {
+        waiting_approval: 4,
+        running: 3,
+        queued: 2,
+        watching: 1,
+        idle: 0
+      };
+      const cur = map.get(id) ?? 'idle';
+      if (priority[next] > priority[cur]) map.set(id, next);
+    };
+    for (const row of this.db.sqlite.prepare(`
+      SELECT DISTINCT a.thread_id AS threadId FROM v2_pending_approvals a JOIN v2_threads t ON t.id = a.thread_id
+      WHERE t.status = 'active' AND a.status = 'pending'
+      UNION
+      SELECT DISTINCT m.thread_id AS threadId FROM v2_thread_messages m JOIN v2_threads t ON t.id = m.thread_id
+      WHERE t.status = 'active' AND CASE WHEN json_valid(m.clarification_card_json)
+        THEN COALESCE(json_extract(m.clarification_card_json, '$.answered'), 0) = 0
+          AND json_extract(m.clarification_card_json, '$.answeredAt') IS NULL
+        ELSE 0 END
+    `).all() as Array<{ threadId: string }>) {
+      mark(row.threadId, 'waiting_approval');
+    }
+    for (const row of this.db.sqlite.prepare(`
+      SELECT DISTINCT m.thread_id AS threadId FROM v2_thread_messages m JOIN v2_threads t ON t.id = m.thread_id
+      WHERE t.status = 'active' AND m.turn_status = 'running'
+      UNION
+      SELECT DISTINCT a.thread_id AS threadId FROM v2_dispatch_attempts a JOIN v2_threads t ON t.id = a.thread_id
+      WHERE t.status = 'active' AND a.status IN ('dispatched','running','reconciling') AND a.slot_held = 1
+      UNION
+      SELECT DISTINCT COALESCE(mt.mate_thread_id, k.source_thread_id) AS threadId
+      FROM v2_task_runs r JOIN v2_tasks k ON r.task_id = k.id
+      LEFT JOIN v2_workmate_task_mates mt ON mt.task_id = k.id
+      WHERE r.status = 'running'
+    `).all() as Array<{ threadId: string }>) {
+      mark(row.threadId, 'running');
+    }
+    for (const row of this.db.sqlite.prepare(`
+      SELECT DISTINCT m.thread_id AS threadId FROM v2_thread_messages m JOIN v2_threads t ON t.id = m.thread_id
+      WHERE t.status = 'active' AND m.turn_status = 'queued'
+      UNION
+      SELECT DISTINCT q.thread_id AS threadId FROM v2_thread_queue q JOIN v2_threads t ON t.id = q.thread_id
+      WHERE t.status = 'active' AND q.status = 'queued'
+    `).all() as Array<{ threadId: string }>) {
+      mark(row.threadId, 'queued');
+    }
+    for (const row of this.db.sqlite.prepare(`
+      SELECT DISTINCT observer_thread_id AS threadId FROM v2_workmate_watches WHERE status = 'active'
+      UNION
+      SELECT DISTINCT thread_id AS threadId FROM v2_thread_pull_requests WHERE watch_until != 'off'
+    `).all() as Array<{ threadId: string }>) {
+      mark(row.threadId, 'watching');
+    }
+    return map;
   }
 
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse, forceAuth = false): Promise<void> {
@@ -1921,6 +2096,17 @@ export class DuolaWorkApp {
         else if (method !== 'GET') return sendJson(res, 405, { error: '请求方法不支持' });
         return sendJson(res, 200, this.notifications.settings);
       }
+      if (pathname === '/api/v2/settings/notifications/test' && method === 'POST') {
+        const result = this.dispatchDeviceAlert({
+          id: 'device:test:' + Date.now(),
+          kind: 'approval',
+          title: 'DuolaWork · 测试通知',
+          body: '电脑端与手机端通知通道工作正常',
+          href: '/',
+          createdAt: Date.now()
+        }, { forceTest: true });
+        return sendJson(res, 200, { ok: true, ...result });
+      }
 
       const nodeUpgrade = pathname.match(/^\/api\/v2\/nodes\/([^/]+)\/upgrade$/);
       if (nodeUpgrade && method === 'POST') {
@@ -2169,13 +2355,28 @@ export class DuolaWorkApp {
         const archives = this.db.sqlite.prepare(`SELECT id,name,imported_at FROM v2_legacy_archives
           UNION ALL SELECT id,title AS name,imported_at FROM v2_archives UNION ALL SELECT id,title AS name,updated_at AS imported_at FROM v2_threads WHERE status='archived' ORDER BY imported_at DESC LIMIT 100`).all();
 
+        const rawMates = threads.flatMap(thread => this.workmates.list(thread.id));
+        const liveStatuses = this.computeThreadStatuses();
+        const threadsWithStatus = threads.map(thread => ({
+          ...thread,
+          liveStatus: liveStatuses.get(thread.id) ?? 'idle'
+        }));
+        const matesWithStatus = rawMates.map(mate => {
+          const status = liveStatuses.get(mate.thread.id) ?? mate.activity ?? 'idle';
+          return {
+            ...mate,
+            activity: status === 'idle' ? undefined : status,
+            thread: { ...mate.thread, liveStatus: status }
+          };
+        });
+
         sendJson(res, 200, {
           members,
           projects: listProjects(this.db),
           cloudMode: ['1','true'].includes(process.env.DUOLAWORK_CLOUD_MODE ?? ''),
           nodes: this.nodeHub.listNodes(),
-          threads,
-          mates: threads.flatMap(thread => this.workmates.list(thread.id)),
+          threads: threadsWithStatus,
+          mates: matesWithStatus,
           tasks,
           duolabase,
           archives,
@@ -2591,6 +2792,7 @@ export class DuolaWorkApp {
           permissionMode: isPermissionMode(body.permissionMode) ? body.permissionMode : undefined,
           interactionMode: body.interactionMode === 'plan' ? 'plan' : 'default',
           projectId: typeof body.projectId === 'string' ? body.projectId : 'default',
+          shortId: typeof body.shortId === 'string' ? body.shortId : undefined,
           workspaceNodeId: typeof body.workspaceNodeId === 'string' ? body.workspaceNodeId : null,
           workspacePath: typeof body.workspacePath === 'string' ? body.workspacePath
             : typeof body.projectId === 'string' ? getProject(this.db, body.projectId)?.workspaceRoot : null
@@ -2640,7 +2842,9 @@ export class DuolaWorkApp {
           if (method === 'POST' || (method === 'DELETE' && action === 'watch')) {
             const body = await readJsonBody(req);
             if (!action) return sendJson(res, 201, this.workmates.create(threadId, {
-              title: typeof body.title === 'string' ? body.title : undefined, memberId: typeof body.memberId === 'string' ? body.memberId : undefined
+              title: typeof body.title === 'string' ? body.title : undefined,
+              memberId: typeof body.memberId === 'string' ? body.memberId : undefined,
+              shortId: typeof body.shortId === 'string' ? body.shortId : undefined
             }));
             if (action === 'flow') {
               const transfer = { sourceThreadId: threadId, targetThreadId: String(body.targetThreadId || ''), eventId: String(body.eventId || ''),
@@ -2674,7 +2878,10 @@ export class DuolaWorkApp {
           }
           return sendJson(res, 400, { error: '无效的 WorkMate 请求' });
         } catch (error) {
-          return sendJson(res, 400, { error: redactSecrets((error as Error).message) });
+          const status = typeof (error as { statusCode?: unknown })?.statusCode === 'number'
+            ? (error as { statusCode: number }).statusCode
+            : 400;
+          return sendJson(res, status, { error: redactSecrets((error as Error).message) });
         }
       }
 
@@ -2971,6 +3178,7 @@ export class DuolaWorkApp {
         const conversationPatch = {
           projectId: typeof body.projectId === 'string' && getProject(this.db, body.projectId) ? body.projectId : undefined,
           title: typeof body.title === 'string' ? body.title : undefined,
+          shortId: typeof body.shortId === 'string' ? body.shortId : undefined,
           status: body.status === 'active' || body.status === 'archived' ? body.status : undefined,
           pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
           permissionMode: isPermissionMode(body.permissionMode) ? body.permissionMode : undefined
