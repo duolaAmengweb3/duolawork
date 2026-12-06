@@ -16,11 +16,14 @@ export default function SettingsPage({ tab, onTab, close, dark, toggleTheme, bui
   const [permission, setPermission] = useState<PermissionMode>('full_access');
   const [sessions, setSessions] = useState<AuthSessionRecord[]>([]);
   const [error, setError] = useState('');
+  const [stopOnQuit, setStopOnQuit] = useState(false);
   const labels: [SettingsTab, string][] = [['general', L('常规', 'General')], ['members', L('成员与节点', 'Members & nodes')],
     ['connectors', L('连接器', 'Connectors')], ['vault', L('凭证', 'Credentials')], ['schedules', L('定时任务', 'Schedules')], ['mobile', L('手机与通知', 'Mobile & notifications')]];
   useEffect(() => {
     if (tab === 'general') void workMateRequest<{ permissionMode: PermissionMode }>('/api/v2/settings/default-permission-mode')
       .then(value => setPermission(value.permissionMode)).catch(error => setError(error.message));
+    if (tab === 'general') void workMateRequest<{ stopOnQuit: boolean }>('/api/v2/settings/desktop')
+      .then(value => setStopOnQuit(value.stopOnQuit)).catch(error => setError(error.message));
     if (tab === 'mobile') void workMateRequest<{ sessions: AuthSessionRecord[] }>('/api/v2/auth/sessions')
       .then(value => setSessions(value.sessions)).catch(error => setError(error.message));
   }, [tab]);
@@ -36,6 +39,11 @@ export default function SettingsPage({ tab, onTab, close, dark, toggleTheme, bui
         {tab === 'general' ? <div className="settings-general">
           <div className="settings-row"><strong>{L('外观', 'Appearance')}</strong><button className="dw-btn" onClick={toggleTheme}>{dark ? L('深色', 'Dark') : L('浅色', 'Light')}</button></div>
           <div className="settings-row"><strong>{L('语言', 'Language')}</strong><button className="dw-btn" data-testid="locale-toggle" onClick={toggleLocale}>{locale === 'zh' ? '中文' : 'English'}</button></div>
+          {!__DW_NATIVE_SHELL__ && <div className="settings-row"><label htmlFor="stop-background">{L('退出应用时同时停止空闲后台', 'Stop idle background service when quitting')}</label>
+            <input id="stop-background" type="checkbox" checked={stopOnQuit} onChange={async event => {
+              try { const result = await workMateRequest<{ stopOnQuit: boolean }>('/api/v2/settings/desktop', 'PATCH', { stopOnQuit: event.target.checked }); setStopOnQuit(result.stopOnQuit); }
+              catch (error) { setError((error as Error).message); }
+            }}/></div>}
           <div className="settings-row"><strong>{L('新对话默认权限', 'New conversation permissions')}</strong>
             <PermissionPicker value={permission} global onChange={async permissionMode => {
               try { const result = await workMateRequest<{ permissionMode: PermissionMode }>('/api/v2/settings/default-permission-mode', 'PATCH', { permissionMode }); setPermission(result.permissionMode); }

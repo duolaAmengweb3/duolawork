@@ -111,7 +111,7 @@ test('AUDIT-01: new thread creation isolates target thread from delayed creation
   await app.threads.sendUserMessage({ threadId: oldThread.id, body: '旧对话基准问题' });
 
   const { url } = await app.listen(0, '127.0.0.1');
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
     page.setDefaultTimeout(10_000);
@@ -225,7 +225,7 @@ test('AUDIT-02: companion keepalive pauses while disconnected, distinguishes clo
   const { url, port } = await app.listen(0, '127.0.0.1');
   let relay = await startTcpRelay(port);
   let runner: DuolaWorkNodeRunner | null = null;
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
 
   try {
     const { code } = app.nodeHub.createPairingCode({ name: 'MacMini-Test', kind: 'local' });

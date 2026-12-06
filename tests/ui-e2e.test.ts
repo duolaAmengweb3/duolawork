@@ -359,6 +359,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.getByTestId('sidebar-settings-btn').click();
     await page.getByTestId('settings-tab-members').click();
     await page.getByRole('heading', { name: '成员与用量统计' }).waitFor();
+    await page.getByRole('button', { name: '返回对话', exact: true }).click();
     await page.getByRole('button', { name: '打开侧边导航' }).click();
     await mobileThread.click();
     await page.getByRole('button', { name: '展开协作空间', exact: true }).click();
@@ -1000,7 +1001,7 @@ test('chat shows one animated status for the current turn, restores live phases 
     });
   });
   const { url } = await app.listen(0, '127.0.0.1');
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ reducedMotion: 'no-preference' });
     await page.goto(url);

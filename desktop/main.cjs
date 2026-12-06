@@ -6,12 +6,14 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session, nativeTheme, 
 const { resolveDesktopBootMode } = require('./boot-mode.cjs');
 const { handleWillPreventUnload } = require('./mode-switch.cjs');
 const { createPreviewRuntime } = require('./preview.cjs');
+const { startServerClient } = require('./server-client.cjs');
 
 const testMode = process.env.DUOLAWORK_V2_TEST_MODE === '1';
 if (process.env.TMPDIR && /(?:antigravity-tmp|\/\.t3\/)/.test(process.env.TMPDIR)) {
   delete process.env.TMPDIR;
 }
-const customUserData = process.env.DUOLAWORK_V2_USER_DATA;
+const customUserData = process.env.DUOLAWORK_V2_USER_DATA || (process.env.DUOLAWORK_PROFILE === 'dev'
+  ? path.join(app.getPath('appData'), 'DuolaWork-dev') : undefined);
 app.setName('DuolaWork');
 if (customUserData) {
   app.setPath('userData', customUserData);
@@ -33,7 +35,6 @@ if (!gotLock) {
 
 const rootDir = path.resolve(__dirname, '..');
 const serverModulePath = path.join(rootDir, 'dist', 'server', 'app.mjs');
-const staticWebDir = path.join(rootDir, 'dist', 'web');
 const buildInfoPath = path.join(rootDir, 'dist', 'build-info.json');
 const iconPngPath = path.join(__dirname, 'assets', 'DuolaWork.png');
 
@@ -306,7 +307,7 @@ async function shutdownCleanly() {
     try {
       await Promise.race([
         duolaApp.close(),
-        new Promise((r) => setTimeout(r, 4000))
+        new Promise((r) => setTimeout(r, 10000))
       ]);
     } catch {
       // ignore close errors
@@ -357,12 +358,10 @@ app.whenReady().then(async () => {
   }
 
   const buildInfo = readBuildInfo();
-  const { DuolaWorkApp, normalizePreviewUrl, previewIsLoopback, shareablePreviewUrl } =
+  const { connectDesktopHost, runtimeProfile, normalizePreviewUrl, previewIsLoopback, shareablePreviewUrl } =
     await import(pathToFileURL(serverModulePath).href);
   previewRuntime = createPreviewRuntime({ getWindow: () => mainWindow, getAppUrl: () => activeAppUrl,
     normalizePreviewUrl, previewIsLoopback, shareablePreviewUrl });
-  const desktopConfigDir = path.join(os.homedir(), '.config', 'duolawork-desktop');
-  const relayConfigPath = path.join(desktopConfigDir, 'relay.json');
   const boot = resolveDesktopBootMode();
   buildAppMenu({ mode: boot.mode, cloudUrl: '', clientConfigPath: '' });
 
@@ -423,7 +422,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('dw2:get-runtime-mode', (event) => {
     if (!isAllowedSender(event)) return { ok: false };
-    return { ok: true, mode: boot.mode, cloudUrl };
+    return { ok: true, mode: boot.mode, cloudUrl: '' };
   });
 
   ipcMain.handle('dw2:set-always-on-top', (event, flag) => {
@@ -435,11 +434,10 @@ app.whenReady().then(async () => {
     return { ok: true, alwaysOnTop: next };
   });
 
-  ipcMain.handle('dw2:open-popout', (event, opts) => {
-    if (!isAllowedSender(event)) return { ok: false };
+  function openPopout(opts) {
     const rawPath = typeof opts?.path === 'string' ? opts.path.trim() : '';
     if (!rawPath || !rawPath.startsWith('/')) return { ok: false };
-    const baseUrl = activeAppUrl || cloudUrl;
+    const baseUrl = activeAppUrl;
     if (!baseUrl) return { ok: false };
     let targetUrl = '';
     try {
@@ -527,53 +525,34 @@ app.whenReady().then(async () => {
     popoutWindows.set(key, win);
     void win.loadURL(targetUrl);
     return { ok: true, reused: false };
-  });
+  }
+  ipcMain.handle('dw2:open-popout', (event, opts) => isAllowedSender(event) ? openPopout(opts) : { ok: false });
 
-  const port = Number(process.env.DUOLAWORK_V2_PORT || 8780);
-  const dbPath = process.env.DUOLAWORK_V2_DB || undefined;
-  const autoImportAgentHub = process.env.DUOLAWORK_V2_AUTO_IMPORT !== '0';
-
-  duolaApp = new DuolaWorkApp({
-    dbPath,
-    staticWebDir,
-    autoImportAgentHub,
-    enableRemoteAccess: !testMode,
-    remoteAccessConfigPath: relayConfigPath,
-    onRemoteAccessPolicyChanged: (policy) => syncPowerSaveBlocker(policy),
-    buildInfo,
-    previewNative: (threadId, operation, args) => previewRuntime.agent(threadId, operation, args),
-    setTheme: (theme) => applyWindowTheme(theme),
-    chooseDirectory: async (defaultPath) => {
-      if (!mainWindow || mainWindow.isDestroyed()) return null;
-      const result = await dialog.showOpenDialog(mainWindow, {
-        title: '选择工作目录',
-        defaultPath: defaultPath || os.homedir(),
-        properties: ['openDirectory', 'createDirectory']
-      });
-      return result.canceled || !result.filePaths?.length ? null : result.filePaths[0];
+  const profile = runtimeProfile();
+  duolaApp = await startServerClient({ rootDir, execPath: process.execPath, profile, buildInfo, connectDesktopHost,
+    handler: async (method, args) => {
+      switch (method) {
+        case 'desktop.chooseDirectory': {
+          if (!mainWindow || mainWindow.isDestroyed()) throw new Error('请先打开 DuolaWork 窗口');
+          const result = await dialog.showOpenDialog(mainWindow, { title: '选择工作目录',
+            defaultPath: args.defaultPath || os.homedir(), properties: ['openDirectory', 'createDirectory'] });
+          return result.canceled || !result.filePaths?.length ? null : result.filePaths[0];
+        }
+        case 'desktop.setTheme': applyWindowTheme(args.theme); return { ok: true };
+        case 'desktop.openPopout': return openPopout(args);
+        case 'desktop.syncPowerSaveBlocker': syncPowerSaveBlocker(args); return { ok: true };
+        case 'preview.command': return previewRuntime.command(args.threadId, args.action, args.args);
+        case 'preview.agent': return previewRuntime.agent(args.threadId, args.operation, args.args);
+        default: throw new Error('桌面端不支持此操作');
+      }
     }
   });
-
-  const initialTheme = duolaApp.db.getSetting('ui_theme', 'light');
+  const { url, theme: initialTheme } = duolaApp;
   applyWindowTheme(initialTheme);
-
-  const { url } = await duolaApp.listen(port, '127.0.0.1');
-
-  if (!testMode) {
-    powerMonitor.on('resume', () => {
-      duolaApp?.remoteAccess?.reconnectRelay();
-    });
-    powerMonitor.on('unlock-screen', () => {
-      duolaApp?.remoteAccess?.reconnectRelay();
-    });
+  if (!testMode && !profile.dev) {
+    powerMonitor.on('resume', () => duolaApp?.remoteAccess?.reconnectRelay());
+    powerMonitor.on('unlock-screen', () => duolaApp?.remoteAccess?.reconnectRelay());
   }
-
-  void duolaApp.registry
-    .reconcileInFlightAttempts({ waitTimeoutMs: 3000 })
-    .then(() => {
-      duolaApp.threads.syncReconciledThreadTurns();
-    })
-    .catch(() => {});
 
   createMainWindow(url, buildInfo, initialTheme);
 

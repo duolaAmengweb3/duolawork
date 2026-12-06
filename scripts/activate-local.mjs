@@ -6,9 +6,11 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import {
   gracefullyStopDuolaWorkProcesses,
   partitionPortListeners,
+  prepareServerUpgrade,
   transactionalAppInstall
 } from './activate-helpers.mjs';
 
@@ -260,10 +262,27 @@ const { duolaworkPids: port8780DuolaPids, unrelatedPids } = partitionPortListene
   chromePidsBefore
 );
 const appMainPids = listTargetAppMainPids().filter((pid) => !chromePidsBefore.includes(pid));
-await gracefullyStopDuolaWorkProcesses({
-  duolaworkPids: [...port8780DuolaPids, ...appMainPids],
+if (unrelatedPids.length) throw new Error('端口 8780 被其他应用占用，已中止更新');
+const serverUpgrade = await prepareServerUpgrade({ buildInfo,
+  timeoutMs: Number(process.env.DUOLAWORK_ACTIVATE_DRAIN_MS || 30 * 60_000) });
+if (!serverUpgrade.managed && port8780DuolaPids.length) {
+  // The pre-daemon release cannot drain. Refuse an in-flight legacy upgrade using a read-only connection.
+  const legacyDbPath = path.join(agentHubDir, 'duolawork-v2.sqlite');
+  if (!fs.existsSync(legacyDbPath)) throw new Error('无法核对旧版后台的运行状态，已中止更新');
+  const legacyDb = new DatabaseSync(legacyDbPath, { readOnly: true });
+  try {
+    const active = legacyDb.prepare('SELECT COUNT(*) AS count FROM v2_dispatch_attempts WHERE settled_at IS NULL').get();
+    if (active.count > 0) throw new Error(`旧版后台还有 ${active.count} 项执行，请等待结束后重试更新`);
+  } finally { legacyDb.close(); }
+}
+const shellTargets = serverUpgrade.managed
+  ? [...port8780DuolaPids, ...appMainPids].filter(pid => pid !== serverUpgrade.status.pid)
+  : [...port8780DuolaPids, ...appMainPids];
+try { await gracefullyStopDuolaWorkProcesses({
+  duolaworkPids: shellTargets,
   unrelatedPids,
   bootMode: bootMode.mode,
+  keepServer: serverUpgrade.managed,
   signalPid: (pid, sig) => {
     try {
       process.kill(pid, sig);
@@ -274,7 +293,15 @@ await gracefullyStopDuolaWorkProcesses({
   waitExit: (pids, timeoutMs) => waitPidsExit(pids, timeoutMs),
   waitPortFree: (timeoutMs) => waitPortFree(8780, timeoutMs),
   gracefulTimeoutMs: Number(process.env.DUOLAWORK_ACTIVATE_WAIT_MS || 8000)
-});
+}); } catch (error) {
+  await serverUpgrade.call?.('resume', 'POST').catch(() => {});
+  throw error;
+}
+if (serverUpgrade.managed && !serverUpgrade.keepServer) {
+  await serverUpgrade.call('shutdown', 'POST');
+  const remaining = await waitPidsExit([serverUpgrade.status.pid], 8000);
+  if (remaining.length || !await waitPortFree(8780, 1000)) throw new Error('后台尚未完成退出，已中止更新');
+}
 
 // 3 + 4. Preserve 1.9.6 backup, install transactionally keeping previous bundle until verification succeeds!
 fs.mkdirSync(targetReleaseDir, { recursive: true });
@@ -299,6 +326,7 @@ const { result: verifyReport } = await transactionalAppInstall({
   verifyInstalled: async (installedAppPath) => {
     console.log(`[activate] staged & verifying ${installedAppPath}`);
     console.log(`[activate] boot mode: ${bootMode.mode}${bootMode.cloudUrl ? ` (${bootMode.cloudUrl})` : ''}`);
+    if (serverUpgrade.keepServer) await serverUpgrade.call('reload-ui', 'POST');
 
     fs.mkdirSync(evidenceDir, { recursive: true });
     fs.rmSync(launchPng, { force: true });
@@ -328,6 +356,7 @@ const { result: verifyReport } = await transactionalAppInstall({
       stdio: 'ignore',
       env: {
         ...cleanLaunchEnv,
+        DUOLAWORK_START_DRAINED: '1',
         DUOLAWORK_V2_LAUNCH_EVIDENCE: launchPng
       }
     });
@@ -419,6 +448,7 @@ const { result: verifyReport } = await transactionalAppInstall({
       for (const pid of chromePidsBefore) {
         assert.ok(chromePidsAfter.includes(pid), `Managed Chrome PID ${pid} must stay alive across activation`);
       }
+      await fetch('http://127.0.0.1:8780/api/v2/admin/resume', { method: 'POST' });
 
       return {
         health,
@@ -437,6 +467,10 @@ const { result: verifyReport } = await transactionalAppInstall({
         } catch {
           // ignore
         }
+      }
+      if (!serverUpgrade.keepServer) {
+        await fetch('http://127.0.0.1:8780/api/v2/admin/shutdown', { method: 'POST' }).catch(() => {});
+        await waitPortFree(8780, 8000);
       }
       throw verifyErr;
     }

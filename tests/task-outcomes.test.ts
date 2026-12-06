@@ -195,7 +195,7 @@ test('Browser: delegate, refresh, open the exact result, and confirm an unverifi
     return { text: '已提交外部操作，等待回执。' };
   });
   const { url } = await app.listen(0, '127.0.0.1');
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
     page.setDefaultTimeout(12000);

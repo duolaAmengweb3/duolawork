@@ -180,7 +180,7 @@ test('health exposes workbenchName and MembersUsagePage renders scannable mobile
   assert.equal(badQr.qr, null);
   assert.match(badQr.originError, /本机回环地址/);
 
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     page.setDefaultTimeout(6000);

@@ -276,6 +276,7 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
 ];
 
 export interface SessionBindingInput {
+  onApproval?: (request: import('../../shared/types.js').TurnApprovalRequest) => Promise<string | null>;
   attemptId?: string;
   readOnly?: boolean;
   workspaceOnly?: boolean;

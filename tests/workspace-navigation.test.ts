@@ -85,7 +85,7 @@ test('Revisits show the right conversation and materials, including while live c
     return { thread, doc };
   });
   const { url } = await app.listen(0, '127.0.0.1');
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   let release = () => {};
   try {
     const page = await browser.newPage({ viewport: { width: 1360, height: 920 } });

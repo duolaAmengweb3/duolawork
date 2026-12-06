@@ -61,7 +61,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   const first = app.threads.createThread({ title: '工作一', activeOwnerMemberId: 'Alpha' });
   app.threads.createThread({ title: '工作二', activeOwnerMemberId: 'Alpha' });
   const { url } = await app.listen(0, '127.0.0.1');
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
     page.setDefaultTimeout(12000);

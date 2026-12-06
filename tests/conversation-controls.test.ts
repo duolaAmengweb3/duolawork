@@ -188,7 +188,7 @@ test('Browser renders real approval and queue controls, then forks from the sett
   mock.handlers.set(member.id, async input => ({
     text: ++count === 1 && await input.onApproval?.(request) === 'allow' ? '已批准测试操作' : '已发送队列消息'
   }));
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     page.setDefaultTimeout(9000);

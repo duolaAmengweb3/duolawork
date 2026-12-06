@@ -232,7 +232,7 @@ test('Electron isolates and lays out the preview, hides it for overlays, and ren
     await panel.getByRole('button',{name:'收起协作空间'}).click();
     await check(async () => (await native())===null);
 
-    const browser = await chromium.launch({channel:'chrome'});
+    const browser = await chromium.launch({channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium'});
     try {
       const plain = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
       plain.setDefaultTimeout(7500);

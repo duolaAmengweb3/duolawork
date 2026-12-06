@@ -3426,7 +3426,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           }
         }}
       >
-        {viewMode !== 'settings' && <React.Suspense fallback={null}><MobileControl open={({ threadId, cardId }: MobileTarget) => {
+        {<React.Suspense fallback={null}><MobileControl hidden={viewMode === 'settings'} open={({ threadId, cardId }: MobileTarget) => {
           handleSelectExistingThread(threadId);
           setSpaceOpen(false);
           if (cardId) revealCard(cardId);

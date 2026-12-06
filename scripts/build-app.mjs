@@ -107,6 +107,7 @@ fs.writeFileSync(path.join(distNodeDir, 'manifest.json'), JSON.stringify({
 }) + '\n');
 
 console.log('[build] 4/4 writing dist/build-info.json & checking bundle constraints...');
+buildInfo.serverSha256 = createHash('sha256').update(fs.readFileSync(path.join(distServerDir, 'index.mjs'))).digest('hex');
 const buildInfoPath = path.join(rootDir, 'dist', 'build-info.json');
 fs.writeFileSync(buildInfoPath, JSON.stringify(buildInfo, null, 2) + '\n');
 

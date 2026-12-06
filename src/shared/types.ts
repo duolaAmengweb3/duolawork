@@ -243,7 +243,7 @@ export interface TurnApprovalOption {
 }
 
 export interface TurnApprovalRequest {
-  kind: 'command' | 'file_change' | 'permission' | 'secret';
+  kind: 'command' | 'file_change' | 'permission' | 'secret' | 'mcp_connection';
   title: string;
   summary: string;
   detail?: string;

@@ -233,7 +233,7 @@ test('Mobile cloud session jumps to cards, queues a message and revokes devices;
     return { text: '已完成验证' };
   });
   const { url } = await app.listen(0, '127.0.0.1');
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   const sockets: WebSocket[] = [];
   const login = async (page: import('playwright').Page, deviceName: string) => {
     const { code } = app.auth.createMagicCode('login', { deviceName });

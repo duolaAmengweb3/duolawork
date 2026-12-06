@@ -795,7 +795,7 @@ test('Audit-M1, M2, M3 & Browser Retry (Playwright 390x844): Mobile unobstructed
   const port = listened.port;
   const baseUrl = listened.url;
 
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium', headless: true });
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
@@ -1564,7 +1564,7 @@ test('Audit-R4-1: Cloud AGENT_HUB_BRIDGE_URL/KEY fallback preserves remote-node 
   });
 
   const { url } = await app.listen(0, '127.0.0.1');
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium', headless: true });
 
   try {
     // Verify syncLegacyWorkspaceMembersReadOnly used env credentials AND preserved Gemini2VPS as `remote-node`!
@@ -1691,7 +1691,7 @@ test('Audit-R5-1: grok-webhook and dots-events stay ready when verified, and lon
     .run('msg_running_tools', thread.id, 1, 'mem_tool_ui', '正在处理…', JSON.stringify(hugeTools), now, now);
 
   const { url } = await app.listen(0, '127.0.0.1');
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium', headless: true });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
     const page = await context.newPage();

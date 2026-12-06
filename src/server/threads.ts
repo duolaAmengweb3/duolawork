@@ -1394,7 +1394,7 @@ export class ThreadEngine {
         permissionMode,
         ...(humanTurn ? {
           onApproval: (request: import('../shared/types.js').TurnApprovalRequest) =>
-            (request.kind === 'secret' ? userCanEnterSecret : permissionMode === 'approval_required')
+            (request.kind === 'secret' ? userCanEnterSecret : request.kind === 'mcp_connection' || permissionMode === 'approval_required')
               ? this.approvals.request({ threadId: thread.id, attemptId, messageId: placeholderAgentMsg.id }, request)
               : Promise.resolve(null),
           cancelApprovals: () => this.approvals.cancelAttempt(attemptId)

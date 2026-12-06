@@ -33,7 +33,7 @@ test('Reader protects edits during save, follows remote changes and restores the
     threadId: thread.id, title: 'Document ' + index, content: '# Page ' + index
   }));
   const {url} = await app.listen(0, '127.0.0.1');
-  const browser = await chromium.launch({channel: 'chrome'});
+  const browser = await chromium.launch({channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium'});
   let release = () => {};
   try {
     const page = await browser.newPage();

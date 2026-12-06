@@ -168,7 +168,7 @@ for (const kind of ['acp-stdio', 'codex-app-server'] as const) {
     const script = path.join(cwd, 'fake.mjs');
     await fs.writeFile(script, '#!' + process.execPath + '\n' + fakeRpc, { mode: 0o700 });
     const driver = kind === 'acp-stdio' ? new AcpStdioDriver() : new CodexAppServerDriver();
-    const member = fixtureMember(kind, { command: script });
+    const member = fixtureMember(kind, { command: script, ...(kind === 'acp-stdio' ? { args: ['--accept-mcp'] } : {}) });
     const duplicates = ['task_manage', 'task_manage', 'foo.bar', 'foo_bar']
       .map(name => ({ name, description: name, inputSchema: { type: 'object' } }));
     const binding = { member, cwd, scopeKey: 'fixture',
@@ -188,7 +188,7 @@ for (const kind of ['acp-stdio', 'codex-app-server'] as const) {
         if (kind === 'codex-app-server') assert.equal(result.providerUsage.inputTokens, 50);
       }
       if (driver instanceof AcpStdioDriver) {
-        assert.equal(events.filter(event => event.toolId === 'acp-mcp-degraded').length, 2);
+        assert.equal(events.filter(event => event.toolId === 'acp-mcp-degraded').length, 0);
       } else {
         const catalog = JSON.parse((await fs.readFile(path.join(cwd, 'codex-catalogs'), 'utf8')).split('\n')[0]);
         assert.deepEqual(catalog.map((tool: { name: string }) => tool.name), ['hub_task_manage']);

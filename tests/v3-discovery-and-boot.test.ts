@@ -180,7 +180,7 @@ test('DW3-03: EmptyThreadWelcome scenarios, bilingual i18n toggle persistence, t
   app.threads.createThread({ title: '3.0 欢迎体验', activeOwnerMemberId: member.id });
 
   const { url } = await app.listen(0, '127.0.0.1');
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
     page.setDefaultTimeout(8000);

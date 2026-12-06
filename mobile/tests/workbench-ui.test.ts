@@ -66,7 +66,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     return { text: '移动端实时回传通过\n\n![回执图片](' + assetUrl + ')' };
   });
 
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true });
     page.setDefaultTimeout(9000);
@@ -546,7 +546,7 @@ test('390×844 mobile shell checks for updates, dismisses to nav pill across rel
   });
   const { url: serverOrigin } = await server.listen(0);
 
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true });
     page.setDefaultTimeout(9000);
@@ -668,7 +668,7 @@ test('mobile tasks show readable schedules and run outcomes, with usable actions
     makeSchedule(title, reports.id, `0 ${i + 1} * * *`);
   }
   const { url } = await app.listen(0);
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, timezoneId: 'Asia/Shanghai' });
     page.setDefaultTimeout(9000);
@@ -800,7 +800,7 @@ test('390×844 mobile shell fails over LAN <-> Relay seamlessly and preserves se
     await fs.rm(temp, { recursive: true, force: true });
   });
 
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     page.setDefaultTimeout(9000);

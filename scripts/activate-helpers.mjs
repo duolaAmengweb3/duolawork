@@ -41,6 +41,7 @@ export async function gracefullyStopDuolaWorkProcesses({
   signalPid,
   waitExit,
   waitPortFree,
+  keepServer = false,
   gracefulTimeoutMs = 8000
 }) {
   if (bootMode === 'local' && unrelatedPids.length > 0) {
@@ -58,7 +59,7 @@ export async function gracefullyStopDuolaWorkProcesses({
   }
 
   const remaining = await waitExit(targets, gracefulTimeoutMs);
-  const portFree = bootMode === 'local' ? await waitPortFree(gracefulTimeoutMs) : true;
+  const portFree = bootMode === 'local' && !keepServer ? await waitPortFree(gracefulTimeoutMs) : true;
   if (remaining.length > 0 || !portFree) {
     throw new Error(
       `[activate] DuolaWork 未在 ${Math.round(gracefulTimeoutMs / 1000)}s 内完成退出（可能存在未保存草稿或用户在退出确认框点击了「继续编辑」），已安全中止升级并保留原进程 [${remaining.join(',')}]，未发送 SIGKILL。`
@@ -66,6 +67,36 @@ export async function gracefullyStopDuolaWorkProcesses({
   }
 
   return { stoppedPids: targets };
+}
+
+export async function prepareServerUpgrade({ baseUrl = 'http://127.0.0.1:8780', buildInfo,
+  request = fetch, onProgress = console.log, pause = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  timeoutMs = 30 * 60_000 }) {
+  const call = async (endpoint, method = 'GET') => {
+    const response = await request(baseUrl + '/api/v2/admin/' + endpoint, { method, signal: AbortSignal.timeout(2500) });
+    if (!response.ok) throw new Error('后台管理请求失败: HTTP ' + response.status);
+    return response.json();
+  };
+  const status = await call('status').catch(() => null);
+  if (!status || !Number.isInteger(status.pid)) return { managed: false, keepServer: false };
+  if (buildInfo.serverSha256 && buildInfo.serverSha256 === status.serverSha256) {
+    onProgress('[activate] 后台代码未变化，将保持任务和手机连接，仅重启桌面窗口');
+    return { managed: true, keepServer: true, status, call };
+  }
+  let drained = await call('drain', 'POST');
+  const deadline = Date.now() + timeoutMs;
+  try {
+    while (drained.activeTurnCount > 0) {
+      onProgress(`[activate] 等待 ${drained.activeTurnCount} 项后台执行完成，已暂停触发新任务`);
+      if (Date.now() >= deadline) throw new Error('等待运行中任务超时，本次更新已中止');
+      await pause(1000);
+      drained = await call('status');
+    }
+    return { managed: true, keepServer: false, status: drained, call };
+  } catch (error) {
+    await call('resume', 'POST').catch(() => {});
+    throw error;
+  }
 }
 
 export async function transactionalAppInstall({

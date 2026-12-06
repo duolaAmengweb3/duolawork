@@ -64,12 +64,15 @@ function diagnostic(action: string, sessionId: string, usage?: unknown) {
   console.info('[duolawork ACP]', JSON.stringify({ action, sessionId, usage: counters }));
 }
 
+class McpConnectionRejected extends Error {}
+
 async function callSessionWithMcpFallback(
   rpc: JsonRpcStdioClient,
   method: 'session/resume' | 'session/new',
   params: { sessionId?: string; cwd: string },
   mcpServers: ReturnType<typeof buildAcpMcpServers>,
-  onDegraded: (message: string) => void
+  onDegraded: (message: string) => void,
+  onApproval?: SessionBindingInput['onApproval']
 ): Promise<any> {
   const timeoutMs = 30_000;
   const report = (remaining: number) => {
@@ -83,6 +86,17 @@ async function callSessionWithMcpFallback(
     return await rpc.call(method, { ...params, mcpServers }, timeoutMs);
   } catch (err) {
     if (mcpServers.length === 0 || rpc.isClosed || /JSON-RPC timeout/.test((err as Error).message)) throw err;
+    if (!/mcp|tool.?server|connect.*server/i.test((err as Error).message)) throw err;
+    const decision = await onApproval?.({
+      kind: 'mcp_connection', title: '工具连接被执行端拒绝',
+      summary: '本轮无法连接以下工具。默认中止，请修复连接后重试。',
+      detail: redactSecrets('受影响的连接：' + mcpServers.map(server => server.name).join('、') + '\n' + (err as Error).message, 2000),
+      options: [
+        { id: 'cancel', label: '中止并排查连接', allow: false },
+        { id: 'continue_without_mcp', label: '仅本轮在缺少工具时继续', allow: true }
+      ]
+    });
+    if (decision !== 'continue_without_mcp') throw new McpConnectionRejected('工具连接未获批准，本轮已中止，请修复连接后重试');
     const localOnly = mcpServers.filter((s) => s.name === 'duolawork-space');
     if (localOnly.length > 0 && localOnly.length < mcpServers.length) {
       try {
@@ -126,6 +140,7 @@ export class AcpStdioDriver implements AgentDriver {
     session: any;
     mcpKey: string;
     warning?: string;
+    degradedAttemptId?: string;
     inferenceKey?: string;
   }>();
   private readonly activeClients = new Map<string, {
@@ -268,7 +283,11 @@ export class AcpStdioDriver implements AgentDriver {
   }
 
   private async prepare(input: SessionBindingInput) {
-    const retained = this.idle.take(this.clientKey(input));
+    let retained = this.idle.take(this.clientKey(input));
+    if (retained?.warning && retained.degradedAttemptId !== input.attemptId) {
+      await retained.rpc.stop();
+      retained = undefined;
+    }
     const { rpc, capabilities } = retained ?? await this.openInitializedAcp(
       input.member, input.cwd, input.readOnly, input.workspaceOnly, input.permissionMode
     );
@@ -289,12 +308,14 @@ export class AcpStdioDriver implements AgentDriver {
             'session/resume',
             { sessionId: input.existingNativeSessionId, cwd: input.cwd },
             mcpServers,
-            degraded
+            degraded,
+            input.onApproval
           );
           const id = String(data?.sessionId || input.existingNativeSessionId);
           diagnostic('session/resume', id);
-          return { rpc, capabilities, session: data, sessionId: id, resumed: true, mcpKey, warning };
-        } catch {
+          return { rpc, capabilities, session: data, sessionId: id, resumed: true, mcpKey, warning, degradedAttemptId: warning ? input.attemptId : undefined };
+        } catch (error) {
+          if (error instanceof McpConnectionRejected) throw error;
           // Fall back to new session if old session id cannot resume
         }
       }
@@ -303,12 +324,13 @@ export class AcpStdioDriver implements AgentDriver {
         'session/new',
         { cwd: input.cwd },
         mcpServers,
-        degraded
+        degraded,
+        input.onApproval
       );
       const id = String(created?.sessionId || '');
       if (!id) throw new Error('ACP session/new 未返回 sessionId');
       diagnostic('session/new', id);
-      return { rpc, capabilities, session: created, sessionId: id, resumed: false, mcpKey, warning };
+      return { rpc, capabilities, session: created, sessionId: id, resumed: false, mcpKey, warning, degradedAttemptId: warning ? input.attemptId : undefined };
     } catch (error) {
       await rpc.stop();
       throw error;

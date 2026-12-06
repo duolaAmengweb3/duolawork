@@ -526,6 +526,14 @@ export class DriverRegistry {
           readOnly: input.readOnly,
           workspaceOnly: input.workspaceOnly,
           permissionMode: input.permissionMode,
+          onApproval: input.onApproval ? async request => {
+            if (cancelReason) return null;
+            input.onEvent?.({ kind: 'activity', phase: 'waiting_approval' });
+            try {
+              return await input.onApproval!({ ...request, title: redactSecrets(request.title),
+                summary: redactSecrets(request.summary), detail: request.detail && redactSecrets(request.detail, 8000) });
+            } finally { input.onEvent?.({ kind: 'activity', phase: 'processing' }); }
+          } : undefined,
           dynamicTools,
           ...(effectiveMcpServers.length > 0 ? { mcpServers: effectiveMcpServers } : {})
         }),

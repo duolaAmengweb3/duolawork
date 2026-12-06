@@ -287,6 +287,7 @@ async function launchAndWaitHealth(port) {
     env: {
       ...cleanEnv,
       DUOLAWORK_V2_TEST_MODE: '1',
+      DUOLAWORK_STOP_DAEMON_ON_QUIT: '1',
       DUOLAWORK_V2_HEADLESS: '1',
       DUOLAWORK_V2_AUTO_IMPORT: '0',
       DUOLAWORK_V2_PORT: String(port),
@@ -329,12 +330,13 @@ async function stopChild(child) {
         // ignore
       }
       resolve();
-    }, 5000);
+    }, 12000);
     child.once('exit', () => {
       clearTimeout(t);
       resolve();
     });
   });
+  assert.equal(fs.existsSync(testDbPath + '.runtime.json'), false, 'Test daemon must remove its runtime when the shell quits');
 }
 
 try {

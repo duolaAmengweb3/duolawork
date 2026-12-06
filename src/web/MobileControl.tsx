@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from './lib/i18n.js';
 import type { MobileStatus, MobileTarget, WorkbenchNotice } from '../shared/notification-types.js';
 
-export default function MobileControl({ open }: { open: (target: MobileTarget) => void }) {
+export default function MobileControl({ open, hidden = false }: { open: (target: MobileTarget) => void; hidden?: boolean }) {
   const { L } = useI18n();
   const [status, setStatus] = useState<MobileStatus>();
   useEffect(() => {
@@ -55,7 +55,7 @@ export default function MobileControl({ open }: { open: (target: MobileTarget) =
 
   const turns = status?.turns ?? 0;
   const pending = status?.pending ?? 0;
-  if (!turns && !pending) return null;
+  if (hidden || !turns && !pending) return null;
   const actions = [
     { count: turns, target: status?.running, label: L('项正在运行', 'running') },
     { count: pending, target: status?.confirmation, label: L('项待确认', 'pending') }

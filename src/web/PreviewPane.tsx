@@ -33,6 +33,7 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
   const [theme, setTheme] = useState<PreviewTheme>('system');
   const [error, setError] = useState('');
   const restored = useRef(false);
+  const addressEdited = useRef(false);
 
   useEffect(() => { void read().catch(() => {}); }, [read]);
   useLayoutEffect(() => {
@@ -111,7 +112,7 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
     }).catch(err => setError(err.message));
   }, [desktop, shared]);
 
-  useEffect(() => { setAddress(state.url || shared?.url || ''); }, [state.url, shared?.url]);
+  useEffect(() => { if (!addressEdited.current) setAddress(state.url || shared?.url || ''); }, [state.url, shared?.url]);
 
   useEffect(() => {
     if (!desktop || !shared || !state.url || state.loading || state.url === shared.url || state.error) return;
@@ -119,6 +120,7 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
   }, [desktop, endpoint, state.url, state.loading, state.error, shared?.url, views]);
 
   const action = (name: string, args?: object) => {
+    if (['back', 'forward', 'reload', 'stop'].includes(name)) addressEdited.current = false;
     setError('');
     void run(name, args).catch(err => setError(err.message));
   };
@@ -129,6 +131,7 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
     try {
       if (desktop) await run('navigate', { url });
       else views.put(endpoint, await workMateRequest<Shared>(endpoint, 'PATCH', { url }));
+      addressEdited.current = false;
     } catch (error) { setError((error as Error).message); }
   };
   const snapshot = useWorkbenchMedia(shared?.snapshotUrl ?? undefined);
@@ -139,7 +142,7 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
 
   return <section className="preview-pane workbench-tool" aria-label={L('网页预览','Web preview')}>
     <form className="workbench-tool-line" onSubmit={event => { event.preventDefault(); void submit(); }}>
-      <input className="dw-input min-w-0 flex-1" value={address} onChange={event => setAddress(event.target.value)}
+      <input className="dw-input min-w-0 flex-1" value={address} onChange={event => { addressEdited.current = true; setAddress(event.target.value); }}
         placeholder="https://… / :3000" aria-label={L('预览地址','Preview URL')} />
       <button className="dw-btn dw-btn-outline dw-btn-sm" type="submit">{L('打开','Open')}</button>
       {desktop && <button className="dw-btn dw-btn-ghost dw-btn-sm" type="button" disabled={!state.url}

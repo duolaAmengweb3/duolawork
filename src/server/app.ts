@@ -2,6 +2,9 @@ import { NodeUpgradePackages } from './node-upgrade.js';
 import { NODE_BUNDLE_PATH } from '../node-runner/updater.js';
 import { MOBILE_RELEASE_DOWNLOAD_PATH, MobileReleaseStore } from './mobile-releases.js';
 import { RemoteAccessManager } from './remote-access.js';
+import { DesktopHost, bridgeAuthorized } from './desktop-host.js';
+export { connectDesktopHost } from './desktop-host.js';
+export { runtimeProfile } from './runtime-profile.js';
 import { Notifications } from './notifications.js';
 import type { MobileStatus } from '../shared/notification-types.js';
 import { getWorkMateStage } from './workmate-workspace.js';
@@ -66,9 +69,12 @@ export interface BuildInfoMeta {
   version: string;
   builtAt?: string;
   commit?: string;
+  serverSha256?: string;
 }
 
 export interface DuolaWorkAppOptions {
+  desktopHost?: DesktopHost;
+  onDaemonShutdown?: () => void;
   dbPath?: string;
   filesDir?: string;
   lockFilePath?: string;
@@ -90,6 +96,20 @@ export interface DuolaWorkAppOptions {
 }
 
 export class DuolaWorkApp {
+  public draining = false;
+  private readonly startedAt = Date.now();
+  private readonly desktopHost?: DesktopHost;
+  private readonly onDaemonShutdown?: () => void;
+  public adminStatus() {
+    const active = this.db.sqlite.prepare("SELECT COUNT(*) AS count FROM v2_dispatch_attempts WHERE settled_at IS NULL").get() as { count: number };
+    const runningTasks = this.db.sqlite.prepare("SELECT COUNT(*) AS count FROM v2_task_runs WHERE status='running'").get() as { count: number };
+    return { pid: process.pid, uptimeMs: Date.now() - this.startedAt, buildId: this.buildInfo.id,
+      serverSha256: this.buildInfo.serverSha256, draining: this.draining,
+      activeTurnCount: active.count + runningTasks.count, activeTerminalCount: 0,
+      desktopConnected: this.desktopHost?.connected ?? this.desktopClientView.ready,
+      theme: this.db.getSetting('ui_theme', 'light'),
+      stopOnQuit: this.db.getSetting('desktop.stop_daemon_on_quit', false) };
+  }
   public readonly db: DuolaWorkDatabase;
   public readonly auth: CloudAuthManager;
   public readonly nodeHub: ExecutionNodeHub;
@@ -116,7 +136,7 @@ export class DuolaWorkApp {
   private readonly agentHubDir: string;
   private readonly autoImportAgentHub: boolean;
   private readonly refreshRegisteredHubHealth: boolean;
-  private readonly buildInfo: BuildInfoMeta;
+  private buildInfo: BuildInfoMeta;
   private readonly lockFilePath: string | null;
   private lockFd: number | null = null;
   private readonly chooseDirectoryHandler?: (defaultPath?: string) => Promise<string | null>;
@@ -144,6 +164,8 @@ export class DuolaWorkApp {
   private sseKeepaliveTimer: NodeJS.Timeout | null = null;
 
   constructor(options: DuolaWorkAppOptions = {}) {
+    this.desktopHost = options.desktopHost;
+    this.onDaemonShutdown = options.onDaemonShutdown;
     const dbPath =
       options.dbPath ??
       path.join(os.homedir(), '.config', 'agent-hub', 'duolawork-v2.sqlite');
@@ -1241,6 +1263,7 @@ export class DuolaWorkApp {
     });
     this.httpServer = server;
     this.nodeHub.attachToServer(server);
+    this.desktopHost?.attach(server);
 
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -1350,6 +1373,7 @@ export class DuolaWorkApp {
     }
     this.sseClients.clear();
     this.workmates.close();
+    this.desktopHost?.close();
     this.threads.queue.close();
     this.threads.approvals.close();
     this.scheduler.stop();
@@ -1449,6 +1473,43 @@ export class DuolaWorkApp {
     }
 
     try {
+      if (pathname.startsWith('/api/v2/admin/')) {
+        const local = !forceAuth && /^(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(req.headers.host ?? '') &&
+          ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') &&
+          (!req.headers.origin || req.headers.origin === 'http://' + req.headers.host);
+        if (!local && !(this.desktopHost && bridgeAuthorized(req, this.desktopHost.token))) {
+          return sendJson(res, 403, { message: '后台管理仅可在本机操作' });
+        }
+        if (pathname === '/api/v2/admin/status' && method === 'GET') return sendJson(res, 200, this.adminStatus());
+        if (pathname === '/api/v2/admin/drain' && method === 'POST') {
+          this.draining = true;
+          this.scheduler.stop();
+          return sendJson(res, 200, this.adminStatus());
+        }
+        if (pathname === '/api/v2/admin/resume' && method === 'POST') {
+          this.draining = false;
+          this.scheduler.start();
+          return sendJson(res, 200, this.adminStatus());
+        }
+        if (pathname === '/api/v2/admin/reload-ui' && method === 'POST') {
+          const next = loadBuildInfoFromDisk(this.staticWebDir);
+          if (!next.serverSha256 || next.serverSha256 !== this.buildInfo.serverSha256) {
+            return sendJson(res, 409, { message: '后台代码已变化，需要等待任务结束后更新' });
+          }
+          this.buildInfo = next;
+          return sendJson(res, 200, { ok: true, buildId: next.id });
+        }
+        if (pathname === '/api/v2/admin/shutdown' && method === 'POST') {
+          if (this.adminStatus().activeTurnCount) return sendJson(res, 409, { message: '正在等待运行中的任务结束' });
+          sendJson(res, 200, { ok: true });
+          setImmediate(() => this.onDaemonShutdown?.());
+          return;
+        }
+        return sendJson(res, 404, { message: '后台操作不存在' });
+      }
+      if (this.draining && method === 'POST' && (/\/messages$|\/run$/.test(pathname) || pathname === '/api/v2/tasks')) {
+        return sendJson(res, 503, { message: '后台正在准备更新，请稍后重试', error: 'draining' });
+      }
       if (pathname === NODE_BUNDLE_PATH && method === 'GET') {
         res.setHeader('Cache-Control', 'no-store');
         const header = String(req.headers.authorization ?? '');
@@ -2522,6 +2583,14 @@ export class DuolaWorkApp {
           this.db.setSetting('default_permission_mode', body.permissionMode);
         }
         return sendJson(res, 200, { permissionMode: this.threads.defaultPermissionMode() });
+      }
+      if (pathname === '/api/v2/settings/desktop' && (method === 'GET' || method === 'PATCH')) {
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          if (typeof body.stopOnQuit !== 'boolean') return sendJson(res, 400, { error: '无效的退出设置' });
+          this.db.setSetting('desktop.stop_daemon_on_quit', body.stopOnQuit);
+        }
+        return sendJson(res, 200, { stopOnQuit: this.db.getSetting('desktop.stop_daemon_on_quit', false) });
       }
 
       if (pathname === '/api/v2/approvals' && method === 'GET') {
@@ -3633,7 +3702,8 @@ function loadBuildInfoFromDisk(staticWebDir: string | null): BuildInfoMeta {
             id: String(parsed.id),
             version: String(parsed.version || '2.0.0'),
             builtAt: parsed.builtAt ? String(parsed.builtAt) : undefined,
-            commit: parsed.commit ? String(parsed.commit) : undefined
+            commit: parsed.commit ? String(parsed.commit) : undefined,
+            serverSha256: parsed.serverSha256 ? String(parsed.serverSha256) : undefined
           };
         }
       }

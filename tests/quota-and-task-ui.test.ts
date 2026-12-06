@@ -22,7 +22,7 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
       return {};
     }
   });
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     app.db.setSetting('duolabase', { enabled: true, endpoint: 'https://duolabase.example.test/mcp' });
     const member = app.db.upsertMember({

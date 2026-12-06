@@ -41,7 +41,7 @@ test('Settings have six working destinations and leave the sidebar for conversat
     capabilities:{supportsIsolatedSessions:true,supportsSessionResume:true,supportsCancel:true,maxConcurrentRuns:1},status:'ready',statusMessage:''});
   app.threads.createThread({title:'项目对话',activeOwnerMemberId:'m',workspacePath:temp});
   const {url} = await app.listen(0);
-  const browser = await chromium.launch({channel:'chrome'});
+  const browser = await chromium.launch({channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium'});
   try {
     const page = await browser.newPage({viewport:{width:1360,height:900}});
     await page.goto(url);
