@@ -1,6 +1,6 @@
 # DuolaWork v4 验收记录
 
-实施范围以 [M1–M5 交接手册](duolawork-v4-agent-handoff.md) 为准。此文档区分源码验证、隔离安装包验证与生产激活。M1、M2 尚未作为 v4 版本发布到生产，后续阶段完成后统一激活。
+实施范围以 [M1–M5 交接手册](duolawork-v4-agent-handoff.md) 为准。M1–M5 已合入主线并随 4.0.0 激活到本机生产与公网入口；云端执行节点也已升级。此文档区分源码、隔离安装包与生产实测，并单列未计为通过的检查。
 
 ## M1 已完成
 
@@ -24,9 +24,9 @@ HTTP、SQLite、定时任务和远程中继改为独立后台进程，桌面通�
 
 测试默认使用 Playwright 随包 Chromium，避免依赖本机 Chrome 的安装状态。需要测试系统 Chrome 时可设置 `DUOLAWORK_TEST_BROWSER=chrome`。根目录与手机测试默认并发数为 2。
 
-## 待完成
+## 发布状态
 
-- 最终签名安装包、原生手机升级与生产激活验收。
+- 最终签名 Mac 包、Android 更新源与生产激活已完成，结果见文末。Claude 真实账号验收按用户要求取消；iOS 额外原生接入检查未计为通过。
 
 ## M3 实施与验收
 
@@ -57,7 +57,7 @@ Claude 真实账号验收已按用户明确要求取消，不要求重新登录�
 - 此阶段只完成构建、隔离验收和源码提交，生产激活留在 M5 总验收之后。
 
 
-## M5 功能已完成（待最终发布验收）
+## M5 已完成
 
 - 跨线程搜索使用 SQLite FTS5：英文 unicode61、中文 trigram，两个汉字的短词用原生 SQLite 匹配。插入、修改、删除、改标题和首次回填均有覆盖；触发器只使用 SQLite 内置功能，旧版程序回退后仍能正常写入。2 万条消息的英文与中文长词检索合计约 1.2ms，短词也验证命中。
 - 搜索侧栏可以定位消息，打开导入历史或已归档对话时保持只读。`thread_list/search/read/launch/send/transfer` 已接入，长消息支持序号与 textOffset 游标，分叉保留历史，merge_back 返回上下文并保留代码合并的显式审查步骤。
@@ -77,3 +77,15 @@ Claude 真实账号验收已按用户明确要求取消，不要求重新登录�
 - 4.0.0 APK 实际签名 SHA-256 与既有更新源一致。APK SHA-256 为 `4e589f7a8e1360aa4899d4ddbc9d3c691004d89c954ec5d8271302761c7b3447`。Android 的系统安装确认仍由用户完成；没有宣称已安装到用户的实体手机。
 - iOS 原生包编译、安装及启动通过；首次接入链接停在系统“在 DuolaWork 中打开”确认，当前电脑控制接口无法取得模拟器窗口，因此未把 iOS 接入与 Keychain 恢复计为通过。此项是额外手机原生检查，不替代已通过的 M4 iOS 设备面板与手机浏览器连接恢复测试。没有修改用户原有模拟器。
 - 正式激活门禁发现并修复：升级排空模式错误拦截桌面就绪通知。通知现走本机专用通道，后台有桌面桥时必须验证其令牌，跨站与远程请求拒绝；通知不提前恢复任务。回滚安装包后会自动重启并核对原版服务。新增对应回归断言，完整 **178 项再次通过**；签名包冒烟改为排空状态冷启动，验证就绪后才恢复任务。
+
+## 生产发布与最终核验（2026-12-06）
+
+- 运行代码提交 `9ec2d8e`，版本 **4.0.0**，buildId **`20261206114936-ecc33647`**。`npm run package:mac` 完成 ad-hoc 签名；两次排空状态冷启动、渲染就绪、恢复任务、持久化与真实 PTY 执行均通过。
+- `npm run activate:local` 成功，安装位置 `release/DuolaWork.app`。本机与 `https://work.manyaitool.com/api/v2/health` 均返回相同 buildId、`desktopReady=true` 与相同 renderedBuildId。已独立比对实际服务的 HTML、入口脚本与样式文件字节；后台 `draining=false`、桌面桥连接正常。实际窗口截图位于 `evidence/v2-final/desktop-activated.png`。
+- `Gemini2VPS ACP` 节点使用现有监督升级通道从 `5939e13` 升到 **`9ec2d8e` / 4.0.0**，收到 `succeeded` 并保持在线。升级后原生远程模型列表 RPC 成功，约 2070ms；未改动其凭证与服务安装入口，也未执行用户日报作为测试。
+- Android 更新源已通过 `npm run publish:mobile` 发布到实际运行目录 `~/.config/agent-hub/mobile-releases`。本机更新接口返回 code 16，且通过公网入口下载的完整 APK 与清单 SHA-256、4,302,351 字节大小完全一致。手机下次自动检查可发现新版，系统安装确认仍须由用户完成。
+- 升级前后逐行哈希核对：**12 份资料、17 个资料版本、2 个目录**及资料文件/链接表均未变化；**5 个任务配置**及其绑定保持一致，其中 3 个 Xhunter 任务仍为 08:00 / 14:00 / 20:00、Asia/Shanghai、启用状态；**6 个受保护凭证与连接配置文件**完全一致，DuolaBase 配置值未改变。
+- 运行工作台的 DuolaBase 连接器列表与 Vault 元数据查询成功，并使用原有凭证完成真实 GitHub `get_me`，账号为既有 `duolaAmengweb3`。没有仅以健康状态代替实际连接器操作，也未读取或打印凭证明文。
+- 全量回归为 **178 PASS / 0 FAIL / 0 SKIP**，手机为 **11 PASS / 0 FAIL / 0 SKIP**。入口 gzip **71.63 KiB**、核心分包合计 **264.42 KiB**，重型 xterm 按需加载。未新发真实推送通知，也未提前触发日报；通知逻辑已在受控回归覆盖，原有任务、资料和连接的生产配置已核对保留。
+
+本机证据目录 `release/v4/m5/` 包含 upgrade-fix-tests.log、mobile-tests.log、package-mac.log、activate-local.log、production-signoff.json、production-node-report.json、remote-catalog-report.json、connector-live-report.json、relay-mobile-report.json 和 Android 升级前后截图。证据与安装包按仓库规则留在本机，未提交凭证、数据库或私人历史到 Git。
