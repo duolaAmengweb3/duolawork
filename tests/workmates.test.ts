@@ -5,7 +5,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { DuolaWorkApp } from '../src/server/app.js';
-import { getWorkMateStage, stageWorkMateWorkspace } from '../src/server/workmate-workspace.js';
+import { getWorkMateStage, stageWorkMateWorkspace, stageWorkMateWorkspaceAsync } from '../src/server/workmate-workspace.js';
 
 function setup() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'dw-workmates-'));
@@ -657,6 +657,95 @@ test('Remote wake-up configuration is persisted per member and can be disabled',
     assert.equal(reopened.workmates.list(main.id)[0].canObserve, false);
   } finally {
     await reopened?.close();
+    await app.close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('Solo workspace main thread skips staging, preserves native session resume, and acknowledges Prefer: respond-async immediately', async () => {
+  const { app, temp, workspace } = setup();
+  const entered = latch();
+  const gate = latch();
+  try {
+    fs.writeFileSync(path.join(workspace, 'note.txt'), 'hello\n');
+    const main = app.threads.createThread({ title: 'Solo Workspace', activeOwnerMemberId: 'writer', workspacePath: workspace });
+    // Creating the untouched default Mate when viewing the workspace must not enable staging on solo main chats.
+    assert.equal(app.workmates.list(main.id).length, 1);
+    assert.equal(app.workmates.stagingWorkspacePath(main.id), null);
+
+    const seen: Array<{ cwd: string; nativeSessionId: string }> = [];
+    app.registry.mockDriver.handlers.set('writer', async input => {
+      seen.push({ cwd: input.cwd, nativeSessionId: input.nativeSessionId });
+      if (seen.length === 1) {
+        entered.resolve();
+        await gate.promise;
+      }
+      return { text: `reply-${seen.length}` };
+    });
+
+    const { url } = await app.listen(0, '127.0.0.1');
+    const res = await fetch(`${url}/api/v2/threads/${main.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Prefer: 'respond-async' },
+      body: JSON.stringify({ body: 'first turn', idempotencyKey: 'solo-async-1' })
+    });
+    assert.equal(res.status, 202);
+    const ack = await res.json();
+    assert.ok(ack.messageId);
+
+    await entered.promise;
+    gate.resolve();
+    await until(() => {
+      const done = app.threads.listMessages(main.id).filter(m => m.authorKind === 'agent' && m.turnStatus === 'completed');
+      assert.equal(done.length, 1);
+    });
+
+    await app.threads.sendUserMessage({ threadId: main.id, body: 'second turn', idempotencyKey: 'solo-async-2' });
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].cwd, workspace);
+    assert.equal(seen[1].cwd, workspace);
+    assert.equal(seen[1].nativeSessionId, seen[0].nativeSessionId);
+  } finally {
+    gate.resolve();
+    await app.close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('stageWorkMateWorkspaceAsync skips build caches and returns null cleanly when file or byte limits are exceeded', async () => {
+  const { app, temp, workspace } = setup();
+  try {
+    fs.mkdirSync(path.join(workspace, '.deriveddata', 'Build'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, '.deriveddata', 'Build', 'huge.bin'), Buffer.alloc(1024, 0xaa));
+    fs.mkdirSync(path.join(workspace, 'node_modules', 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');
+    fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'src', 'app.ts'), 'export const ok = true;\n');
+
+    const staged = await stageWorkMateWorkspaceAsync(app.db, 'att-skip-caches', workspace, 'Mate');
+    assert.ok(staged);
+    assert.equal(fs.existsSync(path.join(staged.cwd, 'src', 'app.ts')), true);
+    assert.equal(fs.existsSync(path.join(staged.cwd, '.deriveddata')), false);
+    assert.equal(fs.existsSync(path.join(staged.cwd, 'node_modules')), false);
+    await staged.clearAsync();
+
+    fs.writeFileSync(path.join(workspace, 'src', 'extra.ts'), 'export const extra = true;\n');
+    const overFiles = await stageWorkMateWorkspaceAsync(app.db, 'att-over-files', workspace, 'Mate', {
+      maxFiles: 1,
+      maxTotalBytes: 1024 * 1024,
+      maxSingleFileBytes: 1024 * 1024
+    });
+    assert.equal(overFiles, null);
+    assert.equal(app.db.getSetting('workmate.stage:att-over-files', null), null);
+
+    const overBytes = await stageWorkMateWorkspaceAsync(app.db, 'att-over-bytes', workspace, 'Mate', {
+      maxFiles: 100,
+      maxTotalBytes: 10,
+      maxSingleFileBytes: 1024 * 1024
+    });
+    assert.equal(overBytes, null);
+    assert.equal(app.db.getSetting('workmate.stage:att-over-bytes', null), null);
+  } finally {
     await app.close();
     fs.rmSync(temp, { recursive: true, force: true });
   }

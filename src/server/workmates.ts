@@ -83,6 +83,44 @@ export class WorkMateEngine {
     return this.threads.getThread(this.mainThreadId(threadId))?.workspacePath ?? null;
   }
 
+  public stagingWorkspacePath(threadId: string, opts?: { force?: boolean }): string | null {
+    const workspace = this.workspacePath(threadId);
+    if (!workspace) return null;
+    if (opts?.force || this.membership(threadId)) return workspace;
+
+    const family = this.familyThreadIds(threadId);
+    const placeholders = family.map(() => '?').join(',');
+    const hasActiveCustomMate = this.db.sqlite.prepare(
+      `SELECT 1 FROM v2_workmates w JOIN v2_threads t ON t.id = w.thread_id
+       WHERE w.main_thread_id = ? AND w.is_default = 0 AND t.status = 'active' LIMIT 1`
+    ).get(threadId);
+    if (hasActiveCustomMate) return workspace;
+
+    const hasMateMessages = this.db.sqlite.prepare(
+      `SELECT 1 FROM v2_workmates w JOIN v2_thread_messages m ON m.thread_id = w.thread_id
+       WHERE w.main_thread_id = ? LIMIT 1`
+    ).get(threadId);
+    if (hasMateMessages) return workspace;
+
+    const hasFlows = this.db.sqlite.prepare(
+      `SELECT 1 FROM v2_workmate_flows
+       WHERE source_thread_id IN (${placeholders}) OR target_thread_id IN (${placeholders}) LIMIT 1`
+    ).get(...family, ...family);
+    if (hasFlows) return workspace;
+
+    const hasWatches = this.db.sqlite.prepare(
+      `SELECT 1 FROM v2_workmate_watches
+       WHERE status = 'active' AND (observer_thread_id IN (${placeholders}) OR target_thread_id IN (${placeholders})) LIMIT 1`
+    ).get(...family, ...family);
+    if (hasWatches) return workspace;
+
+    const hasTaskMates = this.db.sqlite.prepare(
+      `SELECT 1 FROM v2_workmate_task_mates m JOIN v2_workmates w ON w.thread_id = m.mate_thread_id
+       WHERE w.main_thread_id = ? LIMIT 1`
+    ).get(threadId);
+    return hasTaskMates ? workspace : null;
+  }
+
   public taskThreadId(task: TaskRecord): string {
     const assigned = this.db.sqlite.prepare('SELECT mate_thread_id FROM v2_workmate_task_mates WHERE task_id = ?')
       .get(task.id) as { mate_thread_id: string } | undefined;

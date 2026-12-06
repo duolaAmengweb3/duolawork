@@ -14,7 +14,7 @@ import { validateCronExpr } from './scheduler.js';
 import type { SpaceStore } from './space.js';
 import type { ThreadEngine } from './threads.js';
 import type { WorktreeManager } from './worktrees.js';
-import { getWorkMateStage, stageWorkMateWorkspace, workMateFilesNote } from './workmate-workspace.js';
+import { getWorkMateStage, stageWorkMateWorkspaceAsync, workMateFilesNote } from './workmate-workspace.js';
 import {
   isExcludedClaudeVps,
   type MemberRecord,
@@ -41,6 +41,7 @@ export class TaskEngine {
   public readonly outcomes: StepOutcomes;
   private readonly checking = new Set<string>();
   public space?: SpaceStore;
+  public workMateWorkspace?: (threadId: string) => string | null;
   public stageWorkMatePath?: (threadId: string) => string | null;
   public scopedToolExecutor?: (
     claims: ScopedTurnClaims,
@@ -202,7 +203,7 @@ export class TaskEngine {
       maxReviewRounds: input.spec?.maxReviewRounds ?? existing?.spec.maxReviewRounds ?? 3,
       stepTimeoutMs: input.spec?.stepTimeoutMs ?? existing?.spec.stepTimeoutMs ?? 900_000,
       workspaceRepoPath: input.spec?.workspaceRepoPath === undefined
-        ? existing?.spec.workspaceRepoPath ?? this.stageWorkMatePath?.(thread.id) ?? thread.workspacePath ?? null
+        ? existing?.spec.workspaceRepoPath ?? this.workMateWorkspace?.(thread.id) ?? this.stageWorkMatePath?.(thread.id) ?? thread.workspacePath ?? null
         : input.spec.workspaceRepoPath,
       integrationTestCommand: input.spec?.integrationTestCommand === undefined ? existing?.spec.integrationTestCommand ?? null : input.spec.integrationTestCommand,
       steps: normalizedSteps
@@ -641,7 +642,7 @@ export class TaskEngine {
     let step: TaskStepRecord | null = null;
     let task: TaskRecord | null = null;
     let workerClaimsToken: string | null = null;
-    let staging: ReturnType<typeof stageWorkMateWorkspace> | null = null;
+    let staging: Awaited<ReturnType<typeof stageWorkMateWorkspaceAsync>> = null;
     let keepStaging = false;
 
     try {
@@ -682,6 +683,11 @@ export class TaskEngine {
       }
       const stageRoot = !worktreePath && ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(worker.driverKind)
         ? this.stageWorkMatePath?.(task.sourceThreadId) : null;
+      const attemptId = 'att_' + randomUUID().slice(0, 12);
+      if (stageRoot) {
+        staging = await stageWorkMateWorkspaceAsync(this.db, attemptId, stageRoot, worker.name);
+        cwd = staging?.cwd ?? stageRoot;
+      }
 
       // Build clean, isolated Worker prompt
       const upstreamSummaries = this.collectAcceptedUpstreamOutputs(run.id, step.dependsOnStepIds);
@@ -698,7 +704,7 @@ export class TaskEngine {
         '请按实际成果提交。交付文件请先保存到约定目录；总目标明确给出完整文本时，在 step_submit_result 的 material 结果中用 expectedText 保留原文供系统读回核对；外部操作请在 step_submit_result 的 outcome 中声明 external，可提供目标资源只读 GET 和预期字段以便系统核对。外部操作结果未知时勿再次执行。无法调用提交工具时，在正文后另起一行用 <duolawork_outcome> 包含同一份 JSON 结果要求，再以 </duolawork_outcome> 结束。',
         ...(this.outcomes.get(step.id) ? ['本步约定的交付要求：'+JSON.stringify(this.outcomes.get(step.id)!.spec)] : [])
       ];
-      if (stageRoot) promptLines.push('本次步骤使用共享目录的独立副本。使用相对路径修改，新产物与冲突稿会在步骤交付后发布到共享目录。');
+      if (staging) promptLines.push('本次步骤使用共享目录的独立副本。使用相对路径修改，新产物与冲突稿会在步骤交付后发布到共享目录。');
       const linkedMaterialsDigest =
         this.space?.getTaskLinkedMaterialsDigest(task.id, task.sourceThreadId, {
           includeLocalPaths: worker.location === 'local' || worker.location === 'local-node'
@@ -720,12 +726,6 @@ export class TaskEngine {
       promptLines.push(
         `\n完成后请直接输出本步完整交付内容（若挂载了 step_submit_result 工具也可直接调用提交；若遇到需求缺失无法继续，请输出 <duolawork_blocked>具体阻塞问题</duolawork_blocked>）。`
       );
-
-      const attemptId = 'att_' + randomUUID().slice(0, 12);
-      if (stageRoot) {
-        staging = stageWorkMateWorkspace(this.db, attemptId, stageRoot, worker.name);
-        cwd = staging.cwd;
-      }
       const workerClaims = this.sandbox.issueScopedToken({
         principalKind: 'task_worker',
         memberId: worker.id,
@@ -834,7 +834,7 @@ export class TaskEngine {
             : submitted.text;
       if (staging && subStatus === 'submitted') {
         try {
-          const published = staging.publish();
+          const published = await staging.publishAsync();
           if (published.length) {
             subContent += workMateFilesNote(published);
             this.threads.emit({ type: 'thread.space_updated', threadId: task.sourceThreadId });
@@ -845,7 +845,7 @@ export class TaskEngine {
           throw new Error('共享文件发布失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message);
         }
       }
-      if (staging && subStatus === 'blocked' && staging.retainDraft()) {
+      if (staging && subStatus === 'blocked' && await staging.retainDraftAsync()) {
         keepStaging = true;
         subContent += '\n\n未发布草稿保留在 ' + staging.cwd;
       }
@@ -921,7 +921,7 @@ export class TaskEngine {
       await this.runLeadStepReview(task, run, this.getStep(step.id)!, submission);
     } catch (err) {
       let msg = (err as Error).message || '执行发生未知错误';
-      if (staging && !keepStaging && staging.retainDraft()) {
+      if (staging && !keepStaging && await staging.retainDraftAsync()) {
         keepStaging = true;
         msg += '\n\n未发布草稿保留在 ' + staging.cwd;
       }
@@ -953,7 +953,7 @@ export class TaskEngine {
       if (workerClaimsToken) {
         this.sandbox.revokeToken(workerClaimsToken);
       }
-      if (!keepStaging) staging?.clear();
+      if (!keepStaging) await staging?.clearAsync();
       this.activeStepRuns.delete(stepId);
     }
   }
@@ -1941,7 +1941,7 @@ export class TaskEngine {
               let subContent = blockedMatch ? blockedMatch[1].trim() : recovered.text;
               const staging = getWorkMateStage(this.db, att.id);
               if (staging && !existingSub && subStatus === 'submitted') {
-                try { subContent += workMateFilesNote(staging.publish()); }
+                try { subContent += workMateFilesNote(await staging.publishAsync()); }
                 catch (error) {
                   staging.markFailed();
                   this.stepFailureReasons.set(step.id, '共享文件恢复失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message);
@@ -1985,7 +1985,7 @@ export class TaskEngine {
                   status: subStatus
                 });
 
-              staging?.clear();
+              await staging?.clearAsync();
               if (this.applyMateStepUpdate(step.id, sub.content)) continue;
 
               if (sub.status === 'blocked') {

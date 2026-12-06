@@ -5,6 +5,21 @@ import path from 'node:path';
 import type { DuolaWorkDatabase } from './db.js';
 
 const maxFileBytes = 512 * 1024;
+const IGNORED_STAGE_DIRS = new Set([
+  'node_modules', '.deriveddata', 'deriveddata', 'pods', '.gradle',
+  '.next', '.nuxt', '.venv', 'venv', '__pycache__', '.wrangler', '.cache'
+]);
+export interface StageLimits {
+  maxFiles: number;
+  maxTotalBytes: number;
+  maxSingleFileBytes: number;
+}
+export const DEFAULT_STAGE_LIMITS: StageLimits = {
+  maxFiles: 4_000,
+  maxTotalBytes: 256 * 1024 * 1024,
+  maxSingleFileBytes: 64 * 1024 * 1024
+};
+const yieldEventLoop = () => new Promise<void>(resolve => setImmediate(resolve));
 const textExtensions = new Set(['.md', '.csv', '.tsv', '.json', '.txt', '.js', '.ts', '.py', '.sh', '.html', '.css', '.yaml', '.yml', '.sql']);
 const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
@@ -193,10 +208,82 @@ function safeLink(root: string, file: string, link: string) {
 function scanStage(root: string, visit: (relative: string, entry: fs.Dirent) => void, copying = false, dir = '') {
   for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
     if (entry.name.toLowerCase() === '.git' && (!copying || !entry.isDirectory())) continue;
+    if (entry.isDirectory() && IGNORED_STAGE_DIRS.has(entry.name.toLowerCase())) continue;
     const relative = path.join(dir, entry.name);
     visit(relative, entry);
     if (entry.isDirectory()) scanStage(root, visit, copying, relative);
   }
+}
+
+async function entryVersionAsync(file: string): Promise<string | null> {
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.lstat(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  if (stat.isSymbolicLink()) return 'link:' + await fs.promises.readlink(file);
+  if (!stat.isFile()) return 'special';
+  const fh = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const hash = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(256 * 1024);
+    let reads = 0;
+    for (;;) {
+      const { bytesRead } = await fh.read(buffer, 0, buffer.length, null);
+      if (bytesRead <= 0) break;
+      hash.update(buffer.subarray(0, bytesRead));
+      if (++reads % 16 === 0) await yieldEventLoop();
+    }
+    return hash.digest('hex');
+  } finally {
+    await fh.close();
+  }
+}
+
+async function scanStageAsync(
+  root: string,
+  visit: (relative: string, entry: fs.Dirent) => Promise<boolean | void> | boolean | void,
+  copying = false
+): Promise<boolean> {
+  let visited = 0;
+  async function walk(dir: string): Promise<boolean> {
+    for (const entry of await fs.promises.readdir(path.join(root, dir), { withFileTypes: true })) {
+      if (entry.name.toLowerCase() === '.git' && (!copying || !entry.isDirectory())) continue;
+      if (entry.isDirectory() && IGNORED_STAGE_DIRS.has(entry.name.toLowerCase())) continue;
+      const relative = path.join(dir, entry.name);
+      if (++visited % 32 === 0) await yieldEventLoop();
+      if ((await visit(relative, entry)) === false) return false;
+      if (entry.isDirectory() && !(await walk(relative))) return false;
+    }
+    return true;
+  }
+  return walk('');
+}
+
+async function exceedsStageBudgetAsync(root: string, limits: StageLimits): Promise<boolean> {
+  let fileCount = 0;
+  let totalBytes = 0;
+  let exceeded = false;
+  await scanStageAsync(root, async (relative, entry) => {
+    if (!entry.isFile()) return;
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.lstat(path.join(root, relative));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw err;
+    }
+    if (!stat.isFile()) return;
+    fileCount++;
+    totalBytes += stat.size;
+    if (stat.size > limits.maxSingleFileBytes || fileCount > limits.maxFiles || totalBytes > limits.maxTotalBytes) {
+      exceeded = true;
+      return false;
+    }
+  }, false);
+  return exceeded;
 }
 
 function safeParent(root: string, relative: string, create: boolean) {
@@ -290,6 +377,52 @@ export function stageWorkMateWorkspace(db: DuolaWorkDatabase, attemptId: string,
   }
 }
 
+export async function stageWorkMateWorkspaceAsync(
+  db: DuolaWorkDatabase,
+  attemptId: string,
+  workspace: string,
+  writer: string,
+  limits: StageLimits = DEFAULT_STAGE_LIMITS
+) {
+  const root = await fs.promises.realpath(workspace);
+  if (await exceedsStageBudgetAsync(root, limits)) return null;
+  const drafts = path.join(os.homedir(), '.config', 'duolawork-desktop', 'workspace-drafts');
+  const parent = inside(root, drafts) ? os.tmpdir() : drafts;
+  await fs.promises.mkdir(parent, { recursive: true, mode: 0o700 });
+  if (inside(root, await fs.promises.realpath(parent))) throw new Error('无法在共享目录之外创建工作副本');
+  const cwd = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(parent, 'duolawork-mate-')));
+  const base: StageData['base'] = [];
+  let hashed = 0;
+  try {
+    await scanStageAsync(root, async (relative, entry) => {
+      const source = path.join(root, relative);
+      const destination = path.join(cwd, relative);
+      if (entry.isDirectory()) {
+        await fs.promises.mkdir(destination);
+        return;
+      }
+      if (entry.isSymbolicLink()) {
+        const link = await fs.promises.readlink(source);
+        if (!safeLink(root, source, link)) return;
+        await fs.promises.symlink(link, destination);
+      } else if (entry.isFile()) {
+        await fs.promises.copyFile(source, destination, fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL);
+      } else return;
+      if (!relative.split(path.sep).some(segment => segment.toLowerCase() === '.git')) {
+        const version = await entryVersionAsync(destination);
+        if (version !== null) base.push([relative, version]);
+        if (++hashed % 16 === 0) await yieldEventLoop();
+      }
+    }, true);
+    const stage = { root, cwd, base, writer };
+    db.setSetting('workmate.stage:' + attemptId, stage);
+    return openStage(db, attemptId, stage);
+  } catch (error) {
+    await fs.promises.rm(cwd, { force: true, recursive: true }).catch(() => {});
+    throw error;
+  }
+}
+
 export function getWorkMateStage(db: DuolaWorkDatabase, attemptId: string) {
   const stage = db.getSetting<StageData | null>('workmate.stage:' + attemptId, null);
   return stage ? openStage(db, attemptId, stage) : null;
@@ -354,6 +487,62 @@ function openStage(db: DuolaWorkDatabase, attemptId: string, data: StageData) {
     clear() {
       if (!publicationFinished && retainDraft()) return;
       fs.rmSync(cwd, { force: true, recursive: true });
+      db.sqlite.prepare('DELETE FROM v2_settings WHERE key = ?').run('workmate.stage:' + attemptId);
+    },
+    async publishAsync() {
+      if (!(await fs.promises.lstat(cwd).catch(() => null))?.isDirectory()) throw new Error('暂存目录不可读');
+      const current = new Map<string, string>();
+      let hashed = 0;
+      await scanStageAsync(cwd, async (relative, entry) => {
+        if (entry.isDirectory()) return;
+        const version = await entryVersionAsync(path.join(cwd, relative));
+        if (version === 'special') throw new Error('暂存目录含无法发布的特殊文件：' + relative);
+        if (version !== null) current.set(relative, version);
+        if (++hashed % 16 === 0) await yieldEventLoop();
+      });
+      const published: Array<{ path: string; conflict: boolean; removed?: boolean; deletionConflict?: boolean }> = [];
+      let processed = 0;
+      for (const [relative, version] of current) {
+        const baseline = base.get(relative) ?? null;
+        if (version === baseline) continue;
+        const result = publishStageEntry(root, cwd, relative, baseline, version, writer, identity);
+        recordWorkMateFileChange(db, root, relative, result);
+        published.push(result);
+        if (++processed % 16 === 0) await yieldEventLoop();
+      }
+      for (const [relative, baseline] of base) {
+        if (current.has(relative) || !safeParent(root, relative, false)) continue;
+        const target = path.join(root, relative);
+        const actual = await entryVersionAsync(target);
+        if (actual === null) continue;
+        if (actual !== baseline) {
+          published.push({ path: relative, conflict: false, deletionConflict: true });
+          continue;
+        }
+        await fs.promises.unlink(target);
+        published.push({ path: relative, conflict: false, removed: true });
+      }
+      publicationFinished = true;
+      return published;
+    },
+    async retainDraftAsync() {
+      if (!fs.existsSync(cwd)) return false;
+      let changed = false;
+      let found = 0;
+      try {
+        await scanStageAsync(cwd, async (relative, entry) => {
+          if (entry.isDirectory()) return;
+          found++;
+          if (!changed && (await entryVersionAsync(path.join(cwd, relative))) !== base.get(relative)) changed = true;
+        });
+      } catch { changed = true; }
+      if (!changed && found === base.size) return false;
+      try { db.setSetting('workmate.stage-error:' + attemptId, true); } catch { /* Leave the files intact. */ }
+      return true;
+    },
+    async clearAsync() {
+      if (!publicationFinished && await this.retainDraftAsync()) return;
+      await fs.promises.rm(cwd, { force: true, recursive: true });
       db.sqlite.prepare('DELETE FROM v2_settings WHERE key = ?').run('workmate.stage:' + attemptId);
     }
   };

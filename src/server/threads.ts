@@ -28,7 +28,7 @@ import { ThreadQueue, threadControlError } from './thread-queue.js';
 import { TurnApprovals } from './turn-approvals.js';
 import { SECRET_REQUEST_TOOL } from './drivers/turn-secrets.js';
 import type { PreviewWorkspace } from './preview-workspace.js';
-import { getWorkMateStage, stageWorkMateWorkspace, workMateFilesNote, readWorkMateFile, writeWorkMateFile } from './workmate-workspace.js';
+import { getWorkMateStage, stageWorkMateWorkspace, stageWorkMateWorkspaceAsync, workMateFilesNote, readWorkMateFile, writeWorkMateFile } from './workmate-workspace.js';
 import {
   isExcludedClaudeVps,
   isPermissionMode,
@@ -152,7 +152,7 @@ export class ThreadEngine {
   public actionHandler?: StructuredActionHandler;
   public workMateContext?: (threadId: string) => string;
   public workMateWorkspace?: (threadId: string) => string | null;
-  public stageWorkMatePath?: (threadId: string) => string | null;
+  public stageWorkMatePath?: (threadId: string, opts?: { force?: boolean }) => string | null;
 
   constructor(
     private readonly db: DuolaWorkDatabase,
@@ -1137,194 +1137,17 @@ export class ThreadEngine {
       this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: placeholderAgentMsg });
     }
 
-    const activeTasksSummary =
-      this.actionHandler?.getActiveTasksSummaryForThread(thread.id) ?? [];
-
-    const allMembers = this.db.listMembers();
-    const memberNameById = new Map(allMembers.map((m) => [m.id, m.name]));
-    const memberNamesSummary = allMembers.slice(0, 14)
-      .map(member => member.name + (member.status === 'ready' || member.status === 'busy' ? '' : '(' + member.status + ')'))
-      .join('、');
-    const effectiveDriverKind = resolveEffectiveDriverKind(targetMember);
-    const canReadHistoryTool =
-      effectiveDriverKind === 'codex-app-server' || effectiveDriverKind === 'mock';
-
-    const pendingSwitchNotice = pendingOwnerSwitch(priorMessages, targetMember.id);
-
-    const protocolVersion = this.getProtocolVersion();
-    const cursor = this.handoff.getCursor(thread.id, targetMember.id);
-    const existingBridgeMeta = cursor?.bridgeMeta ?? null;
-    const needsProtocolSync = !cursor || cursor.contextEpoch !== protocolVersion;
-
-    const buildPacket = (forceFullContext: boolean): BuiltHandoffPacket | null =>
-      observing || revising ? null : this.handoff.buildPromptWithBoundedHandoff({
-        threadId: thread.id,
-        targetMemberId: targetMember.id,
-        fromMemberId: pendingSwitchNotice?.handoffMeta?.fromMemberId ?? null,
-        currentUserSeq: userMsg.seq,
-        currentUserBody: input.continuationContext || cleanBody,
-        priorMessages,
-        boundArtifact: shouldShare('artifact', forceFullContext) ? boundArtifact : null,
-        activeTasksSummary: shouldShare('tasks', forceFullContext) ? activeTasksSummary : [],
-        memberNameById,
-        canReadHistoryTool,
-        tokenBudgetMember: targetMember,
-        forceFullContext
-      });
-
-    const protocolBrief = [
-      `<duolawork_v2_protocol version="${protocolVersion}">`,
-      'DuolaWork 当前对话由你承接。按 <context_handoff> 续接。',
-      '资料优先用空间工具；标签兜底：duolawork_folder(path)、duolawork_file(name,folder,encoding)、duolawork_artifact(title,folder)、duolawork_link(title,url,folder)。图片用 chat_attach_image。',
-      '经 DuolaBase 连接器或 Vault HTTP 代理使用授权凭证，禁止输出密钥。',
-      '派单目标、成员或周期不明确时先确认，禁止猜 Cron。用确认工具或 <duolawork_ask>{"title":"派单前确认","questions":[{"question":"多久执行一次？","options":["每天","每周"]}]}</duolawork_ask>。',
-      '确认后用派单工具或 <duolawork_task>{"title":"任务","kind":"once","leadMemberId":"成员名","goal":"交付要求"}</duolawork_task>。定时用 kind="scheduled"、五段 cronExpr 和 timezone。material outcome 填 materialKind、name、folderPath，指定正文用 expectedText；external 需核验条件。',
-      '更新任务传 taskId，查看、暂停、恢复或删除用 task_manage。无工具时在任务标签传 action 和 taskId。',
-      '用 WorkMate 工具验收；无工具时用 <duolawork_watch>{"targetMessageId":"回合ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch>。',
-      '</duolawork_v2_protocol>'
-    ].join('\n');
-
-    const stateBlocks = {
-      members: !observing && !revising ? memberNamesSummary : '',
-      space: !observing && !revising ? (this.actionHandler?.getSpaceMaterialsSummaryForThread?.(thread.id, {
-        includeLocalPaths: targetMember.location === 'local' || targetMember.location === 'local-node'
-      }) ?? '') : '',
-      workmates: !observing && !revising ? (this.workMateContext?.(thread.id) ?? '') : ''
-    };
-    const stateSignatures = {
-      members: createHash('sha256').update(stateBlocks.members).digest('hex'),
-      space: createHash('sha256').update(stateBlocks.space).digest('hex'),
-      workmates: createHash('sha256').update(stateBlocks.workmates).digest('hex'),
-      artifact: createHash('sha256').update(JSON.stringify([pinnedArtifactId, pinnedArtifactVersion, boundArtifact?.title])).digest('hex'),
-      tasks: createHash('sha256').update(JSON.stringify(activeTasksSummary)).digest('hex')
-    };
-    const previousState = existingBridgeMeta?.duolaworkPromptState as Partial<typeof stateSignatures> | undefined;
-    const shouldShare = (key: keyof typeof stateSignatures, full = false) =>
-      full || needsProtocolSync || Boolean(pendingSwitchNotice) || previousState?.[key] !== stateSignatures[key];
-
-    const remoteRevision = revising && targetMember.driverKind === 'remote-bridge';
-    const stagedRoot = !readOnly && !observing && (remoteRevision || ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind))
-      ? this.stageWorkMatePath?.(thread.id) : null;
-    const formatPromptForDriver = (packet: BuiltHandoffPacket | null, full = false): string => {
-      if (observing) return cleanBody;
-      if (remoteRevision) return cleanBody + '\n\n若修订现有共享文本，分别输出 <duolawork_edit>{"path":"原稿相对路径","content":"修订后的完整正文"}</duolawork_edit>。若原稿证据不全，说明缺失内容。';
-      if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径修订，完成后工作台会发布变更。';
-      const parts: string[] = [];
-      const sync = needsProtocolSync || full;
-      if (readOnly) parts.push('本对话为只读模式。仅阅读和分析，不执行修改或派单，不输出操作标签。');
-      else if (sync) parts.push(protocolBrief);
-      if (targetMember.driverKind === 'remote-bridge') parts.push('严禁调用旧版 Agent Hub (1.9.6) 的 schedule / board_task；通过 DuolaWork 派单。');
-      if (stateBlocks.members && shouldShare('members', full)) parts.push('[成员] ' + stateBlocks.members);
-      if (shouldShare('space', full) && (stateBlocks.space || (!sync && previousState?.space)))
-        parts.push('[协作空间资料]\n' + (stateBlocks.space || '当前为空。'));
-      if (shouldShare('workmates', full) && (stateBlocks.workmates || (!sync && previousState?.workmates))) {
-        parts.push('[WorkMate] ' + (stateBlocks.workmates
-          ? stateBlocks.workmates + '\n用 workmate_send 对齐或交接，workmate_watch 按执行会话、消息或任务登记检查，workmate_checkpoint 提交节点证据后继续。共享文件写入带 baseSha256。'
-          : '当前无活跃协作。'));
-      }
-      if (input.isTaskReceipt) parts.push('这是系统返回的任务交付。请向用户汇总结果，本轮不管理任务。');
-      if (stagedRoot) parts.push('本轮从独立副本读取、修改和生成交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
-      if (packet) parts.push(packet.fullPrompt);
-      return parts.join('\n\n');
-    };
-
-    const initialPacket = buildPacket(Boolean(stagedRoot));
-    let activePacket = initialPacket;
-    let fullFallbackPacket: BuiltHandoffPacket | null = null;
-    let didSessionResetInEnsure = false;
-
     const attemptId = 'att_' + randomUUID().slice(0, 12);
-    this.db.sqlite
-      .prepare(`UPDATE v2_thread_messages SET attempt_id = ? WHERE id = ?`)
-      .run(attemptId, placeholderAgentMsg.id);
-
-    const claims = this.sandbox.issueScopedToken({
-      principalKind: 'thread_owner',
-      memberId: targetMember.id,
-      attemptId,
-      threadId: thread.id,
-      allowedArtifactIds: pinnedArtifactId ? [pinnedArtifactId] : [],
-      ttlMs: Math.max(30 * 60_000, input.timeoutMs ?? CHAT_MAX_MS) + 60_000,
-      toolPolicy: observing || revising || readOnly ? 'none' : 'duolabase_full'
-    });
-
-    const cwd =
-      (!observing && !revising && (thread.workspacePath || this.workMateWorkspace?.(thread.id))) ||
-      path.join(os.tmpdir(), 'duolawork-v2-workspaces', thread.id);
-
-    const interactive = !input.isTaskReceipt && !input.workMate;
-    const userCanEnterSecret = interactive && !readOnly &&
-      ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(effectiveDriverKind);
-    const dynamicTools = readOnly ? [] : observing || revising
-      ? workMateTools.filter(tool => tool.name === 'workmate_file_read' || tool.name === 'workmate_material_read')
-      : this.buildThreadOwnerTools().filter(tool => !input.isTaskReceipt || !THREAD_TASK_TOOL_NAMES.has(tool.name));
-    if (userCanEnterSecret) dynamicTools.push(SECRET_REQUEST_TOOL);
-    const previewTools = interactive && !readOnly ? this.preview?.tools(thread.id) ?? [] : [];
-    dynamicTools.push(...previewTools);
-    const promptForDriver = formatPromptForDriver(initialPacket);
-
-    // Extract any user-attached chat/space images referenced in this message for multimodal delivery
-    const turnImages: TurnImageAttachment[] = [];
-    if (this.space) {
-      const seenImgKeys = new Set<string>();
-      const imgRefRegex = /!\[[^\]]*\]\((\/api\/v2\/(?:chat-images|space\/files)\/([^)?#\s]+))\)/g;
-      let im: RegExpExecArray | null;
-      while ((im = imgRefRegex.exec(input.continuationContext || cleanBody)) !== null && turnImages.length < 6) {
-        const fullUrl = im[1];
-        const rawId = decodeURIComponent(im[2]);
-        if (seenImgKeys.has(fullUrl)) continue;
-        seenImgKeys.add(fullUrl);
-        try {
-          if (fullUrl.startsWith('/api/v2/chat-images/')) {
-            const found = this.space.getChatImageWithPath(rawId);
-            if (found && found.image.threadId === thread.id && found.image.sizeBytes <= 10 * 1024 * 1024) {
-              turnImages.push({
-                id: found.image.id,
-                name: found.image.name,
-                mimeType: found.image.mimeType,
-                dataBase64: fs.readFileSync(found.absPath).toString('base64'),
-                localPath: found.absPath
-              });
-            }
-          } else if (fullUrl.startsWith('/api/v2/space/files/')) {
-            const found = this.space.getFileWithPath(rawId);
-            if (
-              found &&
-              found.file.threadId === thread.id &&
-              found.file.mimeType.startsWith('image/') &&
-              found.file.sizeBytes <= 10 * 1024 * 1024
-            ) {
-              turnImages.push({
-                id: found.file.id,
-                name: found.file.name,
-                mimeType: found.file.mimeType,
-                dataBase64: fs.readFileSync(found.absPath).toString('base64'),
-                localPath: found.absPath
-              });
-            }
-          }
-        } catch {
-          // ignore unreadable image attachment
-        }
-      }
-    }
-
+    let claims: ReturnType<AuthSandbox['issueScopedToken']> | null = null;
     const toolTrace: ToolTraceItem[] = [];
-    const toolIndexes = new Map<string, number>();
-    const live = { activity: { phase: 'processing', revision: ++this.activityRevision } as TurnActivity, tools: toolTrace };
-    this.liveTurns.set(placeholderAgentMsg.id, live);
-    const setActivity = (phase: TurnPhase) => {
-      if (live.activity.phase === phase || this.liveTurns.get(placeholderAgentMsg.id) !== live) return;
-      live.activity = { phase, revision: ++this.activityRevision };
-      this.emit({
-        type: 'thread.activity', threadId: thread.id,
-        payload: { messageId: placeholderAgentMsg.id, activity: live.activity }
-      });
-    };
+    let live: { activity: TurnActivity; tools: ToolTraceItem[] } | null = null;
+    let activePacket: BuiltHandoffPacket | null = null;
     let toolClarificationCard: ClarificationCardData | null = null;
-    let staging: ReturnType<typeof stageWorkMateWorkspace> | null = null;
+    let staging: Awaited<ReturnType<typeof stageWorkMateWorkspaceAsync>> = null;
     let keepStaging = false;
     try {
+      await Promise.resolve();
+
       const beforeDispatchMsg = this.getMessage(placeholderAgentMsg.id);
       if (beforeDispatchMsg?.turnStatus === 'canceled') {
         return {
@@ -1334,10 +1157,206 @@ export class ThreadEngine {
         };
       }
 
+      const activeTasksSummary =
+        this.actionHandler?.getActiveTasksSummaryForThread(thread.id) ?? [];
+
+      const allMembers = this.db.listMembers();
+      const memberNameById = new Map(allMembers.map((m) => [m.id, m.name]));
+      const memberNamesSummary = allMembers.slice(0, 14)
+        .map(member => member.name + (member.status === 'ready' || member.status === 'busy' ? '' : '(' + member.status + ')'))
+        .join('、');
+      const effectiveDriverKind = resolveEffectiveDriverKind(targetMember);
+      const canReadHistoryTool =
+        effectiveDriverKind === 'codex-app-server' || effectiveDriverKind === 'mock';
+
+      const pendingSwitchNotice = pendingOwnerSwitch(priorMessages, targetMember.id);
+
+      const protocolVersion = this.getProtocolVersion();
+      const cursor = this.handoff.getCursor(thread.id, targetMember.id);
+      const existingBridgeMeta = cursor?.bridgeMeta ?? null;
+      const needsProtocolSync = !cursor || cursor.contextEpoch !== protocolVersion;
+
+      const stateBlocks = {
+        members: !observing && !revising ? memberNamesSummary : '',
+        space: !observing && !revising ? (this.actionHandler?.getSpaceMaterialsSummaryForThread?.(thread.id, {
+          includeLocalPaths: targetMember.location === 'local' || targetMember.location === 'local-node'
+        }) ?? '') : '',
+        workmates: !observing && !revising ? (this.workMateContext?.(thread.id) ?? '') : ''
+      };
+      const stateSignatures = {
+        members: createHash('sha256').update(stateBlocks.members).digest('hex'),
+        space: createHash('sha256').update(stateBlocks.space).digest('hex'),
+        workmates: createHash('sha256').update(stateBlocks.workmates).digest('hex'),
+        artifact: createHash('sha256').update(JSON.stringify([pinnedArtifactId, pinnedArtifactVersion, boundArtifact?.title])).digest('hex'),
+        tasks: createHash('sha256').update(JSON.stringify(activeTasksSummary)).digest('hex')
+      };
+      const previousState = existingBridgeMeta?.duolaworkPromptState as Partial<typeof stateSignatures> | undefined;
+      const shouldShare = (key: keyof typeof stateSignatures, full = false) =>
+        full || needsProtocolSync || Boolean(pendingSwitchNotice) || previousState?.[key] !== stateSignatures[key];
+
+      const remoteRevision = revising && targetMember.driverKind === 'remote-bridge';
+      const stagedRoot = !readOnly && !observing && (remoteRevision || ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind))
+        ? this.stageWorkMatePath?.(thread.id, { force: revising }) : null;
+      if (stagedRoot) {
+        staging = await stageWorkMateWorkspaceAsync(this.db, attemptId, stagedRoot, thread.title);
+      }
+      const afterStageMsg = this.getMessage(placeholderAgentMsg.id);
+      if (afterStageMsg?.turnStatus === 'canceled') {
+        return {
+          userMessage: userMsg,
+          agentMessage: afterStageMsg,
+          handoffBytes: 0
+        };
+      }
+
+      const buildPacket = (forceFullContext: boolean): BuiltHandoffPacket | null =>
+        observing || revising ? null : this.handoff.buildPromptWithBoundedHandoff({
+          threadId: thread.id,
+          targetMemberId: targetMember.id,
+          fromMemberId: pendingSwitchNotice?.handoffMeta?.fromMemberId ?? null,
+          currentUserSeq: userMsg.seq,
+          currentUserBody: input.continuationContext || cleanBody,
+          priorMessages,
+          boundArtifact: shouldShare('artifact', forceFullContext) ? boundArtifact : null,
+          activeTasksSummary: shouldShare('tasks', forceFullContext) ? activeTasksSummary : [],
+          memberNameById,
+          canReadHistoryTool,
+          tokenBudgetMember: targetMember,
+          forceFullContext
+        });
+
+      const protocolBrief = [
+        `<duolawork_v2_protocol version="${protocolVersion}">`,
+        'DuolaWork 当前对话由你承接。按 <context_handoff> 续接。',
+        '资料优先用空间工具；标签兜底：duolawork_folder(path)、duolawork_file(name,folder,encoding)、duolawork_artifact(title,folder)、duolawork_link(title,url,folder)。图片用 chat_attach_image。',
+        '经 DuolaBase 连接器或 Vault HTTP 代理使用授权凭证，禁止输出密钥。',
+        '派单目标、成员或周期不明确时先确认，禁止猜 Cron。用确认工具或 <duolawork_ask>{"title":"派单前确认","questions":[{"question":"多久执行一次？","options":["每天","每周"]}]}</duolawork_ask>。',
+        '确认后用派单工具或 <duolawork_task>{"title":"任务","kind":"once","leadMemberId":"成员名","goal":"交付要求"}</duolawork_task>。定时用 kind="scheduled"、五段 cronExpr 和 timezone。material outcome 填 materialKind、name、folderPath，指定正文用 expectedText；external 需核验条件。',
+        '更新任务传 taskId，查看、暂停、恢复或删除用 task_manage。无工具时在任务标签传 action 和 taskId。',
+        '用 WorkMate 工具验收；无工具时用 <duolawork_watch>{"targetMessageId":"回合ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch>。',
+        '</duolawork_v2_protocol>'
+      ].join('\n');
+
+      const formatPromptForDriver = (packet: BuiltHandoffPacket | null, full = false): string => {
+        if (observing) return cleanBody;
+        if (remoteRevision) return cleanBody + '\n\n若修订现有共享文本，分别输出 <duolawork_edit>{"path":"原稿相对路径","content":"修订后的完整正文"}</duolawork_edit>。若原稿证据不全，说明缺失内容。';
+        if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径修订，完成后工作台会发布变更。';
+        const parts: string[] = [];
+        const sync = needsProtocolSync || full;
+        if (readOnly) parts.push('本对话为只读模式。仅阅读和分析，不执行修改或派单，不输出操作标签。');
+        else if (sync) parts.push(protocolBrief);
+        if (targetMember.driverKind === 'remote-bridge') parts.push('严禁调用旧版 Agent Hub (1.9.6) 的 schedule / board_task；通过 DuolaWork 派单。');
+        if (stateBlocks.members && shouldShare('members', full)) parts.push('[成员] ' + stateBlocks.members);
+        if (shouldShare('space', full) && (stateBlocks.space || (!sync && previousState?.space)))
+          parts.push('[协作空间资料]\n' + (stateBlocks.space || '当前为空。'));
+        if (shouldShare('workmates', full) && (stateBlocks.workmates || (!sync && previousState?.workmates))) {
+          parts.push('[WorkMate] ' + (stateBlocks.workmates
+            ? stateBlocks.workmates + '\n用 workmate_send 对齐或交接，workmate_watch 按执行会话、消息或任务登记检查，workmate_checkpoint 提交节点证据后继续。共享文件写入带 baseSha256。'
+            : '当前无活跃协作。'));
+        }
+        if (input.isTaskReceipt) parts.push('这是系统返回的任务交付。请向用户汇总结果，本轮不管理任务。');
+        if (staging) parts.push('本轮从独立副本读取、修改和生成交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
+        if (packet) parts.push(packet.fullPrompt);
+        return parts.join('\n\n');
+      };
+
+      const initialPacket = buildPacket(Boolean(staging));
+      activePacket = initialPacket;
+      let fullFallbackPacket: BuiltHandoffPacket | null = null;
+      let didSessionResetInEnsure = false;
+
+      this.db.sqlite
+        .prepare(`UPDATE v2_thread_messages SET attempt_id = ? WHERE id = ?`)
+        .run(attemptId, placeholderAgentMsg.id);
+
+      claims = this.sandbox.issueScopedToken({
+        principalKind: 'thread_owner',
+        memberId: targetMember.id,
+        attemptId,
+        threadId: thread.id,
+        allowedArtifactIds: pinnedArtifactId ? [pinnedArtifactId] : [],
+        ttlMs: Math.max(30 * 60_000, input.timeoutMs ?? CHAT_MAX_MS) + 60_000,
+        toolPolicy: observing || revising || readOnly ? 'none' : 'duolabase_full'
+      });
+
+      const cwd =
+        (!observing && !revising && (thread.workspacePath || this.workMateWorkspace?.(thread.id))) ||
+        path.join(os.tmpdir(), 'duolawork-v2-workspaces', thread.id);
+
+      const interactive = !input.isTaskReceipt && !input.workMate;
+      const userCanEnterSecret = interactive && !readOnly &&
+        ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(effectiveDriverKind);
+      const dynamicTools = readOnly ? [] : observing || revising
+        ? workMateTools.filter(tool => tool.name === 'workmate_file_read' || tool.name === 'workmate_material_read')
+        : this.buildThreadOwnerTools().filter(tool => !input.isTaskReceipt || !THREAD_TASK_TOOL_NAMES.has(tool.name));
+      if (userCanEnterSecret) dynamicTools.push(SECRET_REQUEST_TOOL);
+      const previewTools = interactive && !readOnly ? this.preview?.tools(thread.id) ?? [] : [];
+      dynamicTools.push(...previewTools);
+      const promptForDriver = formatPromptForDriver(initialPacket);
+
+      // Extract any user-attached chat/space images referenced in this message for multimodal delivery
+      const turnImages: TurnImageAttachment[] = [];
+      if (this.space) {
+        const seenImgKeys = new Set<string>();
+        const imgRefRegex = /!\[[^\]]*\]\((\/api\/v2\/(?:chat-images|space\/files)\/([^)?#\s]+))\)/g;
+        let im: RegExpExecArray | null;
+        while ((im = imgRefRegex.exec(input.continuationContext || cleanBody)) !== null && turnImages.length < 6) {
+          const fullUrl = im[1];
+          const rawId = decodeURIComponent(im[2]);
+          if (seenImgKeys.has(fullUrl)) continue;
+          seenImgKeys.add(fullUrl);
+          try {
+            if (fullUrl.startsWith('/api/v2/chat-images/')) {
+              const found = this.space.getChatImageWithPath(rawId);
+              if (found && found.image.threadId === thread.id && found.image.sizeBytes <= 10 * 1024 * 1024) {
+                turnImages.push({
+                  id: found.image.id,
+                  name: found.image.name,
+                  mimeType: found.image.mimeType,
+                  dataBase64: fs.readFileSync(found.absPath).toString('base64'),
+                  localPath: found.absPath
+                });
+              }
+            } else if (fullUrl.startsWith('/api/v2/space/files/')) {
+              const found = this.space.getFileWithPath(rawId);
+              if (
+                found &&
+                found.file.threadId === thread.id &&
+                found.file.mimeType.startsWith('image/') &&
+                found.file.sizeBytes <= 10 * 1024 * 1024
+              ) {
+                turnImages.push({
+                  id: found.file.id,
+                  name: found.file.name,
+                  mimeType: found.file.mimeType,
+                  dataBase64: fs.readFileSync(found.absPath).toString('base64'),
+                  localPath: found.absPath
+                });
+              }
+            }
+          } catch {
+            // ignore unreadable image attachment
+          }
+        }
+      }
+
+      const toolIndexes = new Map<string, number>();
+      const curLive = { activity: { phase: 'processing', revision: ++this.activityRevision } as TurnActivity, tools: toolTrace };
+      live = curLive;
+      this.liveTurns.set(placeholderAgentMsg.id, curLive);
+      const setActivity = (phase: TurnPhase) => {
+        if (curLive.activity.phase === phase || this.liveTurns.get(placeholderAgentMsg.id) !== curLive) return;
+        curLive.activity = { phase, revision: ++this.activityRevision };
+        this.emit({
+          type: 'thread.activity', threadId: thread.id,
+          payload: { messageId: placeholderAgentMsg.id, activity: curLive.activity }
+        });
+      };
+
       const dispatchIdempotencyKey = cleanClientKey
         ? `${cleanClientKey}${retryAttemptKeySuffix}`
         : `thread_msg:${userMsg.id}`;
-      if (stagedRoot) staging = stageWorkMateWorkspace(this.db, attemptId, stagedRoot, thread.title);
+      const activeClaims = claims;
       const { attempt, result } = await this.registry.dispatchTurn({
         attemptId,
         idempotencyKey: dispatchIdempotencyKey,
@@ -1389,7 +1408,7 @@ export class ThreadEngine {
           if (!this.actionHandler) throw new Error('Action handler not bound');
           if ((observing || revising) && !dynamicTools.some(tool => tool.name === toolName)) throw new Error('巡检、验收和返工回合只允许读取协作产物');
           if (toolName === 'task_ask_clarification') {
-            await this.actionHandler.executeTool(claims, toolName, args);
+            await this.actionHandler.executeTool(activeClaims, toolName, args);
             const parsedCard = normalizeClarificationCard(args);
             if (!parsedCard) {
               throw new Error('确认卡片至少需要包含 1～3 个有效问题 (questions)');
@@ -1412,14 +1431,14 @@ export class ThreadEngine {
           if (toolName === 'artifact_write' && args.expectedBaseVersion === undefined && pinnedArtifactVersion !== null) {
             args = { ...args, expectedBaseVersion: pinnedArtifactVersion };
           }
-          return this.actionHandler.executeTool(claims, toolName, args);
+          return this.actionHandler.executeTool(activeClaims, toolName, args);
         },
         onEvent: (ev) => {
           if (ev.kind === 'waiting_for_receipt') {
             this.markWaitingForReceipt(placeholderAgentMsg.id);
           } else if (ev.kind === 'activity' && ev.phase) {
             // A reasoning block can finish after a tool or text stream has already started.
-            if (ev.phase !== 'processing' || ['thinking', 'queued', 'waiting_approval', 'reconnecting'].includes(live.activity.phase)) setActivity(ev.phase);
+            if (ev.phase !== 'processing' || ['thinking', 'queued', 'waiting_approval', 'reconnecting'].includes(curLive.activity.phase)) setActivity(ev.phase);
           } else if (ev.kind === 'delta' && ev.text) {
             setActivity('writing');
             this.emit({
@@ -1444,7 +1463,7 @@ export class ThreadEngine {
               toolTrace.push(item);
             }
             if (item.status === 'running') setActivity('executing');
-            else if (live.activity.phase === 'executing' && !toolTrace.some(t => t.status === 'running')) setActivity('processing');
+            else if (curLive.activity.phase === 'executing' && !toolTrace.some(t => t.status === 'running')) setActivity('processing');
             this.emit({
               type: 'thread.tool',
               threadId: thread.id,
@@ -1474,10 +1493,10 @@ export class ThreadEngine {
       }
 
       const responseText = observing || revising || readOnly ? result.text : input.isTaskReceipt
-        ? stripReceiptTaskActions(result.text) : await this.applyWorkMateWatchTags(result.text, claims);
+        ? stripReceiptTaskActions(result.text) : await this.applyWorkMateWatchTags(result.text, activeClaims);
       let cleanedBody = observing || revising || readOnly ? responseText : await this.applyInlineArtifactAndActions(
         responseText,
-        claims,
+        activeClaims,
         pinnedArtifactId,
         pinnedArtifactVersion,
         placeholderAgentMsg.id,
@@ -1487,7 +1506,7 @@ export class ThreadEngine {
       let published: ReturnType<NonNullable<typeof staging>['publish']> = [];
       if (staging && this.getMessage(placeholderAgentMsg.id)?.turnStatus !== 'canceled') {
         try {
-          published = staging.publish();
+          published = await staging.publishAsync();
         } catch (error) {
           keepStaging = true;
           staging.markFailed();
@@ -1590,7 +1609,7 @@ export class ThreadEngine {
         this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: recovering });
         return { userMessage: userMsg, agentMessage: recovering, handoffBytes: activePacket?.handoffBytes ?? 0 };
       }
-      const retained = staging && (keepStaging || staging.retainDraft()) ? staging.cwd : '';
+      const retained = staging && (keepStaging || await staging.retainDraftAsync()) ? staging.cwd : '';
       if (retained) keepStaging = true;
       const draftNote = retained && !errText.includes(retained) ? '\n\n未发布草稿保留在 ' + retained : '';
       if (currentMsg?.turnStatus === 'completed') {
@@ -1652,9 +1671,9 @@ export class ThreadEngine {
       }
       throw err;
     } finally {
-      if (!keepStaging) staging?.clear();
-      if (this.liveTurns.get(placeholderAgentMsg.id) === live) this.liveTurns.delete(placeholderAgentMsg.id);
-      this.sandbox.revokeToken(claims.token);
+      if (!keepStaging) await staging?.clearAsync();
+      if (live && this.liveTurns.get(placeholderAgentMsg.id) === live) this.liveTurns.delete(placeholderAgentMsg.id);
+      if (claims) this.sandbox.revokeToken(claims.token);
     }
   }
 
