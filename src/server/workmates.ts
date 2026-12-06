@@ -21,6 +21,7 @@ type FlowRow = {
   body: string;
   stop_message_id: string | null;
   error: string | null;
+  created_at: string;
 };
 
 type WatchRow = {
@@ -304,7 +305,25 @@ export class WorkMateEngine {
         completed = true;
       }
     }
-    return { id: row.id, sourceThreadId: row.source_thread_id, targetThreadId: row.target_thread_id, mode: row.mode, kind: row.kind, status, error, completed };
+    const source = this.threads.getThread(row.source_thread_id);
+    const target = this.threads.getThread(row.target_thread_id);
+    const preview = row.body.replace(/\s+/g, ' ').trim().slice(0, 96);
+    return {
+      id: row.id,
+      sourceThreadId: row.source_thread_id,
+      targetThreadId: row.target_thread_id,
+      mode: row.mode,
+      kind: row.kind,
+      status,
+      error,
+      completed,
+      sourceTitle: source?.title,
+      sourceShortId: source?.shortId ?? null,
+      targetTitle: target?.title,
+      targetShortId: target?.shortId ?? null,
+      preview,
+      createdAt: row.created_at
+    };
   }
 
   private flowKey(id: string) {
@@ -884,11 +903,34 @@ export class WorkMateEngine {
   }
 
   private mapWatch(row: WatchRow, target = this.target(row.target_message_id, row.target_run_id)): WorkMateWatchRecord {
+    const targetThreadId = row.target_thread_id ?? target?.threadId ?? null;
+    const targetThread = targetThreadId ? this.threads.getThread(targetThreadId) : null;
+    const targetScope: WorkMateWatchRecord['targetScope'] = row.target_run_id
+      ? 'task_run'
+      : row.target_thread_id
+        ? 'next_turn'
+        : 'current_turn';
+    const targetTitle = targetScope === 'task_run'
+      ? (target?.label || '后台任务')
+      : (targetThread?.title ?? '');
     return {
-      id: row.id, observerThreadId: row.observer_thread_id, mateThreadId: row.observer_thread_id,
-      targetThreadId: row.target_thread_id, targetMessageId: row.target_message_id, targetRunId: row.target_run_id,
-      intervalSeconds: row.interval_seconds, nextCheckAt: row.next_check_at, targetLabel: target?.label ?? (row.target_thread_id ? (this.threads.getThread(row.target_thread_id)?.title ?? '') + ' · 下一轮' : ''),
-      review: Boolean(row.review), checkpoints: Boolean(row.checkpoints), autoRework: Boolean(row.auto_rework), instructions: row.instructions, status: row.status
+      id: row.id,
+      observerThreadId: row.observer_thread_id,
+      mateThreadId: row.observer_thread_id,
+      targetThreadId: row.target_thread_id,
+      targetMessageId: row.target_message_id,
+      targetRunId: row.target_run_id,
+      intervalSeconds: row.interval_seconds,
+      nextCheckAt: row.next_check_at,
+      targetLabel: target?.label ?? (row.target_thread_id ? (targetThread?.title ?? '') + ' · 下一轮' : ''),
+      targetShortId: targetScope === 'task_run' ? null : (targetThread?.shortId ?? null),
+      targetTitle,
+      targetScope,
+      review: Boolean(row.review),
+      checkpoints: Boolean(row.checkpoints),
+      autoRework: Boolean(row.auto_rework),
+      instructions: row.instructions,
+      status: row.status
     };
   }
 }

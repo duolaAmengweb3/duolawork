@@ -8,10 +8,10 @@ import { ViewCache, ViewCacheContext, useViewCache, useViewData } from './view-c
 import { Toaster } from 'sonner';
 import { ModelPicker } from './ModelPicker.js';
 import { NativeComposerPicker, NativeWorkspaceAction } from './NativeConversationControls.js';
-import { WorkMateControls, WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
+import { ActiveWatchStrip, WorkMateControls, WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
 import { WorkMateForward } from './WorkMateForward.js';
 import type { WorkMateConflict } from './WorkMateConflicts.js';
-import type { WorkMateFlowRecord, WorkMateRecord } from '../shared/types.js';
+import type { MessageRelayMeta, WorkMateFlowRecord, WorkMateRecord, WorkMateWatchRecord } from '../shared/types.js';
 import { localizeOutcomeLabel, outcomeStatus } from '../shared/task-progress.js';
 import { readableTurnFailure } from '../shared/turn-timeout.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -423,7 +423,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
-  const [buildVersion, setBuildVersion] = useState<string>('4.0.2');
+  const [buildVersion, setBuildVersion] = useState<string>('4.0.3');
   const [hasDesktopDialog, setHasDesktopDialog] = useState<boolean>(() => Boolean(getDesktopBridge()));
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
@@ -505,6 +505,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const taskNavigation = useRef(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mateInbox, setMateInbox] = useState<{ threadId: string; flows: WorkMateFlowRecord[] } | null>(null);
+  const [familyWatches, setFamilyWatches] = useState<WorkMateWatchRecord[]>([]);
+  const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
   const [newTaskThreadId, setNewTaskThreadId] = useState('');
   const taskDispatchRequest = useRef<{ signature: string; id: string } | null>(null);
   const [leadMenuOpen, setLeadMenuOpen] = useState<boolean>(false);
@@ -1896,18 +1898,47 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   }, [openChatTask, messagesThreadId, activeThreadId]);
 
   useEffect(() => {
-    if (!activeThreadId || isPendingThreadId(activeThreadId)) return;
+    if (!activeThreadId || isPendingThreadId(activeThreadId)) {
+      setMateInbox(null);
+      setFamilyWatches([]);
+      return;
+    }
     let active = true;
+    const targetMainId = mainThreadId || activeThreadId;
     const refresh = (event?: Event) => {
       const source = (event as CustomEvent<{ threadId?: string; type: string }> | undefined)?.detail;
-      if (source && (source.threadId !== mainThreadId || source.type !== 'workmate.updated')) return;
+      if (source && source.threadId !== targetMainId && source.threadId !== activeThreadId && !source.type.startsWith('task.')) return;
       void workMateRequest<{ flows: WorkMateFlowRecord[] }>(threadUrl(activeThreadId) + '/workmates/flow')
         .then(result => { if (active) setMateInbox({ threadId: activeThreadId, flows: result.flows }); }).catch(() => {});
+      void workMateRequest<{ watches?: WorkMateWatchRecord[] }>(threadUrl(targetMainId) + '/workmates')
+        .then(result => { if (active && Array.isArray(result.watches)) setFamilyWatches(result.watches); }).catch(() => {});
     };
     refresh();
     window.addEventListener('duolawork:mate', refresh);
-    return () => { active = false; window.removeEventListener('duolawork:mate', refresh); };
+    const poll = setInterval(() => refresh(), 15_000);
+    return () => {
+      active = false;
+      clearInterval(poll);
+      window.removeEventListener('duolawork:mate', refresh);
+    };
   }, [activeThreadId, mainThreadId]);
+
+  const activeThreadWatches = useMemo(
+    () => familyWatches.filter(w => w.observerThreadId === activeThreadId && (w.status === 'active' || w.autoRework)),
+    [familyWatches, activeThreadId]
+  );
+
+  const handleQuickCancelWatch = useCallback(async (watchId: string) => {
+    const targetMainId = mainThreadId || activeThreadId;
+    if (!targetMainId || isPendingThreadId(targetMainId)) return;
+    try {
+      await workMateRequest(threadUrl(targetMainId) + '/workmates/watch', 'DELETE', { id: watchId });
+      const refreshed = await workMateRequest<{ watches?: WorkMateWatchRecord[] }>(threadUrl(targetMainId) + '/workmates');
+      if (Array.isArray(refreshed.watches)) setFamilyWatches(refreshed.watches);
+    } catch {
+      // handled cleanly by next refresh
+    }
+  }, [mainThreadId, activeThreadId]);
 
   const handleCreateThread = async (preferredMemberId?: string, projectId?: string, workspaceStrategy?: 'root' | 'worktree') => {
     const curPending = pendingNewThreadRef.current;
@@ -3970,9 +4001,24 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     <Plus size={19} />
                   </button>
                 )}
-                {!isPendingThreadId(activeThreadId) && <button type="button" className={__DW_NATIVE_SHELL__ ? "dw-btn dw-btn-ghost dw-btn-sm thread-wake" : "dw-btn dw-btn-ghost dw-btn-sm"} aria-expanded={wakeControlsOpen}
-                  aria-label={L('唤醒', 'Wake-ups')} title={L('唤醒', 'Wake-ups')}
-                  onClick={() => setWakeControlsOpen(value => !value)}><Clock size={15} /><span>{L('唤醒', 'Wake-ups')}</span></button>}
+                {!isPendingThreadId(activeThreadId) && (
+                  <button
+                    type="button"
+                    className={`${__DW_NATIVE_SHELL__ ? 'dw-btn dw-btn-ghost dw-btn-sm thread-wake' : 'dw-btn dw-btn-ghost dw-btn-sm'}${activeThreadWatches.length > 0 ? ' has-active-watches' : ''}`}
+                    aria-expanded={wakeControlsOpen}
+                    aria-label={L('唤醒', 'Wake-ups')}
+                    title={activeThreadWatches.length > 0
+                      ? L(`唤醒（${activeThreadWatches.length} 项定时/监听生效中）`, `Wake-ups (${activeThreadWatches.length} active)`)
+                      : L('唤醒', 'Wake-ups')}
+                    onClick={() => setWakeControlsOpen(value => !value)}
+                  >
+                    <Clock size={15} />
+                    <span>{L('唤醒', 'Wake-ups')}</span>
+                    {activeThreadWatches.length > 0 && (
+                      <span className="wake-count-badge" aria-hidden="true">{activeThreadWatches.length}</span>
+                    )}
+                  </button>
+                )}
               </div>
             </header>
 
@@ -4003,7 +4049,10 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
             <div className="comm-body">
               <section className="conversation-column">
                 {wakeControlsOpen && <WorkMateControls key={activeThreadId}
-                  mainThreadId={mainThreadId} observerId={activeThreadId} members={members} />}
+                  mainThreadId={mainThreadId} observerId={activeThreadId} members={members}
+                  onClose={() => setWakeControlsOpen(false)}
+                  onWatchesChange={setFamilyWatches}
+                  onSelectThread={id => handleSelectExistingThread(id, mainThreadId)} />}
                 {taskModalOpen && (
                   <div className="mx-7 mt-3" onClick={(e) => e.stopPropagation()}>
                     <Frame className="dw-inline-panel rounded-xl">
@@ -4332,8 +4381,26 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
 
                       const lateReplies = crossAgentLateReplies.get(m.id);
                       const isUser = m.authorKind === 'user';
+                      const relayMeta = isUser ? m.relayMeta ?? null : null;
+                      const isRelay = Boolean(relayMeta);
+                      const relayMember = relayMeta?.sourceMemberId ? memberById.get(relayMeta.sourceMemberId) : undefined;
                       const authorMember = !isUser ? memberById.get(m.authorId) : undefined;
-                      const senderName = isUser ? L('你', 'You') : authorMember?.name || m.authorId;
+                      const senderName = isRelay
+                        ? relayMeta!.sourceTitle
+                        : isUser
+                          ? L('你', 'You')
+                          : authorMember?.name || m.authorId;
+                      const relayBadgeMap: Record<MessageRelayMeta['kind'], { zh: string; en: string; cls: string }> = {
+                        mate_report: { zh: 'Mate 汇报', en: 'Mate Report', cls: 'is-report' },
+                        mate_handoff: { zh: '协作交接', en: 'Handoff', cls: 'is-handoff' },
+                        mate_check: { zh: '定时检查', en: 'Scheduled Check', cls: 'is-check' },
+                        mate_checkpoint: { zh: '节点复核', en: 'Checkpoint Review', cls: 'is-check' },
+                        mate_review: { zh: '完工验收', en: 'Completion Review', cls: 'is-review' },
+                        mate_rework: { zh: '返工要求', en: 'Rework', cls: 'is-rework' },
+                        reply_back: { zh: '自动回传', en: 'Reply Back', cls: 'is-reply' },
+                        thread_send: { zh: '跨会话消息', en: 'Cross-Thread', cls: 'is-report' }
+                      };
+                      const relayBadge = relayMeta ? relayBadgeMap[relayMeta.kind] : null;
                       const running = !isUser && m.turnStatus === 'running';
                       const trace = (running && streamingTools[m.id]) || m.toolTrace || [];
                       const activeTool = trace.findLast(t => t.status === 'running');
@@ -4354,34 +4421,59 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       const rawBody = running
                         ? streamingDeltas[m.id] || (waitingReceipt || reconnecting || m.body === '正在处理…' ? '' : m.body)
                         : m.turnStatus === 'failed' ? readableTurnFailure(m.body) : m.body;
+                      const trimmedRelayBody = isRelay && (relayMeta!.kind === 'reply_back' || relayMeta!.kind === 'thread_send')
+                        ? rawBody.replace(/^\[来自\s+[^\]]+\]\s*/, '')
+                        : rawBody;
                       const displayBody = activeMate && !isUser
                         ? rawBody.replace(/<duolawork_verdict>[\s\S]*?(<\/duolawork_verdict>|$)/gi, '').trim()
-                        : rawBody;
+                        : trimmedRelayBody;
+                      const isLongRelay = isRelay && (displayBody.length > 360 || displayBody.split('\n').length > 6);
+                      const relayExpanded = Boolean(expandedRelayIds[m.id]);
 
                       return (
                         <React.Fragment key={m.id}>
                           {lateReplies && m.handoffMeta && renderHandoffDivider(`${m.id}-handoff`, m.handoffMeta, lateReplies)}
                           <article
                             id={m.id} tabIndex={-1}
-                            className={`chat-message ${isUser ? 'owner-message' : ''}`}
+                            className={`chat-message ${isRelay ? 'relay-message' : isUser ? 'owner-message' : ''}`}
                           >
                           {!__DW_NATIVE_SHELL__ && <AgentAvatar
-                            id={isUser ? 'owner' : m.authorId}
+                            id={isRelay ? (relayMember?.id || relayMeta?.sourceMemberId || m.authorId) : isUser ? 'owner' : m.authorId}
                             name={senderName}
-                            platformId={authorMember?.platformId}
+                            platformId={isRelay ? relayMember?.platformId : authorMember?.platformId}
                           />}
                           <div className="message-content">
-                            {(!__DW_NATIVE_SHELL__ || !isUser) && (
+                            {(!__DW_NATIVE_SHELL__ || !isUser || isRelay) && (
                               <header>
-                                {__DW_NATIVE_SHELL__ && !isUser && (
+                                {__DW_NATIVE_SHELL__ && (!isUser || isRelay) && (
                                   <AgentAvatar
                                     small
-                                    id={m.authorId}
+                                    id={isRelay ? (relayMember?.id || relayMeta?.sourceMemberId || m.authorId) : m.authorId}
                                     name={senderName}
-                                    platformId={authorMember?.platformId}
+                                    platformId={isRelay ? relayMember?.platformId : authorMember?.platformId}
                                   />
                                 )}
-                                <strong>{senderName}</strong>
+                                {isRelay && relayBadge ? (
+                                  <div className="relay-header-row">
+                                    <span className={`relay-kind-badge ${relayBadge.cls}`}>
+                                      {L(relayBadge.zh, relayBadge.en)}
+                                    </span>
+                                    {relayMeta!.sourceThreadId ? (
+                                      <button
+                                        type="button"
+                                        className="relay-source-btn"
+                                        onClick={() => handleSelectExistingThread(relayMeta!.sourceThreadId!, mainThreadId)}
+                                        title={L('点击切换到来源会话', 'Switch to source thread')}
+                                      >
+                                        <span>{relayMeta!.sourceShortId ? `${relayMeta!.sourceShortId} · ` : ''}{relayMeta!.sourceTitle}</span>
+                                      </button>
+                                    ) : (
+                                      <strong className="relay-source-title">{relayMeta!.sourceTitle}</strong>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <strong>{senderName}</strong>
+                                )}
                                 {running ? (
                                   <span className="turn-activity" role="status">
                                     {statusText}<span className="turn-activity-dots" aria-hidden="true"><i /><i /><i /></span>
@@ -4471,11 +4563,20 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                               })()}
                             {m.htmlRenders?.map(render=><React.Suspense key={render.id} fallback={null}><HtmlRenderFrame render={render}/></React.Suspense>)}
                             {displayBody && (
-                              <div className="message-markdown">
+                              <div className={isRelay ? `message-markdown relay-body-card${isLongRelay && !relayExpanded ? ' is-clamped' : ''}` : 'message-markdown'}>
                                 {m.plan ? <React.Suspense fallback={null}><PlanCard key={m.id} message={m} thread={activeThread} running={hasRunningTurn} onApproved={()=>void loadThread(activeThread.id,true)}/></React.Suspense> : <MarkdownView text={displayBody} imageActions={chatImageActions} spaceResolver={chatSpaceResolver} />}
+                                {isLongRelay && (
+                                  <button
+                                    type="button"
+                                    className="relay-expand-btn"
+                                    onClick={() => setExpandedRelayIds(prev => ({ ...prev, [m.id]: !relayExpanded }))}
+                                  >
+                                    {relayExpanded ? L('收起全文', 'Collapse') : L('展开完整内容', 'Show full message')}
+                                  </button>
+                                )}
                               </div>
                             )}
-                            {__DW_NATIVE_SHELL__ && isUser && (
+                            {__DW_NATIVE_SHELL__ && isUser && !isRelay && (
                               <div className="phone-user-meta">
                                 <time>
                                   {new Date(m.createdAt).toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', {
@@ -4621,6 +4722,14 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 {controlsEnabled && Boolean(waitingForTurn || activeQueue?.items.length || activeApprovals?.approvals.length) &&
                   <React.Suspense fallback={null}><ConversationControls key={activeThread.id} threadId={activeThread.id} queue={activeQueue}
                     approvals={activeApprovals?.approvals ?? []} onRefresh={refreshConversationControls} /></React.Suspense>}
+                {controlsEnabled && activeThreadWatches.length > 0 && (
+                  <ActiveWatchStrip
+                    watches={activeThreadWatches}
+                    onOpenPanel={() => setWakeControlsOpen(true)}
+                    onCancelWatch={(id) => void handleQuickCancelWatch(id)}
+                    onJumpThread={(id) => handleSelectExistingThread(id, mainThreadId)}
+                  />
+                )}
                 <form className="chat-composer" onSubmit={handleSendMessage}>
                   {pendingNewThread && activeThread.id === pendingNewThread.tempId && (
                     <div

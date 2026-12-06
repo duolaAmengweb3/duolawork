@@ -141,6 +141,9 @@ test('Full-mesh thread_list, thread_read, and thread_send with replyBack=true wo
   const callerMsgs = app.threads.listMessages(tA.id);
   const receivedReplies = callerMsgs.filter(m => m.authorKind === 'user' && m.body.includes('BUTTON_40PX_CONFIRMED'));
   assert.equal(receivedReplies.length, 1);
+  assert.equal(receivedReplies[0].relayMeta?.kind, 'reply_back');
+  assert.equal(receivedReplies[0].relayMeta?.sourceThreadId, mA1.id);
+  assert.equal(receivedReplies[0].relayMeta?.sourceShortId, 'pay-log');
   assert.equal(callerMsgs.some(m => m.body.includes('UNRELATED_EARLY_ANSWER')), false);
 });
 

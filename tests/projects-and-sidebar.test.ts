@@ -229,3 +229,114 @@ test('Two-layer sidebar filters multi-status Main+Mate, caps 5 per project, and 
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
+
+test('Relay attribution distinguishes Mate messages from user bubbles, shows live timer bar, and renders redesigned wake-up panel', { timeout: 60_000 }, async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-v403-ui-'));
+  const app = new DuolaWorkApp({ dbPath: path.join(temp, 'db'), staticWebDir: path.resolve('dist/web'), autoImportAgentHub: false });
+  app.db.setSetting('duolabase', { enabled: false });
+  app.db.upsertMember({
+    id: 'm',
+    name: 'Codex',
+    platformId: 'codex',
+    location: 'local',
+    driverKind: 'mock',
+    config: {},
+    capabilities: { supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: true, maxConcurrentRuns: 2 },
+    status: 'ready',
+    statusMessage: ''
+  });
+
+  app.registry.mockDriver.handlers.set('m', async input => {
+    if (input.prompt.includes('ASC只读核查的具体阻断')) {
+      return { text: '已接手：继续客户端修复，不等 ASC。' };
+    }
+    if (input.prompt.includes('请先给主会话发一条阻塞回报')) {
+      return { text: '已发送汇报给主会话。' };
+    }
+    return { text: '主会话正常人工回复。' };
+  });
+
+  const mainThread = app.threads.createThread({ title: 'Appstore', activeOwnerMemberId: 'm', workspacePath: temp, shortId: 'T16' });
+  const mateThread = app.workmates.create(mainThread.id, { title: 'Mate（默认）', shortId: 'M16' }).thread;
+
+  // 1. Human user turn -> stays owner-message
+  await app.threads.sendUserMessage({ threadId: mainThread.id, body: '你隔10分钟去检查一下' });
+
+  // 2. Active scheduled watch (10 min interval) watching Mate next turn
+  app.workmates.watch({
+    observerThreadId: mainThread.id,
+    targetThreadId: mateThread.id,
+    intervalSeconds: 600,
+    review: true,
+    checkpoints: true,
+    instructions: '每 10 分钟检查一次真实代码差异、构建日志和线上核查阻断，节点完工立即复核。'
+  });
+
+  // 3. Mate relay message sent back to main thread -> must render as relay-message, NOT owner-message
+  app.workmates.send({
+    sourceThreadId: mateThread.id,
+    targetThreadId: mainThread.id,
+    eventId: 'ev-mate-report-1',
+    kind: 'message',
+    body: 'M16已开始，基线已保存。ASC只读核查的具体阻断：当前缺少签名凭证，我继续客户端修复。'
+  });
+
+  // Wait until Mate relay turn settles on main thread
+  for (let i = 0; i < 80; i++) {
+    if (app.threads.listMessages(mainThread.id).some(msg => msg.authorKind === 'agent' && msg.body.includes('已接手'))) break;
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+
+  const flows = app.workmates.flows(mainThread.id);
+  assert.ok(flows.some(f => f.sourceShortId === 'M16' && f.targetShortId === 'T16' && Boolean(f.preview)));
+
+  const { url } = await app.listen(0);
+  const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+    await page.goto(url);
+    await page.getByRole('heading', { name: 'Appstore', exact: true, level: 1 }).waitFor();
+
+    // Verify human bubble is owner-message while Mate report is relay-message
+    const humanMsg = page.locator('.chat-message.owner-message').filter({ hasText: '你隔10分钟去检查一下' });
+    await humanMsg.waitFor();
+    assert.equal(await page.locator('.chat-message.owner-message').filter({ hasText: 'ASC只读核查的具体阻断' }).count(), 0);
+
+    const relayMsg = page.locator('.chat-message.relay-message').filter({ hasText: 'ASC只读核查的具体阻断' });
+    await relayMsg.waitFor();
+    await relayMsg.locator('.relay-kind-badge', { hasText: 'Mate 汇报' }).waitFor();
+    await relayMsg.locator('.relay-source-btn', { hasText: 'M16 · Mate（默认）' }).waitFor();
+
+    // Verify always-visible live watch strip above composer + header count badge EVEN WITH PANEL CLOSED
+    const liveStrip = page.locator('.watch-live-bar');
+    await liveStrip.waitFor();
+    await liveStrip.getByText('每 10 分钟').waitFor();
+    await liveStrip.getByText(/M16/).waitFor();
+    const wakeBtn = page.getByRole('button', { name: '唤醒', exact: true });
+    await wakeBtn.locator('.wake-count-badge', { hasText: '1' }).waitFor();
+
+    // Open redesigned panel and inspect cards + structured flows + capture evidence screenshot
+    await wakeBtn.click();
+    const panel = page.getByRole('region', { name: '唤醒与投递' });
+    await panel.locator('.watch-card').first().waitFor();
+    await panel.locator('.watch-cadence-pill', { hasText: '每 10 分钟' }).waitFor();
+    await panel.locator('.flow-card').first().waitFor();
+    await panel.locator('.flow-dir-btn', { hasText: 'M16' }).first().waitFor();
+
+    await fs.mkdir(path.resolve('evidence/v2-final'), { recursive: true });
+    await page.locator('.messages-scroll').evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.screenshot({ path: path.resolve('evidence/v2-final/v403-collab-ui-preview.png') });
+
+    for (const width of [1360, 390, 280]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const dark of [false, true]) {
+        await page.evaluate(isDark => document.documentElement.classList.toggle('dark', isDark), dark);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      }
+    }
+  } finally {
+    await browser.close();
+    await app.close();
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});

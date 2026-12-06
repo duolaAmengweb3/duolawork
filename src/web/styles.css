@@ -432,6 +432,33 @@ html.dark {
   border-color: #2d3546;
   color: #9fb0c9;
 }
+.dark .workmate-controls,
+.dark .watch-live-bar {
+  background: #171b24;
+  border-color: #283244;
+}
+.dark .watch-card,
+.dark .flow-card {
+  background: #1c212c;
+  border-color: #2b3344;
+}
+.dark .relay-body-card {
+  background: #172033;
+  border-color: #273756;
+  color: #dbe4f3;
+}
+.dark .relay-source-btn {
+  background: #232b3b;
+  color: #d7e0f0;
+}
+.dark .relay-kind-badge.is-handoff {
+  color: #c4b5fd;
+}
+.dark .watch-live-btn {
+  background: #202633;
+  border-color: #2f384a;
+  color: #cbd5e6;
+}
 .dark .comm-main,
 .dark .comm-header {
   background: #111318;

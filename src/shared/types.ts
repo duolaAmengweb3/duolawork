@@ -306,6 +306,12 @@ export interface WorkMateFlowRecord {
   status: 'queued' | 'stopping' | 'delivered' | 'slot_queued' | 'applied' | 'failed';
   completed?: boolean;
   error: string | null;
+  sourceTitle?: string;
+  sourceShortId?: string | null;
+  targetTitle?: string;
+  targetShortId?: string | null;
+  preview?: string;
+  createdAt?: string;
 }
 
 export interface WorkMateWatchRecord {
@@ -318,6 +324,9 @@ export interface WorkMateWatchRecord {
   intervalSeconds: number | null;
   nextCheckAt: number | null;
   targetLabel: string;
+  targetShortId?: string | null;
+  targetTitle?: string;
+  targetScope?: 'current_turn' | 'next_turn' | 'task_run';
   review: boolean;
   checkpoints: boolean;
   autoRework?: boolean;
@@ -388,6 +397,24 @@ export interface ClarificationCardData {
   answeredAt?: string;
 }
 
+export type MessageRelayKind =
+  | 'mate_report'
+  | 'mate_handoff'
+  | 'mate_check'
+  | 'mate_checkpoint'
+  | 'mate_review'
+  | 'mate_rework'
+  | 'reply_back'
+  | 'thread_send';
+
+export interface MessageRelayMeta {
+  kind: MessageRelayKind;
+  sourceThreadId?: string;
+  sourceShortId?: string | null;
+  sourceTitle: string;
+  sourceMemberId?: string | null;
+}
+
 export interface ThreadMessageRecord {
   plan?: PlanProposal | null;
   htmlRenders?: {id:string;html:string;width:number;height:number;appearance:'light'|'dark'}[];
@@ -404,6 +431,7 @@ export interface ThreadMessageRecord {
   continuedByMessageId?: string;
   activity?: TurnActivity;
   handoffMeta?: HandoffNoticeMeta | null;
+  relayMeta?: MessageRelayMeta | null;
   clarificationCard?: ClarificationCardData | null;
   taskCard: {
     taskId: string;

@@ -44,6 +44,8 @@ import {
   type ClarificationCardData,
   type ClarificationQuestionItem,
   type HandoffNoticeMeta,
+  type MessageRelayKind,
+  type MessageRelayMeta,
   type PermissionMode,
   type PlanProposal,
   type ScopedTurnClaims,
@@ -572,6 +574,8 @@ export class ThreadEngine {
       .all(...args) as Record<string, unknown>[];
     return rows.flatMap((row) => {
       const msg = mapMessageRow(row);
+      const relayMeta = this.resolveRelayMeta(row);
+      if (relayMeta) msg.relayMeta = relayMeta;
       const renders=this.debugging?.html.forMessage(msg.id);
       if(renders?.length)msg.htmlRenders=renders;
       if (row.continued_by) msg.continuedByMessageId = String(row.continued_by);
@@ -2975,9 +2979,123 @@ export class ThreadEngine {
       .get(id) as Record<string, unknown> | undefined;
     if(!row)return null;
     const message=mapMessageRow(row);
+    const relayMeta = this.resolveRelayMeta(row);
+    if (relayMeta) message.relayMeta = relayMeta;
     const renders=this.debugging?.html.forMessage(id);
     if(renders?.length)message.htmlRenders=renders;
     return message;
+  }
+
+  private resolveRelayMeta(row: Record<string, unknown>): MessageRelayMeta | null {
+    if (row.author_kind !== 'user') return null;
+    const clientRequestId = typeof row.client_request_id === 'string' ? row.client_request_id : '';
+    if (!clientRequestId) return null;
+    const toSourceInfo = (threadId: string | null | undefined) => {
+      if (!threadId) return null;
+      const t = this.getThread(threadId);
+      if (!t) return null;
+      return {
+        threadId: t.id,
+        shortId: t.shortId ?? null,
+        title: t.title,
+        memberId: t.activeOwnerMemberId
+      };
+    };
+
+    try {
+      if (clientRequestId.startsWith('workmate:')) {
+        const flowId = clientRequestId.slice(9);
+        const flow = this.db.sqlite
+          .prepare('SELECT source_thread_id, kind FROM v2_workmate_flows WHERE id = ?')
+          .get(flowId) as { source_thread_id: string; kind: string } | undefined;
+        if (!flow) return null;
+        if (flow.source_thread_id === String(row.thread_id) && flow.kind === 'task') return null;
+        const src = toSourceInfo(flow.source_thread_id);
+        const isMate = Boolean(
+          this.db.sqlite.prepare('SELECT 1 FROM v2_workmates WHERE thread_id = ?').get(flow.source_thread_id)
+        );
+        const kindMap: Record<string, MessageRelayKind> = {
+          check: 'mate_check',
+          checkpoint: 'mate_checkpoint',
+          review: 'mate_review',
+          rework: 'mate_rework',
+          task: 'mate_handoff',
+          message: isMate ? 'mate_report' : 'mate_handoff'
+        };
+        return {
+          kind: kindMap[flow.kind] ?? (isMate ? 'mate_report' : 'mate_handoff'),
+          sourceThreadId: src?.threadId ?? flow.source_thread_id,
+          sourceShortId: src?.shortId ?? null,
+          sourceTitle: src?.title ?? (isMate ? 'Mate' : '主会话'),
+          sourceMemberId: src?.memberId ?? null
+        };
+      }
+
+      if (clientRequestId.startsWith('queue:')) {
+        const queueId = clientRequestId.slice(6);
+        const qRow = this.db.sqlite
+          .prepare('SELECT client_request_id FROM v2_thread_queue WHERE id = ?')
+          .get(queueId) as { client_request_id: string | null } | undefined;
+        const qKey = qRow?.client_request_id ?? '';
+        if (qKey.startsWith('reply-back:')) {
+          const rbId = qKey.slice(11);
+          const rb = this.db.sqlite
+            .prepare('SELECT target_thread_id FROM v2_thread_reply_backs WHERE id = ?')
+            .get(rbId) as { target_thread_id: string } | undefined;
+          const src = toSourceInfo(rb?.target_thread_id);
+          return {
+            kind: 'reply_back',
+            sourceThreadId: src?.threadId ?? rb?.target_thread_id,
+            sourceShortId: src?.shortId ?? null,
+            sourceTitle: src?.title ?? '协作成员',
+            sourceMemberId: src?.memberId ?? null
+          };
+        }
+        if (qKey.startsWith('delegation-result:')) {
+          const dlgId = qKey.slice(18);
+          const dlg = this.db.sqlite
+            .prepare('SELECT child_thread_id, title, member_id FROM v2_delegations WHERE id = ?')
+            .get(dlgId) as { child_thread_id: string; title: string; member_id: string } | undefined;
+          const src = toSourceInfo(dlg?.child_thread_id);
+          return {
+            kind: 'mate_report',
+            sourceThreadId: src?.threadId ?? dlg?.child_thread_id,
+            sourceShortId: src?.shortId ?? null,
+            sourceTitle: src?.title ?? dlg?.title ?? '子任务',
+            sourceMemberId: src?.memberId ?? dlg?.member_id ?? null
+          };
+        }
+        const body = typeof row.body === 'string' ? row.body : '';
+        const tagMatch = /^\[来自\s+(?:([A-Za-z0-9_-]+)\s+)?「([^」]+)」(的回复(?:（执行失败）)?)?\]/.exec(body);
+        if (tagMatch) {
+          const shortTag = tagMatch[1]?.trim();
+          const titleTag = tagMatch[2]!.trim();
+          let srcRow: { id: string } | undefined;
+          if (shortTag) {
+            srcRow = this.db.sqlite
+              .prepare('SELECT id FROM v2_threads WHERE LOWER(short_id) = LOWER(?) LIMIT 1')
+              .get(shortTag) as { id: string } | undefined;
+          }
+          if (!srcRow) {
+            const byTitle = this.db.sqlite
+              .prepare("SELECT id FROM v2_threads WHERE LOWER(title) = LOWER(?) AND status = 'active' LIMIT 2")
+              .all(titleTag) as Array<{ id: string }>;
+            if (byTitle.length === 1) srcRow = byTitle[0];
+          }
+          const src = toSourceInfo(srcRow?.id);
+          return {
+            kind: tagMatch[3] ? 'reply_back' : 'thread_send',
+            sourceThreadId: src?.threadId,
+            sourceShortId: src?.shortId ?? (shortTag || null),
+            sourceTitle: src?.title ?? titleTag,
+            sourceMemberId: src?.memberId ?? null
+          };
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
   }
 
   private nextMessageSeq(threadId: string): number {

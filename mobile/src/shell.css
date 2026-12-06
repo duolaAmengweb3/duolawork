@@ -1194,6 +1194,27 @@ html[data-keyboard-open="true"] .native-content .chat-composer {
 }
 
 /* Vaul overlay slide-up transition polish (snappy 180ms + non-blocking exit) */
+.native-content .watch-live-bar {
+  margin: 0 10px 6px;
+  padding: 6px 9px;
+}
+
+.native-content .watch-live-target {
+  max-width: 155px;
+}
+
+.native-content .relay-body-card {
+  padding: 9px 11px;
+  font-size: 14px;
+}
+
+.native-content .chat-message.relay-message .message-content > header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 [data-vaul-drawer],
 [data-vaul-overlay] {
   animation-duration: 0.18s !important;

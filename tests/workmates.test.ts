@@ -577,7 +577,7 @@ test('Task assignment stays in the selected main or Mate through clarification',
     assert.equal((await assign(main.id, mate.id, 'reviewer')).status, 202);
     let questionId = '';
     await until(() => {
-      questionId = app.threads.listMessages(mate.id).find(message => message.clarificationCard)?.id ?? '';
+      questionId = app.threads.listMessages(mate.id).find(message => message.clarificationCard && message.turnStatus === 'completed')?.id ?? '';
       assert.ok(questionId);
     });
     await app.threads.sendUserMessage({ threadId: mate.id, body: '确认范围为市场', clarifyReply: { messageId: questionId, summary: '市场' } });
