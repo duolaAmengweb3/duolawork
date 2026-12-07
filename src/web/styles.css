@@ -1009,11 +1009,36 @@ html.dark {
   color: #7c8ca6;
 }
 .turn-tool-summary-text {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.turn-tool-summary:has(.turn-tool-preview) {
+  width: min(100%, 34rem);
+}
+.turn-tool-preview {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.turn-tool-preview-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+  animation: turn-tool-roll-in 180ms ease-out both;
+}
+.turn-tool-preview-row .turn-tool-label {
+  flex: none;
+}
+@keyframes turn-tool-roll-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .turn-tool-preview-row { animation: none; }
 }
 .turn-tool-counter {
   flex-shrink: 0;
@@ -1041,14 +1066,6 @@ html.dark {
   margin-block: 3px 6px;
   overflow: auto;
 }
-.turn-tool-more-btn {
-  align-self: flex-start;
-  margin-inline-start: 21px;
-  padding-block: 3px;
-  color: inherit;
-  font-size: 11px;
-}
-.turn-tool-more-btn:hover { text-decoration: underline; }
 .turn-tool-item { min-width: 0; max-width: 100%; flex: none; }
 .turn-tool-row {
   display: grid;
@@ -1076,9 +1093,6 @@ button.turn-tool-row { cursor: pointer; }
 .dark .status-running .turn-tool-mark { color: #9ab8fd; }
 .dark .turn-tool-counter {
   color: #95a5c0;
-}
-.dark .turn-tool-more-btn {
-  color: #7ea6ff;
 }
 .chat-composer textarea {
   resize: none;

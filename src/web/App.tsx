@@ -4938,65 +4938,50 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                             {!isUser &&
                               (() => {
                                 if (trace.length === 0) return null;
-                                const isRunningTurn = m.turnStatus === 'running';
-                                const userExpanded = expandedToolMsgIds[m.id];
+                                const expanded = expandedToolMsgIds[m.id] === true;
                                 const activeItem = activeTool ?? trace[trace.length - 1];
-                                const activeRow = formatToolTraceRow(activeItem, locale);
-                                const showFullList = userExpanded === true;
-                                const showCompactLive = isRunningTurn && userExpanded === undefined;
-                                const showList = showFullList || showCompactLive;
-                                const visibleItems = showFullList
-                                  ? trace
-                                  : showCompactLive
-                                    ? trace.slice(-3)
-                                    : [];
-                                const hiddenLiveCount = showCompactLive
-                                  ? Math.max(0, trace.length - visibleItems.length)
-                                  : 0;
+                                const preview = running && !expanded ? formatToolTraceRow(activeItem, locale) : null;
                                 const doneCount = trace.filter((t) => t.status === 'done').length;
                                 return (
-                                  <div className={`turn-tool-trace ${isRunningTurn ? 'is-running' : ''}`}>
+                                  <div className={`turn-tool-trace ${running ? 'is-running' : ''}`}>
                                     <button
                                       type="button"
                                       className="turn-tool-summary"
-                                      aria-expanded={showFullList}
-                                      title={activeRow.raw}
+                                      aria-expanded={expanded}
+                                      title={preview?.raw}
                                       onClick={() =>
                                         setExpandedToolMsgIds((prev) => ({
                                           ...prev,
-                                          [m.id]: prev[m.id] === undefined ? true : !prev[m.id]
+                                          [m.id]: !prev[m.id]
                                         }))
                                       }
                                     >
-                                      <span className="turn-tool-chevron">
-                                        {showFullList ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                      <span className="turn-tool-chevron" aria-hidden="true">
+                                        {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                                       </span>
                                       <span className="turn-tool-summary-text">
-                                        {isRunningTurn
+                                        {running
                                           ? L('操作记录', 'Activity')
                                           : L(
                                               `${m.turnStatus === 'failed' || m.turnStatus === 'canceled' ? '已记录' : '已执行'} ${trace.length} 项操作`,
                                               `${m.turnStatus === 'failed' || m.turnStatus === 'canceled' ? 'Recorded' : 'Ran'} ${trace.length} actions`
                                             )}
                                       </span>
-                                      {isRunningTurn && (
+                                      {preview && (
+                                        <span className="turn-tool-preview">
+                                          <span className="turn-tool-preview-row" key={activeItem.id || activeItem.name}>
+                                            <span className="turn-tool-label">{preview.label}</span>
+                                            {preview.detail && <span className="turn-tool-detail">{preview.detail}</span>}
+                                          </span>
+                                        </span>
+                                      )}
+                                      {running && (
                                         <span className="turn-tool-counter">{doneCount}/{trace.length}</span>
                                       )}
                                     </button>
-                                    {showList && visibleItems.length > 0 && (
+                                    {expanded && (
                                       <div className="turn-tool-list">
-                                        {hiddenLiveCount > 0 && (
-                                          <button
-                                            type="button"
-                                            className="turn-tool-more-btn"
-                                            onClick={() =>
-                                              setExpandedToolMsgIds((prev) => ({ ...prev, [m.id]: true }))
-                                            }
-                                          >
-                                            {L(`展开前面已完成的 ${hiddenLiveCount} 步…`, `Show ${hiddenLiveCount} earlier steps…`)}
-                                          </button>
-                                        )}
-                                        {visibleItems.map((item, idx) =>
+                                        {trace.map((item, idx) =>
                                           <ToolTraceRow key={item.id || `${item.name}-${idx}`} item={item} locale={locale} />
                                         )}
                                       </div>

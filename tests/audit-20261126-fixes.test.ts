@@ -1699,23 +1699,23 @@ test('Audit-R5-1: grok-webhook and dots-events stay ready when verified, and lon
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForSelector('.turn-tool-trace.is-running', { state: 'visible' });
 
-    // Running view caps live visible items to 3 + "展开前面已完成的 7 步…" button, and NEVER overflows container
-    assert.equal(await page.locator('.turn-tool-item').count(), 3, 'Running mode shows compact latest 3 items by default');
-    assert.ok(await page.locator('.turn-tool-more-btn').isVisible(), 'Expand earlier steps button shown');
-
-    const overflowBeforeExpand = await page.evaluate(() => {
-      const box = document.querySelector('.turn-tool-trace') as HTMLElement;
-      const items = [...document.querySelectorAll('.turn-tool-item')] as HTMLElement[];
-      return {
-        boxOverflow: box.scrollWidth - box.clientWidth,
-        maxItemOverflow: Math.max(0, ...items.map((el) => el.scrollWidth - el.clientWidth))
-      };
-    });
-    assert.ok(overflowBeforeExpand.boxOverflow <= 1, `Box overflowed horizontally: ${JSON.stringify(overflowBeforeExpand)}`);
-    assert.ok(overflowBeforeExpand.maxItemOverflow <= 1, `Item overflowed horizontally: ${JSON.stringify(overflowBeforeExpand)}`);
+    const summary = page.locator('.turn-tool-summary');
+    assert.equal(await summary.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('.turn-tool-list').count(), 0);
+    await summary.locator('.turn-tool-preview').getByText('执行命令', { exact: true }).waitFor();
+    assert.equal(await summary.locator('.turn-tool-counter').innerText(), '9/10');
+    for (const width of [1440, 1024, 390]) {
+      await page.setViewportSize({ width, height: 860 });
+      const bounds = await summary.evaluate(el => ({
+        height: el.getBoundingClientRect().height,
+        overflow: el.scrollWidth - el.clientWidth
+      }));
+      assert.ok(bounds.height <= 25 && bounds.overflow <= 1, JSON.stringify({ width, bounds }));
+    }
 
     // Expanding all 10 items stays strictly bounded vertically (scrollable) and horizontally (0 overflow)
-    await page.click('.turn-tool-more-btn');
+    await summary.click();
+    assert.equal(await summary.getAttribute('aria-expanded'), 'true');
     assert.equal(await page.locator('.turn-tool-item').count(), 10, 'All 10 tool steps visible when expanded');
     const overflowAfterExpand = await page.evaluate(() => {
       const box = document.querySelector('.turn-tool-trace') as HTMLElement;
@@ -1754,6 +1754,9 @@ test('Audit-R5-1: grok-webhook and dots-events stay ready when verified, and lon
     const fullPath = page.locator('.turn-tool-full').filter({ hasText: 'report.py' });
     await fullPath.waitFor();
     assert.ok(await fullPath.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await summary.click();
+    assert.equal(await summary.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('.turn-tool-item').count(), 0);
 
   } finally {
     await browser.close();
