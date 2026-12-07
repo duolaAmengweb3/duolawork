@@ -5464,11 +5464,11 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                           </ToolbarMenu>
                         </div>
                         {composerSettings}
+                        <ComposerQuota key={currentOwner?.id} member={currentOwner} revision={quotaRevision} />
                       </div>
                     )}
 
                     <div className="composer-toolbar-right">
-                      {!__DW_NATIVE_SHELL__ && <ComposerQuota key={currentOwner?.id} member={currentOwner} revision={quotaRevision} />}
                       {__DW_NATIVE_SHELL__ && composerSettings}
                       {hasRunningTurn && __DW_NATIVE_SHELL__ ? (
                         <button

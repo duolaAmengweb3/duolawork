@@ -994,7 +994,7 @@ dialog.composer-settings-sheet::backdrop {
   display: none;
 }
 @container composer-tools (max-width: 410px) {
-  .web-composer .composer-toolbar-right > .composer-quota:not(.composer-quota-menu),
+  .web-composer .composer-toolbar-left > .composer-quota:not(.composer-quota-menu),
   .web-composer .composer-settings-model,
   .web-composer .composer-stop-btn > span {
     display: none;

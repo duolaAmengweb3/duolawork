@@ -206,7 +206,7 @@ export function ComposerQuota({ member, revision }: { member?: MemberRecord | nu
             <Gauge size={15} aria-hidden="true" />
             <span className="sr-only">{L('查看额度', 'View quota')}</span>
           </MenuTrigger>
-          <MenuPopup className="bottom-full top-auto mb-2 mt-0 w-52">
+          <MenuPopup align="start" className="bottom-full top-auto mb-2 mt-0 w-52">
             <div className="max-h-44 overflow-y-auto whitespace-pre-line px-2 py-1.5 text-xs text-foreground">
               {title}
             </div>

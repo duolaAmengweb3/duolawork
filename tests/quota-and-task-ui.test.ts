@@ -86,6 +86,12 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     const rows = panel.getByTestId('space-task-list').locator('.task-row');
     const composer = page.getByTestId('composer-quota');
     await composer.getByText('5h 67% · 周 19%', { exact: true }).waitFor();
+    const leftControls = page.locator('.composer-toolbar-left');
+    assert.equal(await leftControls.getByTestId('composer-quota').count(), 1);
+    const agentBounds = (await leftControls.getByRole('button', { name: 'Agent 设置' }).boundingBox())!;
+    const quotaBounds = (await composer.boundingBox())!;
+    assert.ok(quotaBounds.x >= agentBounds.x + agentBounds.width &&
+      quotaBounds.x <= agentBounds.x + agentBounds.width + 8, 'Quota follows the agent and model control');
     assert.equal(await composer.getAttribute('data-tone'), 'low');
     assert.match(await composer.getAttribute('title') ?? '', /Claude and GPT models/);
     const refresh = page.waitForRequest(request => request.url().endsWith('/members/agy-visual/quota?refresh=1'));
@@ -95,7 +101,7 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     const captures = process.env.DUOLAWORK_QUOTA_CAPTURES;
     if (captures) {
       await fs.mkdir(captures, { recursive: true });
-      await page.locator('.composer-toolbar-right').screenshot({ path: path.join(captures, 'composer-quota.png'), animations: 'disabled' });
+      await page.locator('.composer-toolbar-left').screenshot({ path: path.join(captures, 'composer-quota.png'), animations: 'disabled' });
     }
     await page.getByRole('button', { name: 'Agent 设置', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'Agent 设置' });
@@ -109,7 +115,7 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     await composer.click();
     await refreshCodex;
     if (captures) {
-      await page.locator('.composer-toolbar-right').screenshot({ path: path.join(captures, 'composer-codex-quota.png'), animations: 'disabled' });
+      await page.locator('.composer-toolbar-left').screenshot({ path: path.join(captures, 'composer-codex-quota.png'), animations: 'disabled' });
     }
 
     const widthHandle = page.getByRole('separator', { name: '协作空间宽度' });
@@ -256,8 +262,12 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     const permissionBounds = (await permissionMenu.boundingBox())!;
     assert.ok(permissionBounds.x >= 0 && permissionBounds.x + permissionBounds.width <= 320);
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: '查看额度' }).click();
-    await page.getByRole('menu').getByText(/5 小时 71%/).waitFor();
+    await leftControls.getByRole('button', { name: '查看额度' }).click();
+    const quotaMenu = page.getByRole('menu').filter({ hasText: /5 小时 71%/ });
+    await quotaMenu.waitFor();
+    const menuBounds = (await quotaMenu.boundingBox())!;
+    assert.ok(menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= 320);
+    if (captures) await page.screenshot({ path: path.join(captures, 'composer-quota-narrow.png'), animations: 'disabled' });
     const refreshCompact = page.waitForRequest(request => request.url().endsWith('/members/codex-visual/quota?refresh=1'));
     await page.getByRole('menuitem', { name: '刷新额度' }).click();
     await refreshCompact;
