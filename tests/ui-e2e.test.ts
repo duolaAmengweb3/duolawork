@@ -29,7 +29,7 @@ function findChromeExecutable(): string | undefined {
 async function openAgentSettings(page: import('playwright').Page) {
   await page.getByRole('button', { name: 'Agent 设置', exact: true }).click();
   const settings = page.getByRole('dialog', { name: 'Agent 设置' });
-  await settings.getByRole('button', { name: '切换成员' }).click();
+  await settings.getByRole('list', { name: '可选成员' }).waitFor();
   return settings;
 }
 

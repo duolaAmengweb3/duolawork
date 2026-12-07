@@ -112,7 +112,6 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     }
     await page.getByRole('button', { name: 'Agent 设置', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'Agent 设置' });
-    await settings.getByRole('button', { name: '切换成员' }).click();
     await settings.getByRole('button', { name: 'Codex', exact: true }).click();
     await settings.getByRole('button', { name: '关闭 Agent 设置' }).click();
     const codexWithCountdown = composer.getByText(/^5h 71% · 周 35% · 1小时\d+分钟后重置$/);

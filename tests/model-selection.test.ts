@@ -92,6 +92,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     const betaFavorite = agents.getByRole('button', { name: '收藏 Beta', exact: true });
     const firstAgent = agents.getByRole('listitem').first().getByRole('button').first();
     await picker.click();
+    assert.equal(await switchMember.getAttribute('aria-expanded'), 'true');
+    await agents.waitFor();
     const modelOptions = panel.getByRole('group', { name: '可选模型' });
     await modelOptions.getByRole('button', { name: 'long', exact: true }).waitFor();
     assert.equal(await modelOptions.getByRole('button').count(), 8);
@@ -104,17 +106,21 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       }));
     }
     await page.setViewportSize({ width: 1280, height: 850 });
-    await switchMember.click();
     assert.equal(await firstAgent.getAttribute('aria-label'), 'Alpha');
     await betaFavorite.click();
     assert.equal(await betaFavorite.getAttribute('aria-pressed'), 'true');
     assert.equal(await firstAgent.getAttribute('aria-label'), 'Beta');
     assert.equal(await agents.getByRole('button', { name: 'Alpha', exact: true }).getAttribute('aria-current'), 'true');
+    await switchMember.click();
+    await agents.waitFor({ state: 'hidden' });
+    await close();
+    await picker.click();
+    await agents.waitFor();
+    assert.equal(await switchMember.getAttribute('aria-expanded'), 'true');
     await close();
     await sidebar('工作二').click();
     await page.reload();
     await picker.click();
-    await switchMember.click();
     assert.equal(await firstAgent.getAttribute('aria-label'), 'Beta');
     assert.equal(await betaFavorite.getAttribute('aria-pressed'), 'true');
     await betaFavorite.click();
@@ -144,7 +150,6 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     await page.route('**/threads/*/owner', async route => {await delayedOwner; await route.continue();}, {times:1});
     await page.locator('.chat-composer textarea').fill('先保留这段草稿');
     await picker.click();
-    await switchMember.click();
     await panel.getByRole('button', { name: 'Beta', exact: true }).click();
     try {
       await page.getByText('正在切换成员…',{exact:true}).waitFor();
@@ -155,7 +160,6 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     await switchMember.filter({ hasText: 'Beta' }).waitFor();
     await change('fixed');
     await picker.click();
-    await switchMember.click();
     await panel.getByRole('button', { name: 'Alpha', exact: true }).click();
     await close();
     await picker.filter({ hasText: 'deep · 高' }).waitFor();

@@ -510,7 +510,6 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
     // Composer compact member picker
     await page.getByRole('button', { name: 'Agent 设置', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'Agent 设置' });
-    await settings.getByRole('button', { name: '切换成员' }).click();
     await settings.getByRole('button', { name: 'Gemini', exact: true }).click();
     await settings.getByRole('button', { name: '关闭 Agent 设置' }).click();
     await page.locator('.composer-settings-trigger', { hasText: 'Gemini' }).waitFor();

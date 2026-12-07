@@ -229,7 +229,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     const members = page.getByRole('dialog', { name: 'Agent 设置' });
     const switchMember = members.getByRole('button', { name: '切换成员' });
     await member.click();
-    await switchMember.click();
+    assert.equal(await switchMember.getAttribute('aria-expanded'), 'true');
     assert.equal(await members.getByRole('button', { name: '测试成员', exact: true }).getAttribute('aria-current'), 'true');
     const availableAgents = members.getByRole('list', { name: '可选成员' });
     const favoriteClaude = availableAgents.getByRole('button', { name: '收藏 Claude', exact: true });
@@ -281,7 +281,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await members.waitFor({ state: 'hidden' });
     assert.equal(await page.locator('.communication.mobile-sidebar-open').count(), 0);
     await member.click();
-    await switchMember.click();
+    assert.equal(await switchMember.getAttribute('aria-expanded'), 'true');
     await members.getByRole('button', { name: '测试成员', exact: true }).click();
     await switchMember.filter({ hasText: '测试成员' }).waitFor();
     await members.getByRole('button', { name: '关闭 Agent 设置' }).click();

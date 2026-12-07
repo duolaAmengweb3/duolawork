@@ -314,7 +314,7 @@ export function ComposerSettings({
   function setPanel(next: boolean) {
     if (!next && changing.current) return;
     setOpen(next);
-    setChoosingMember(false);
+    setChoosingMember(next);
     setError('');
   }
 
@@ -372,7 +372,7 @@ export function ComposerSettings({
               className="flex w-full items-center gap-2.5 rounded-xl border border-border bg-card px-3 py-2.5 text-left hover:bg-accent disabled:opacity-50">
               <AgentAvatar small name={ownerName} platformId={current?.platformId} status={current?.status} />
               <span className="min-w-0 flex-1 truncate text-sm font-medium">{ownerName}</span>
-              <ChevronDown size={15} aria-hidden="true" />
+              <ChevronDown size={15} className={choosingMember ? 'rotate-180' : undefined} aria-hidden="true" />
             </button>
             {choosingMember && <ul aria-label={L('可选成员', 'Available agents')}
               className="m-0 max-h-40 list-none divide-y divide-border overflow-y-auto rounded-xl border border-border bg-card p-0">
