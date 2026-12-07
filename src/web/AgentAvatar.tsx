@@ -126,7 +126,7 @@ export function AgentAvatar({
           ? 'waiting'
           : 'unbound';
     return (
-      <span className="avatar-availability" title={name}>
+      <span className="avatar-availability" data-status={status} title={name}>
         {face}
         <i className={dotClass} aria-hidden="true" />
       </span>

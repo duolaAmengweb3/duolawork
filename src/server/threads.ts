@@ -1464,6 +1464,7 @@ export class ThreadEngine {
         '确认后用派单工具或 <duolawork_task>{"title":"任务","kind":"once","leadMemberId":"成员名","goal":"交付要求"}</duolawork_task>。定时用 kind="scheduled"、五段 cronExpr 和 timezone。material outcome 填 materialKind、name、folderPath，指定正文用 expectedText；external 需核验条件。',
         '更新任务传 taskId，查看、暂停、恢复或删除用 task_manage。无工具时在任务标签传 action 和 taskId。',
         '用 WorkMate 工具验收；无工具时用 <duolawork_watch>{"targetMessageId":"回合ID","intervalSeconds":600,"review":true,"instructions":"验收要求"}</duolawork_watch>。',
+        '用户提到暂存想法、稍后确认事项或未决策点时，可用 thread_todo_manage / thread_todo_list 维护当前会话待办。',
         '</duolawork_v2_protocol>'
       ].join('\n');
 

@@ -1,6 +1,6 @@
 import { ProjectThreads } from './ProjectThreads.js';
-import { MateTabBar, dotClassForStatus } from './MateTabBar.js';
-import type { ProjectRecord, SettingsTab, MemberQuotaSnapshot, ThreadLiveStatus } from '../shared/types.js';
+import { MateTabBar, dotClassForStatus, type WingDeliverableItem } from './MateTabBar.js';
+import type { ProjectRecord, SettingsTab, MemberQuotaSnapshot, ThreadLiveStatus, ThreadTodoRecord } from '../shared/types.js';
 import { mobileRuntime, useWorkbenchMedia } from './lib/mobile-runtime.js';
 import { MobileSheet } from './lib/mobile-sheet.js';
 import type { MobileTarget } from '../shared/notification-types.js';
@@ -8,7 +8,8 @@ import { ViewCache, ViewCacheContext, useViewCache, useViewData } from './view-c
 import { Toaster } from 'sonner';
 import { ModelPicker } from './ModelPicker.js';
 import { NativeComposerPicker, NativeWorkspaceAction } from './NativeConversationControls.js';
-import { ActiveWatchStrip, WorkMateControls, WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
+import { WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
+import { ThreadStatusHud, MobileHudStrip } from './ThreadStatusHud.js';
 import { WorkMateForward } from './WorkMateForward.js';
 import type { WorkMateConflict } from './WorkMateConflicts.js';
 import type { MessageRelayMeta, WorkMateFlowRecord, WorkMateRecord, WorkMateWatchRecord } from '../shared/types.js';
@@ -20,7 +21,6 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowUp,
-  AtSign,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -36,7 +36,6 @@ import {
   Link2,
   ListTodo,
   Menu,
-  MessageSquare,
   Moon,
   PanelRightClose,
   PanelRightOpen,
@@ -423,7 +422,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
-  const [buildVersion, setBuildVersion] = useState<string>('4.0.4');
+  const [buildVersion, setBuildVersion] = useState<string>('4.1.0');
   const [hasDesktopDialog, setHasDesktopDialog] = useState<boolean>(() => Boolean(getDesktopBridge()));
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
@@ -463,7 +462,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     Record<string, { meta?: HandoffNoticeMeta; state: 'loading' | 'ready' | 'error' }>
   >({});
   const [copiedHandoffId, setCopiedHandoffId] = useState<string | null>(null);
-  const [showAllQuickMembers, setShowAllQuickMembers] = useState<boolean>(false);
   const [inputDrafts, setInputDrafts] = useState<Record<string, string>>({});
   const [draftRefsByThread, setDraftRefsByThread] = useState<Record<string, SpaceReferenceChip[]>>({});
   const [sendingByThread, setSendingByThread] = useState<Record<string, boolean>>({});
@@ -493,7 +491,18 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [ownerMenuOpen, setOwnerMenuOpen] = useState<boolean>(false);
   const [mobileToolsOpen, setMobileToolsOpen] = useState<boolean>(false);
   const [taskModalOpen, setTaskModalOpen] = useState<boolean>(false);
-  const [wakeControlsOpen, setWakeControlsOpen] = useState(false);
+  const [todosByMainId, setTodosByMainId] = useState<Record<string, ThreadTodoRecord[]>>({});
+  const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
+  const [hudPopoverOpen, setHudPopoverOpen] = useState<boolean>(false);
+  const [hudFocusToken, setHudFocusToken] = useState<number>(0);
+  const [mobileHudOpen, setMobileHudOpen] = useState<boolean>(false);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const pendingScrollMsgRef = useRef<{ threadId: string; messageId: string } | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const commBodyRef = useRef<HTMLDivElement>(null);
+  const [commBodyWidth, setCommBodyWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.max(0, window.innerWidth - 256) : 1280
+  );
   const [mateRecords, setSidebarMates] = useState<WorkMateRecord[]>([]);
   const sidebarMates = useMemo(() => locale === 'en'
     ? mateRecords.map(mate => mate.isDefault && mate.thread.title === DEFAULT_MATE_TITLE
@@ -1401,6 +1410,13 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           syncAllActiveViews();
           return;
         }
+        if (parsed.type === 'thread.todos_updated' && parsed.payload?.mainThreadId) {
+          const mid = String(parsed.payload.mainThreadId);
+          if (Array.isArray(parsed.payload.todos)) {
+            setTodosByMainId((prev) => ({ ...prev, [mid]: parsed.payload.todos as ThreadTodoRecord[] }));
+          }
+          return;
+        }
         if (parsed.type === 'thread.queue_updated' && parsed.threadId && parsed.payload) {
           views.put(threadUrl(parsed.threadId) + '/queue', parsed.payload);
           return;
@@ -1789,7 +1805,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     }
     resetTransientMenus();
     setViewMode('thread');
-    setWakeControlsOpen(false);
+    setHudPopoverOpen(false);
+    setMobileHudOpen(false);
     setOpenChatTask(null);
     const nextGroup = rootId ?? sidebarMates.find(mate => mate.thread.id === threadId)?.mainThreadId ?? threadId;
     if (nextGroup !== spaceThreadId) setSpaceSelection(null);
@@ -1950,17 +1967,181 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     [familyWatches, activeThreadId]
   );
 
-  const handleQuickCancelWatch = useCallback(async (watchId: string) => {
+  useEffect(() => {
     const targetMainId = mainThreadId || activeThreadId;
     if (!targetMainId || isPendingThreadId(targetMainId)) return;
-    try {
-      await workMateRequest(threadUrl(targetMainId) + '/workmates/watch', 'DELETE', { id: watchId });
-      const refreshed = await workMateRequest<{ watches?: WorkMateWatchRecord[] }>(threadUrl(targetMainId) + '/workmates');
-      if (Array.isArray(refreshed.watches)) setFamilyWatches(refreshed.watches);
-    } catch {
-      // handled cleanly by next refresh
-    }
+    let active = true;
+    void workMateRequest<{ mainThreadId?: string; todos?: ThreadTodoRecord[] }>(
+      threadUrl(targetMainId) + '/todos'
+    )
+      .then((result) => {
+        if (active && Array.isArray(result.todos)) {
+          const mid = result.mainThreadId || targetMainId;
+          setTodosByMainId((prev) => ({ ...prev, [mid]: result.todos! }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [mainThreadId, activeThreadId]);
+
+  useLayoutEffect(() => {
+    const el = commBodyRef.current;
+    if (!el) return;
+    setCommBodyWidth(el.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setCommBodyWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [viewMode, activeThreadId]);
+
+  const activeFamilyTodos = useMemo(
+    () => (mainThreadId && !isPendingThreadId(mainThreadId) ? todosByMainId[mainThreadId] ?? [] : []),
+    [todosByMainId, mainThreadId]
+  );
+
+  const flashMessageHighlight = useCallback((messageId: string) => {
+    const el = document.getElementById(messageId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(messageId);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedMsgId((cur) => (cur === messageId ? null : cur));
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    const pending = pendingScrollMsgRef.current;
+    if (!pending || pending.threadId !== activeThreadId || messagesThreadId !== activeThreadId) return;
+    const found = messages.some((m) => m.id === pending.messageId);
+    if (!found) return;
+    pendingScrollMsgRef.current = null;
+    requestAnimationFrame(() => flashMessageHighlight(pending.messageId));
+  }, [activeThreadId, messagesThreadId, messages, flashMessageHighlight]);
+
+  const handleCreateTodo = useCallback(
+    async (
+      title: string,
+      source?: { sourceThreadId?: string | null; sourceMessageId?: string | null }
+    ) => {
+      const targetMainId = mainThreadId || activeThreadId;
+      if (!targetMainId || isPendingThreadId(targetMainId)) return;
+      const res = await workMateRequest<{ todo: ThreadTodoRecord; todos: ThreadTodoRecord[] }>(
+        threadUrl(targetMainId) + '/todos',
+        'POST',
+        {
+          title,
+          sourceThreadId: source?.sourceThreadId ?? activeThreadId,
+          sourceMessageId: source?.sourceMessageId ?? undefined
+        }
+      );
+      if (Array.isArray(res.todos)) {
+        setTodosByMainId((prev) => ({ ...prev, [targetMainId]: res.todos }));
+      }
+    },
+    [mainThreadId, activeThreadId]
+  );
+
+  const handleCreateTodoFromMessage = useCallback(
+    async (msg: ThreadMessageRecord) => {
+      const stripped = msg.body
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/^[#>*\-\d.)\s`]+/gm, '')
+        .replace(/[`*_~]/g, '')
+        .split('\n')
+        .map((line) => line.trim())
+        .find((line) => line.length > 0);
+      const title = (stripped || L('来自对话的待办', 'Conversation todo')).slice(0, 80);
+      await handleCreateTodo(title, {
+        sourceThreadId: activeThreadId,
+        sourceMessageId: msg.id
+      });
+      if (!__DW_NATIVE_SHELL__) {
+        setHudCollapsed(false);
+        setHudFocusToken((v) => v + 1);
+      }
+    },
+    [handleCreateTodo, activeThreadId, L]
+  );
+
+  const handleToggleTodo = useCallback(
+    async (todo: ThreadTodoRecord) => {
+      const targetMainId = todo.mainThreadId || mainThreadId || activeThreadId;
+      if (!targetMainId) return;
+      const nextStatus = todo.status === 'open' ? 'done' : 'open';
+      const res = await workMateRequest<{ todos: ThreadTodoRecord[] }>(
+        threadUrl(targetMainId) + '/todos/' + encodeURIComponent(todo.id),
+        'PATCH',
+        { status: nextStatus }
+      );
+      if (Array.isArray(res.todos)) {
+        setTodosByMainId((prev) => ({ ...prev, [targetMainId]: res.todos }));
+      }
+    },
+    [mainThreadId, activeThreadId]
+  );
+
+  const handleDeleteTodo = useCallback(
+    async (todoId: string) => {
+      const targetMainId = mainThreadId || activeThreadId;
+      if (!targetMainId) return;
+      const res = await workMateRequest<{ todos: ThreadTodoRecord[] }>(
+        threadUrl(targetMainId) + '/todos/' + encodeURIComponent(todoId),
+        'DELETE'
+      );
+      if (Array.isArray(res.todos)) {
+        setTodosByMainId((prev) => ({ ...prev, [targetMainId]: res.todos }));
+      }
+    },
+    [mainThreadId, activeThreadId]
+  );
+
+  const handleQuoteTodo = useCallback(
+    (todo: ThreadTodoRecord) => {
+      const targetId = activeThreadId;
+      if (!targetId) return;
+      if (isMobileViewport()) setMobileHudOpen(false);
+      setDraftRefsByThread((prev) => {
+        const existing = prev[targetId] || [];
+        if (existing.some((x) => x.kind === 'todo' && x.id === todo.id)) return prev;
+        return {
+          ...prev,
+          [targetId]: [
+            ...existing,
+            {
+              kind: 'todo',
+              id: todo.id,
+              title: todo.title,
+              snippet: `[引用待办: ${todo.title} (${todo.id})]`
+            }
+          ]
+        };
+      });
+      setTimeout(() => inputRef.current?.focus(), 40);
+    },
+    [activeThreadId]
+  );
+
+  const handleJumpTodoSource = useCallback(
+    (todo: ThreadTodoRecord) => {
+      const targetMsgId = todo.sourceMessageId;
+      if (!targetMsgId) return;
+      if (isMobileViewport()) setMobileHudOpen(false);
+      const targetThreadId = todo.sourceThreadId || mainThreadId || activeThreadId;
+      if (targetThreadId && targetThreadId !== activeThreadId) {
+        pendingScrollMsgRef.current = { threadId: targetThreadId, messageId: targetMsgId };
+        handleSelectExistingThread(targetThreadId, mainThreadId);
+        return;
+      }
+      flashMessageHighlight(targetMsgId);
+    },
+    [activeThreadId, mainThreadId, flashMessageHighlight]
+  );
 
   const handleCreateThread = async (preferredMemberId?: string, projectId?: string, workspaceStrategy?: 'root' | 'worktree') => {
     const curPending = pendingNewThreadRef.current;
@@ -2178,16 +2359,20 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     const savedImages = draftImagesByThread[targetThreadId] || [];
     if (!rawText && savedRefs.length === 0 && savedImages.length === 0) return;
 
+    const todoRefs = savedRefs.filter((r) => r.kind === 'todo');
+    const materialRefs = savedRefs.filter((r) => r.kind !== 'todo');
+    const todoPrefix = todoRefs.length > 0 ? todoRefs.map((r) => r.snippet).join('\n') : '';
     const refPrefix =
-      savedRefs.length > 0
-        ? `${L('[引用资料]', '[Referenced Materials]')} ${savedRefs.map((r) => r.snippet).join(locale === 'en' ? '; ' : '；')}${rawText || savedImages.length > 0 ? '\n\n' : ''}`
+      materialRefs.length > 0
+        ? `${L('[引用资料]', '[Referenced Materials]')} ${materialRefs.map((r) => r.snippet).join(locale === 'en' ? '; ' : '；')}`
         : '';
     const imageBlock =
       savedImages.length > 0
         ? savedImages.map((img) => `![${img.name}](${img.url})`).join('\n')
         : '';
     const text = [
-      refPrefix ? refPrefix.trimEnd() : '',
+      todoPrefix,
+      refPrefix,
       rawText,
       imageBlock
     ]
@@ -3050,28 +3235,23 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const planToggle = activeThread && controlsEnabled && <button type="button" className="composer-plan-toggle"
     aria-pressed={activeThread.interactionMode==='plan'} disabled={hasRunningTurn||isPendingThreadId(activeThread.id)}
     title={L('先只读调研，批准方案后再执行','Research first; execute after approval')} onClick={()=>void togglePlan()}>Plan</button>;
-  const ownerStatus = currentOwner?.status ?? 'ready';
-  const ownerStatusClass =
-    ownerStatus === 'ready'
-      ? 'connected'
-      : ownerStatus === 'busy'
-        ? 'working'
-        : ownerStatus === 'auth_required'
-          ? 'waiting'
-          : 'offline';
-  const ownerStatusLabel =
-    ownerStatus === 'ready'
-      ? (currentOwner?.config.hubTransport === 'grok-webhook' ? L('按需投递', 'On demand') : L('在线', 'Online'))
-      : ownerStatus === 'busy'
-        ? L('执行中', 'Busy')
-        : ownerStatus === 'auth_required'
-          ? L('待授权', 'Needs auth')
-          : L('离线', 'Offline');
   const spaceThread = threads.find((t) => t.id === spaceThreadId) ?? null;
   const taskThreadId = taskDetail?.task.executionThreadId ?? taskDetail?.task.sourceThreadId;
   const spaceChatThread = viewMode === 'thread' ? activeThread
     : threads.find(thread => thread.id === taskThreadId) ?? sidebarMates.find(mate => mate.thread.id === taskThreadId)?.thread ?? spaceThread;
   const showRightSpace = spaceOpen && (viewMode === 'thread' || viewMode === 'task');
+  const isWideTwinLayout = !__DW_NATIVE_SHELL__ && !showRightSpace && commBodyWidth >= 1120;
+  const wingDeliverables = useMemo<WingDeliverableItem[]>(
+    () =>
+      spaceItems
+        .slice(0, 4)
+        .map((item) => ({
+          id: item.id,
+          kind: item.kind,
+          title: item.title
+        })),
+    [spaceItems]
+  );
   const activeRefs = activeThread ? draftRefsByThread[activeThread.id] || [] : [];
   const activeDraft = activeThread ? inputDrafts[activeThread.id] || '' : '';
 
@@ -3506,10 +3686,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       <aside id="workbench-sidebar" className="comm-sidebar">
         <div className="comm-brand">
           <div className="comm-brand-id">
-            <BrandLogo size={38} loop />
-            <strong>
-              DuolaWork<small>{t('brandSubtitle')}</small>
-            </strong>
+            <BrandLogo size={34} loop />
+            <strong>DuolaWork</strong>
           </div>
         </div>
 
@@ -3550,7 +3728,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
             onClick={() => setSidebarFilter('all')}
           >
             <span>{L('全部', 'All')}</span>
-            <span className="pill-num">{visibleThreads.length}</span>
+            {visibleThreads.length > 0 && <span className="pill-num">{visibleThreads.length}</span>}
           </button>
           <button
             type="button"
@@ -3560,7 +3738,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
             onClick={() => setSidebarFilter('running')}
           >
             <span>{L('进行中', 'Active')}</span>
-            <span className={`pill-num ${runningCount > 0 ? 'is-run' : ''}`}>{runningCount}</span>
+            {runningCount > 0 && <span className="pill-num is-run">{runningCount}</span>}
           </button>
           <button
             type="button"
@@ -3570,7 +3748,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
             onClick={() => setSidebarFilter('waiting')}
           >
             <span>{L('待确认', 'Approval')}</span>
-            <span className={`pill-num ${waitingCount > 0 ? 'is-wait' : ''}`}>{waitingCount}</span>
+            {waitingCount > 0 && <span className="pill-num is-wait">{waitingCount}</span>}
           </button>
         </div>
 
@@ -3869,82 +4047,46 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           </React.Suspense>
         ) : viewMode === 'thread' && activeThread ? (
           <>
-            {mainThread && !isPendingThreadId(activeThread.id) && (
-              <MateTabBar
-                mainThread={mainThread}
-                mates={familyMates}
-                activeThreadId={activeThread.id}
-                creatingMate={Boolean(creatingMateFor)}
-                allExistingShortIds={allExistingShortIds}
-                onSelect={id => handleSelectExistingThread(id, mainThread.id)}
-                onCreateMate={input => handleCreateMate(mainThread.id, input)}
-                onUpdateMate={handleUpdateMate}
-              />
-            )}
             <header className="comm-header">
-              <div className={__DW_NATIVE_SHELL__ ? 'phone-conversation-header' : undefined}>
+              <div className={__DW_NATIVE_SHELL__ ? 'phone-conversation-header' : 'comm-header-main'}>
                 {mobileNavigation}
-                {!__DW_NATIVE_SHELL__ && <AgentAvatar
-                  small
-                  name={currentOwner?.name || activeThread.activeOwnerMemberId}
-                  platformId={currentOwner?.platformId}
-                />}
-                <div className={__DW_NATIVE_SHELL__ ? 'phone-conversation-identity' : undefined}>
-                  {editingThreadTitle ? (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void handleSaveThreadTitle();
-                      }}
-                    >
-                      <input
-                        type="text"
-                        value={threadTitleDraft}
-                        onChange={(e) => setThreadTitleDraft(e.target.value)}
-                        onBlur={() => void handleSaveThreadTitle()}
-                        autoFocus
-                        className="dw-input"
-                        style={{ height: 30, width: 260, fontSize: 15, fontWeight: 600 }}
-                      />
-                    </form>
-                  ) : (
-                    <div className="flex items-center gap-1.5">
-                      {__DW_NATIVE_SHELL__ ? (
-                        <h1
-                          onClick={() => {
-                            setThreadTitleDraft(activeThread.title);
-                            setEditingThreadTitle(true);
-                          }}
-                        >
-                          {activeThread.title}
-                        </h1>
-                      ) : (
-                        <>
-                          <h1>{activeThread.title}</h1>
-                          {activeThread.shortId && (
-                            <code
-                              className="thread-id-pill"
-                              title={L('唯一短 ID，可在任意对话中通过该 ID 直接引用或发消息', 'Unique short ID for cross-thread messaging')}
-                            >
-                              {activeThread.shortId}
-                            </code>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setThreadTitleDraft(activeThread.title);
-                              setEditingThreadTitle(true);
-                            }}
-                            className="p-1 opacity-55 hover:opacity-100"
-                            aria-label={L('重命名对话', 'Rename thread')}
-                          >
-                            <Pencil size={12} />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                  {__DW_NATIVE_SHELL__ ? (
+                {!__DW_NATIVE_SHELL__ && (
+                  <AgentAvatar
+                    small
+                    name={currentOwner?.name || activeThread.activeOwnerMemberId}
+                    platformId={currentOwner?.platformId}
+                    status={currentOwner?.status}
+                  />
+                )}
+                {__DW_NATIVE_SHELL__ ? (
+                  <div className="phone-conversation-identity">
+                    {editingThreadTitle ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleSaveThreadTitle();
+                        }}
+                      >
+                        <input
+                          type="text"
+                          value={threadTitleDraft}
+                          onChange={(e) => setThreadTitleDraft(e.target.value)}
+                          onBlur={() => void handleSaveThreadTitle()}
+                          autoFocus
+                          className="dw-input"
+                          style={{ height: 30, width: 220, fontSize: 15, fontWeight: 600 }}
+                        />
+                      </form>
+                    ) : (
+                      <h1
+                        onClick={() => {
+                          setThreadTitleDraft(activeThread.title);
+                          setEditingThreadTitle(true);
+                        }}
+                      >
+                        {activeThread.title}
+                      </h1>
+                    )}
                     <p className="phone-header-subtitle">
                       {[
                         activeThread.shortId || '',
@@ -3952,67 +4094,144 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         props.mobileWorkbenchName || currentOwner?.name || ''
                       ].filter(Boolean).join(' · ')}
                     </p>
-                  ) : <p className="flex items-center gap-2">
-                    <span>{currentOwner?.name || activeThread.activeOwnerMemberId}</span>
-                    <span className={`inline-availability ${ownerStatusClass}`}>
-                      {ownerStatusLabel}
-                    </span>
-                    {showWorkspaceBinding && (
-                      <button
-                        type="button"
-                        onClick={() => void handleChooseThreadWorkspace()}
-                        className="inline-flex items-center gap-1 hover:underline truncate max-w-[260px]"
-                        title={activeThread.workspacePath || t('bindWorkspace')}
-                      >
-                        <FolderOpen size={11} />
-                        <span className="truncate">
-                          {activeThread.workspacePath ? activeThread.workspacePath : t('bindWorkspace')}
-                        </span>
-                      </button>
+                    {activeThread.workspacePath && !isPendingThreadId(activeThread.id) && (
+                      <React.Suspense fallback={null}>
+                        <ThreadProjectBar
+                          key={activeThread.id + ':' + activeThread.workspacePath}
+                          thread={activeThread}
+                          project={projects.find((project) => project.id === activeThread.projectId)}
+                          running={hasRunningTurn}
+                          onThread={updateDevelopmentThread}
+                          onPullRequest={(target) => {
+                            setPullRequestRequest(target);
+                            setSpaceTab('changes');
+                            setSpaceOpen(true);
+                          }}
+                        />
+                      </React.Suspense>
                     )}
-                  </p>}
-                  {activeThread.workspacePath && !isPendingThreadId(activeThread.id) && <React.Suspense fallback={null}>
-                    <ThreadProjectBar key={activeThread.id+':'+activeThread.workspacePath} thread={activeThread}
-                      project={projects.find(project=>project.id===activeThread.projectId)} running={hasRunningTurn}
-                      onThread={updateDevelopmentThread} onPullRequest={target=>{setPullRequestRequest(target);setSpaceTab('changes');setSpaceOpen(true);}}/>
-                  </React.Suspense>}
-                </div>
+                  </div>
+                ) : (
+                  <div className="comm-header-inline">
+                    {editingThreadTitle ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleSaveThreadTitle();
+                        }}
+                      >
+                        <input
+                          type="text"
+                          value={threadTitleDraft}
+                          onChange={(e) => setThreadTitleDraft(e.target.value)}
+                          onBlur={() => void handleSaveThreadTitle()}
+                          autoFocus
+                          className="dw-input"
+                          style={{ height: 28, width: 240, fontSize: 14, fontWeight: 600 }}
+                        />
+                      </form>
+                    ) : (
+                      <div className="comm-header-title-wrap">
+                        <h1
+                          title={L('点击重命名对话', 'Click to rename')}
+                          onClick={() => {
+                            setThreadTitleDraft(activeThread.title);
+                            setEditingThreadTitle(true);
+                          }}
+                        >
+                          {activeThread.title}
+                        </h1>
+                        {activeThread.shortId && (
+                          <code
+                            className="thread-id-pill"
+                            title={L('唯一短 ID，可在任意对话中通过该 ID 直接引用或发消息', 'Unique short ID for cross-thread messaging')}
+                          >
+                            {activeThread.shortId}
+                          </code>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setThreadTitleDraft(activeThread.title);
+                            setEditingThreadTitle(true);
+                          }}
+                          className="comm-rename-btn"
+                          aria-label={L('重命名对话', 'Rename thread')}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      </div>
+                    )}
+                    {showWorkspaceBinding && (
+                      <>
+                        <span className="comm-header-sep" aria-hidden="true">/</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleChooseThreadWorkspace()}
+                          className="comm-workspace-btn"
+                          title={activeThread.workspacePath || t('bindWorkspace')}
+                        >
+                          <FolderOpen size={12} />
+                          <span>
+                            {activeThread.workspacePath
+                              ? activeThread.workspacePath.split(/[/\\]/).filter(Boolean).at(-1) || activeThread.workspacePath
+                              : t('bindWorkspace')}
+                          </span>
+                        </button>
+                      </>
+                    )}
+                    {activeThread.workspacePath && !isPendingThreadId(activeThread.id) && (
+                      <React.Suspense fallback={null}>
+                        <ThreadProjectBar
+                          key={activeThread.id + ':' + activeThread.workspacePath}
+                          thread={activeThread}
+                          project={projects.find((project) => project.id === activeThread.projectId)}
+                          running={hasRunningTurn}
+                          onThread={updateDevelopmentThread}
+                          onPullRequest={(target) => {
+                            setPullRequestRequest(target);
+                            setSpaceTab('changes');
+                            setSpaceOpen(true);
+                          }}
+                        />
+                      </React.Suspense>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="comm-thread-actions">
-                {!isPendingThreadId(activeThread.id)&&<React.Suspense fallback={null}><DelegationPanel key={activeThread.id} thread={activeThread} members={members} onOpen={id=>{void loadBootstrap(true).then(()=>handleSelectExistingThread(id));}}/></React.Suspense>}
+                {!isPendingThreadId(activeThread.id) && (
+                  <React.Suspense fallback={null}>
+                    <DelegationPanel
+                      key={activeThread.id}
+                      thread={activeThread}
+                      members={members}
+                      onOpen={(id) => {
+                        void loadBootstrap(true).then(() => handleSelectExistingThread(id));
+                      }}
+                    />
+                  </React.Suspense>
+                )}
                 {__DW_NATIVE_SHELL__ && (
                   <NativeWorkspaceAction
                     thread={activeThread}
                     workspaceAvailable={isLocalCodingMember(currentOwner) && !isPendingThreadId(activeThread.id)}
                     disabled={switchingThreads.has(activeThread.id)}
-                    onWorkspace={workspace => {
-                      setThreads(previous => previous.map(thread => thread.id === mainThreadId ? { ...thread, ...workspace } : thread));
+                    onWorkspace={(workspace) => {
+                      setThreads((previous) => previous.map((thread) => (thread.id === mainThreadId ? { ...thread, ...workspace } : thread)));
                       void loadBootstrap(true);
                     }}
                   />
                 )}
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setNewTaskLeadId(activeThread.activeOwnerMemberId);
-                    setNewTaskThreadId('');
-                    setTaskModalOpen((v) => !v);
-                  }}
-                  className={__DW_NATIVE_SHELL__ ? "dw-btn dw-btn-ghost dw-btn-sm thread-assign" : "dw-btn dw-btn-ghost dw-btn-sm"} aria-label={t('assignTask')} title={t('assignTask')}
-                >
-                  <ListTodo size={15} />
-                  <span>{t('assignTask')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSpaceOpen(value => !value)}
+                  onClick={() => setSpaceOpen((value) => !value)}
                   className="dw-btn dw-btn-ghost dw-btn-icon"
                   aria-label={showRightSpace ? t('hideSpace') : t('expandSpace')}
                   title={showRightSpace ? t('hideSpace') : t('expandSpace')}
                 >
-                  {showRightSpace ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
+                  {showRightSpace ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
                 </button>
                 {__DW_NATIVE_SHELL__ && (
                   <button
@@ -4025,26 +4244,32 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     <Plus size={19} />
                   </button>
                 )}
-                {!isPendingThreadId(activeThreadId) && (
-                  <button
-                    type="button"
-                    className={`${__DW_NATIVE_SHELL__ ? 'dw-btn dw-btn-ghost dw-btn-sm thread-wake' : 'dw-btn dw-btn-ghost dw-btn-sm'}${activeThreadWatches.length > 0 ? ' has-active-watches' : ''}`}
-                    aria-expanded={wakeControlsOpen}
-                    aria-label={L('唤醒', 'Wake-ups')}
-                    title={activeThreadWatches.length > 0
-                      ? L(`唤醒（${activeThreadWatches.length} 项定时/监听生效中）`, `Wake-ups (${activeThreadWatches.length} active)`)
-                      : L('唤醒', 'Wake-ups')}
-                    onClick={() => setWakeControlsOpen(value => !value)}
-                  >
-                    <Clock size={15} />
-                    <span>{L('唤醒', 'Wake-ups')}</span>
-                    {activeThreadWatches.length > 0 && (
-                      <span className="wake-count-badge" aria-hidden="true">{activeThreadWatches.length}</span>
-                    )}
-                  </button>
-                )}
               </div>
             </header>
+
+            {mainThread && !isPendingThreadId(activeThread.id) && (__DW_NATIVE_SHELL__ || !isWideTwinLayout) && (
+              <MateTabBar
+                variant="compact"
+                mainThread={mainThread}
+                mates={familyMates}
+                members={members}
+                activeThreadId={activeThread.id}
+                creatingMate={Boolean(creatingMateFor)}
+                allExistingShortIds={allExistingShortIds}
+                onSelect={(id) => handleSelectExistingThread(id, mainThread.id)}
+                onCreateMate={(input) => handleCreateMate(mainThread.id, input)}
+                onUpdateMate={handleUpdateMate}
+              />
+            )}
+
+            {__DW_NATIVE_SHELL__ && !isPendingThreadId(activeThread.id) && (
+              <MobileHudStrip
+                watches={activeThreadWatches}
+                tasks={spaceTasks}
+                todos={activeFamilyTodos}
+                onClick={() => setMobileHudOpen(true)}
+              />
+            )}
 
             {editingWorkspace && (
               <form
@@ -4070,13 +4295,63 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               </form>
             )}
 
-            <div className="comm-body">
+            <div ref={commBodyRef} className="comm-body">
+              <div className={`comm-stage ${isWideTwinLayout ? 'has-twin-wings' : ''}`}>
+                {isWideTwinLayout && mainThread && !isPendingThreadId(activeThread.id) && (
+                  <aside className="comm-wing-left coss-scroll">
+                    <MateTabBar
+                      variant="wing"
+                      mainThread={mainThread}
+                      mates={familyMates}
+                      members={members}
+                      activeThreadId={activeThread.id}
+                      creatingMate={Boolean(creatingMateFor)}
+                      allExistingShortIds={allExistingShortIds}
+                      deliverables={wingDeliverables}
+                      onSelect={(id) => handleSelectExistingThread(id, mainThread.id)}
+                      onCreateMate={(input) => handleCreateMate(mainThread.id, input)}
+                      onUpdateMate={handleUpdateMate}
+                      onOpenDeliverable={(item) => {
+                        setSpaceTab(item.kind === 'document' ? 'documents' : 'resources');
+                        setSpaceSelection({ kind: item.kind, id: item.id });
+                        setSpaceOpen(true);
+                      }}
+                    />
+                  </aside>
+                )}
+
               <section className="conversation-column">
-                {wakeControlsOpen && <WorkMateControls key={activeThreadId}
-                  mainThreadId={mainThreadId} observerId={activeThreadId} members={members}
-                  onClose={() => setWakeControlsOpen(false)}
-                  onWatchesChange={setFamilyWatches}
-                  onSelectThread={id => handleSelectExistingThread(id, mainThreadId)} />}
+                {!__DW_NATIVE_SHELL__ && !isWideTwinLayout && !isPendingThreadId(activeThread.id) && (
+                  <div className="comm-hud-overlay">
+                    <ThreadStatusHud
+                      mode="capsule"
+                      mainThreadId={mainThreadId || activeThread.id}
+                      activeThreadId={activeThread.id}
+                      members={members}
+                      watches={familyWatches}
+                      tasks={spaceTasks}
+                      todos={activeFamilyTodos}
+                      collapsed={hudCollapsed}
+                      onToggleCollapsed={setHudCollapsed}
+                      popoverOpen={hudPopoverOpen}
+                      onPopoverOpenChange={setHudPopoverOpen}
+                      focusInputToken={hudFocusToken}
+                      onWatchesChange={setFamilyWatches}
+                      onCreateTodo={(title) => handleCreateTodo(title)}
+                      onToggleTodo={handleToggleTodo}
+                      onDeleteTodo={handleDeleteTodo}
+                      onQuoteTodo={handleQuoteTodo}
+                      onJumpTodoSource={handleJumpTodoSource}
+                      onAssignTask={() => {
+                        setNewTaskLeadId(activeThread.activeOwnerMemberId);
+                        setNewTaskThreadId('');
+                        setTaskModalOpen(true);
+                      }}
+                      onOpenTask={(task) => void openTaskInConversation(task.id, task.latestRun?.id)}
+                      onSelectThread={(id) => handleSelectExistingThread(id, mainThreadId)}
+                    />
+                  </div>
+                )}
                 {taskModalOpen && (
                   <div className="mx-7 mt-3" onClick={(e) => e.stopPropagation()}>
                     <Frame className="dw-inline-panel rounded-xl">
@@ -4519,7 +4794,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                           {lateReplies && m.handoffMeta && renderHandoffDivider(`${m.id}-handoff`, m.handoffMeta, lateReplies)}
                           <article
                             id={m.id} tabIndex={-1}
-                            className={`chat-message ${isRelay ? 'relay-message' : isUser ? 'owner-message' : ''}`}
+                            className={`chat-message ${isRelay ? 'relay-message' : isUser ? 'owner-message' : ''}${highlightedMsgId === m.id ? ' is-todo-source-highlight' : ''}`}
                           >
                           {!__DW_NATIVE_SHELL__ && <AgentAvatar
                             id={isRelay ? (relayMember?.id || relayMeta?.sourceMemberId || m.authorId) : isUser ? 'owner' : m.authorId}
@@ -4571,6 +4846,17 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                   { id: mainThreadId, title: L('主会话', 'Main conversation') },
                                   ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))
                                 ]} />
+                                {!isPendingThreadId(activeThread.id) && m.body.trim() && (
+                                  <button
+                                    type="button"
+                                    className="msg-todo-btn"
+                                    aria-label={L('记为待办', 'Save to Todo')}
+                                    title={L('将本条消息记为会话待办', 'Save message as thread todo')}
+                                    onClick={() => void handleCreateTodoFromMessage(m)}
+                                  >
+                                    + {L('记为待办', 'Todo')}
+                                  </button>
+                                )}
                                 {m.turnStatus === 'completed' && (!m.clarificationCard || m.clarificationCard.answeredAt) &&
                                   <button type="button" className="conversation-fork" title={L('从这里分叉', 'Fork from here')}
                                     aria-label={L('从这里分叉', 'Fork from here')} onClick={() => void forkAtMessage(m)}><GitFork size={13} /></button>}
@@ -4806,14 +5092,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 {controlsEnabled && Boolean(waitingForTurn || activeQueue?.items.length || activeApprovals?.approvals.length) &&
                   <React.Suspense fallback={null}><ConversationControls key={activeThread.id} threadId={activeThread.id} queue={activeQueue}
                     approvals={activeApprovals?.approvals ?? []} onRefresh={refreshConversationControls} /></React.Suspense>}
-                {controlsEnabled && activeThreadWatches.length > 0 && (
-                  <ActiveWatchStrip
-                    watches={activeThreadWatches}
-                    onOpenPanel={() => setWakeControlsOpen(true)}
-                    onCancelWatch={(id) => void handleQuickCancelWatch(id)}
-                    onJumpThread={(id) => handleSelectExistingThread(id, mainThreadId)}
-                  />
-                )}
                 <form className="chat-composer" onSubmit={handleSendMessage}>
                   {pendingNewThread && activeThread.id === pendingNewThread.tempId && (
                     <div
@@ -4877,10 +5155,31 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   {activeRefs.length > 0 && (
                     <div className="composer-references">
                       {activeRefs.map((ref) => {
-                        const RefIcon = ref.kind === 'link' ? Link2 : ref.kind === 'document' ? FileText : FolderOpen;
+                        const RefIcon =
+                          ref.kind === 'todo'
+                            ? CheckCircle2
+                            : ref.kind === 'link'
+                              ? Link2
+                              : ref.kind === 'document'
+                                ? FileText
+                                : FolderOpen;
                         return (
-                          <span key={`${ref.kind}:${ref.id}`} className="space-reference">
-                            <button type="button" onClick={() => setSpaceOpen(true)}>
+                          <span key={`${ref.kind}:${ref.id}`} className={`space-reference ${ref.kind === 'todo' ? 'is-todo-ref' : ''}`}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (ref.kind === 'todo') {
+                                  if (isWideTwinLayout) {
+                                    setHudCollapsed(false);
+                                    setHudFocusToken((v) => v + 1);
+                                  } else {
+                                    setHudPopoverOpen(true);
+                                  }
+                                } else {
+                                  setSpaceOpen(true);
+                                }
+                              }}
+                            >
                               <RefIcon size={11} />
                               <span>{ref.title}</span>
                               {ref.subLabel && <small>{ref.subLabel}</small>}
@@ -4904,63 +5203,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       })}
                     </div>
                   )}
-
-                  {!__DW_NATIVE_SHELL__ && <div className="composer-recipient">
-                    <MessageSquare size={13} />
-                    <span className="composer-recipient-label">
-                      {t('currentHandler', { name: currentOwner?.name || activeThread.activeOwnerMemberId })}
-                    </span>
-                    <ComposerQuota key={currentOwner?.id} member={currentOwner} revision={quotaRevision} />
-                    {controlsEnabled && <PermissionPicker value={activeThread.permissionMode ?? 'full_access'} member={currentOwner}
-                      onChange={mode => void setThreadPermission(activeThread.id, mode)} />}
-                    {planToggle}
-                  </div>}
-
-                  {!__DW_NATIVE_SHELL__ && members.length > 0 &&
-                    (() => {
-                      const collapsible = members.length > 7;
-                      let displayedMembers = members;
-                      if (collapsible && !showAllQuickMembers) {
-                        const activeIdx = members.findIndex(
-                          (m) => m.id === activeThread.activeOwnerMemberId
-                        );
-                        if (activeIdx >= 6) {
-                          displayedMembers = [...members.slice(0, 5), members[activeIdx]];
-                        } else {
-                          displayedMembers = members.slice(0, 6);
-                        }
-                      }
-                      return (
-                        <div className="composer-quick-mentions" role="group" aria-label={L('切换当前对接成员', 'Switch active member')}>
-                          {displayedMembers.map((m) => (
-                            <button
-                              key={m.id}
-                              type="button"
-                              disabled={switchingThreads.has(activeThread.id)}
-                              aria-pressed={m.id === activeThread.activeOwnerMemberId}
-                              onClick={() => void handleSwitchOwner(m.id)}
-                              title={L(`由 ${m.name} 接手当前对话`, `Hand off thread to ${m.name}`)}
-                            >
-                              <AgentAvatar small name={m.name} platformId={m.platformId} />
-                              <span>{m.name}</span>
-                            </button>
-                          ))}
-                          {collapsible && (
-                            <button
-                              type="button"
-                              className="quick-members-toggle"
-                              onClick={() => setShowAllQuickMembers((v) => !v)}
-                            >
-                              <span>{showAllQuickMembers ? L('收起', 'Collapse') : L(`全部 ${members.length} 位`, `All ${members.length}`)}</span>
-                              <ChevronDown
-                                size={11}
-                                style={showAllQuickMembers ? { transform: 'rotate(180deg)' } : undefined}
-                              />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })()}
 
                   {(draftImagesByThread[activeThread.id] || []).length > 0 && (
                     <div className="composer-image-strip" data-testid="composer-image-strip">
@@ -5151,14 +5393,14 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                 type="button"
                                 onClick={() => {
                                   setMobileToolsOpen(false);
-                                  setWakeControlsOpen(value => !value);
+                                  setMobileHudOpen(true);
                                 }}
                                 className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[14.5px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent"
                               >
                                 <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-foreground">
                                   <Clock size={16} />
                                 </span>
-                                <span className="min-w-0 flex-1">{L('唤醒', 'Wake-ups')}</span>
+                                <span className="min-w-0 flex-1">{L('会话状态与唤醒', 'Status & Wake-ups')}</span>
                                 <ChevronRight size={16} className="text-muted-foreground" />
                               </button>
                             )}
@@ -5166,7 +5408,60 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         </div>
                       </MobileSheet>
                     ) : (
-                      <div onClick={(e) => e.stopPropagation()}>
+                      <div className="composer-toolbar-left" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => setOwnerMenuOpen((o) => !o)}
+                          disabled={switchingThreads.has(activeThread.id)}
+                          className="composer-member-picker-btn"
+                          aria-label={L('切换当前对接成员', 'Switch active member')}
+                          aria-expanded={ownerMenuOpen}
+                          title={L('切换当前对接成员', 'Switch active member')}
+                        >
+                          <AgentAvatar
+                            small
+                            name={currentOwner?.name || activeThread.activeOwnerMemberId}
+                            platformId={currentOwner?.platformId}
+                            status={currentOwner?.status}
+                          />
+                          <span className="composer-member-picker-name">{currentOwner?.name || activeThread.activeOwnerMemberId}</span>
+                          <ChevronDown size={11} />
+                        </button>
+                        {ownerMenuOpen && (
+                          <div className="mention-picker" role="listbox" aria-label={L('选择对接成员', 'Select member')}>
+                            {members.map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                role="option"
+                                aria-selected={m.id === activeThread.activeOwnerMemberId}
+                                className={m.id === activeThread.activeOwnerMemberId ? 'is-selected' : ''}
+                                onClick={() => {
+                                  setOwnerMenuOpen(false);
+                                  void handleSwitchOwner(m.id);
+                                }}
+                              >
+                                <AgentAvatar small name={m.name} platformId={m.platformId} status={m.status} />
+                                <span className="mention-picker-name">{m.name}</span>
+                                {m.id === activeThread.activeOwnerMemberId && <Check size={12} className="mention-picker-check" />}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {switchingThreads.has(activeThread.id) ? (
+                          <small role="status">{L('正在切换成员…', 'Switching member…')}</small>
+                        ) : (
+                          !isPendingThreadId(activeThread.id) &&
+                          currentOwner &&
+                          ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(String(ownerDriver)) && (
+                            <ModelPicker
+                              key={activeThread.id + '/' + currentOwner.id}
+                              threadId={activeThread.id}
+                              memberId={currentOwner.id}
+                              perModel={ownerDriver === 'acp-stdio'}
+                            />
+                          )
+                        )}
                         <button
                           type="button"
                           disabled={uploadingChatImages}
@@ -5175,7 +5470,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                           aria-label={L('发送图片', 'Attach image')}
                           title={uploadingChatImages ? L('图片上传中…', 'Uploading images…') : L('添加图片到对话', 'Attach image to thread')}
                         >
-                          <ImagePlus size={16} />
+                          <ImagePlus size={15} />
                         </button>
                         <button
                           type="button"
@@ -5184,16 +5479,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                           aria-label={L('上传文件到协作空间', 'Upload file to Collaboration Space')}
                           title={L('上传任意格式文件到资料区', 'Upload file to Materials')}
                         >
-                          <Paperclip size={16} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setOwnerMenuOpen((o) => !o)}
-                          className="dw-btn dw-btn-ghost dw-btn-icon"
-                          aria-label={L('切换对接成员', 'Switch member')}
-                          title={L('切换成员', 'Switch member')}
-                        >
-                          <AtSign size={16} />
+                          <Paperclip size={15} />
                         </button>
                         <button
                           type="button"
@@ -5205,28 +5491,25 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                           aria-label={L('打开协作资料', 'Open Collaboration Materials')}
                           title={L('打开协作资料', 'Open Collaboration Materials')}
                         >
-                          <FileText size={16} />
+                          <FileText size={15} />
                         </button>
-                        {ownerMenuOpen && (
-                          <div className="mention-picker" aria-label={L('选择对接成员', 'Select member')}>
-                            {members.map((m) => (
-                              <button key={m.id} type="button" onClick={() => void handleSwitchOwner(m.id)}>
-                                <AgentAvatar small name={m.name} platformId={m.platformId} />
-                                <span>
-                                  {m.name}
-                                  {m.id === activeThread.activeOwnerMemberId && <small>{L('当前负责人', 'Current lead')}</small>}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {switchingThreads.has(activeThread.id) ? <small role="status">{L('正在切换成员…', 'Switching member…')}</small> : !isPendingThreadId(activeThread.id) && currentOwner && ['codex-app-server','acp-stdio','claude-cli'].includes(String(ownerDriver)) &&
-                          <ModelPicker key={activeThread.id+'/'+currentOwner.id} threadId={activeThread.id} memberId={currentOwner.id} perModel={ownerDriver==='acp-stdio'}/>}
-                        <small>{L('Enter 发送 · Shift + Enter 换行', 'Enter to send · Shift + Enter for new line')}</small>
                       </div>
                     )}
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="composer-toolbar-right">
+                      {!__DW_NATIVE_SHELL__ && (
+                        <>
+                          <ComposerQuota key={currentOwner?.id} member={currentOwner} revision={quotaRevision} />
+                          {controlsEnabled && (
+                            <PermissionPicker
+                              value={activeThread.permissionMode ?? 'full_access'}
+                              member={currentOwner}
+                              onChange={(mode) => void setThreadPermission(activeThread.id, mode)}
+                            />
+                          )}
+                          {planToggle}
+                        </>
+                      )}
                       {__DW_NATIVE_SHELL__ && planToggle}
                       {__DW_NATIVE_SHELL__ && (
                         <NativeComposerPicker
@@ -5281,11 +5564,89 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   </div>
                 </form>
 
-                {!__DW_NATIVE_SHELL__ && <footer className="chat-bottom-note">
-                  <span>{streamDisconnected ? L('正在重新连接', 'Reconnecting') : cloudMode ? L('云端工作区已同步', 'Cloud workspace synced') : L('本机工作区已同步', 'Local workspace synced')}</span>
-                  <span>{L('原生 Agent 协同执行', 'Native multi-agent execution')}</span>
-                </footer>}
+                {!__DW_NATIVE_SHELL__ && streamDisconnected && (
+                  <footer className="chat-bottom-note">
+                    <span>{L('正在重新连接…', 'Reconnecting…')}</span>
+                  </footer>
+                )}
               </section>
+
+                {isWideTwinLayout && !isPendingThreadId(activeThread.id) && (
+                  <aside className="comm-wing-right coss-scroll">
+                    <ThreadStatusHud
+                      mode="wing"
+                      mainThreadId={mainThreadId || activeThread.id}
+                      activeThreadId={activeThread.id}
+                      members={members}
+                      watches={familyWatches}
+                      tasks={spaceTasks}
+                      todos={activeFamilyTodos}
+                      collapsed={hudCollapsed}
+                      onToggleCollapsed={setHudCollapsed}
+                      popoverOpen={hudPopoverOpen}
+                      onPopoverOpenChange={setHudPopoverOpen}
+                      focusInputToken={hudFocusToken}
+                      onWatchesChange={setFamilyWatches}
+                      onCreateTodo={(title) => handleCreateTodo(title)}
+                      onToggleTodo={handleToggleTodo}
+                      onDeleteTodo={handleDeleteTodo}
+                      onQuoteTodo={handleQuoteTodo}
+                      onJumpTodoSource={handleJumpTodoSource}
+                      onAssignTask={() => {
+                        setNewTaskLeadId(activeThread.activeOwnerMemberId);
+                        setNewTaskThreadId('');
+                        setTaskModalOpen(true);
+                      }}
+                      onOpenTask={(task) => void openTaskInConversation(task.id, task.latestRun?.id)}
+                      onSelectThread={(id) => handleSelectExistingThread(id, mainThreadId)}
+                    />
+                  </aside>
+                )}
+              </div>
+
+              {__DW_NATIVE_SHELL__ && !isPendingThreadId(activeThread.id) && (
+                <MobileSheet
+                  open={mobileHudOpen}
+                  onOpenChange={setMobileHudOpen}
+                  title={L('会话状态', 'Session Status')}
+                  closeLabel={L('关闭会话状态', 'Close session status')}
+                >
+                  <ThreadStatusHud
+                    mode="sheet"
+                    mainThreadId={mainThreadId || activeThread.id}
+                    activeThreadId={activeThread.id}
+                    members={members}
+                    watches={familyWatches}
+                    tasks={spaceTasks}
+                    todos={activeFamilyTodos}
+                    collapsed={false}
+                    onToggleCollapsed={setHudCollapsed}
+                    popoverOpen={false}
+                    onPopoverOpenChange={setHudPopoverOpen}
+                    focusInputToken={hudFocusToken}
+                    onWatchesChange={setFamilyWatches}
+                    onCreateTodo={(title) => handleCreateTodo(title)}
+                    onToggleTodo={handleToggleTodo}
+                    onDeleteTodo={handleDeleteTodo}
+                    onQuoteTodo={handleQuoteTodo}
+                    onJumpTodoSource={handleJumpTodoSource}
+                    onAssignTask={() => {
+                      setMobileHudOpen(false);
+                      setNewTaskLeadId(activeThread.activeOwnerMemberId);
+                      setNewTaskThreadId('');
+                      setTaskModalOpen(true);
+                    }}
+                    onOpenTask={(task) => {
+                      setMobileHudOpen(false);
+                      void openTaskInConversation(task.id, task.latestRun?.id);
+                    }}
+                    onSelectThread={(id) => {
+                      setMobileHudOpen(false);
+                      handleSelectExistingThread(id, mainThreadId);
+                    }}
+                  />
+                </MobileSheet>
+              )}
 
               {showRightSpace && <ColumnDivider side="space" />}
               {renderRightSpace()}

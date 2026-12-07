@@ -477,6 +477,41 @@ export class WorkMateEngine {
     this.changed(row.observer_thread_id);
   }
 
+  /** Enqueues an immediate inspection turn for an active watch and resets its next interval timer. */
+  public checkWatchNow(threadId: string, id: string): WorkMateFlowRecord {
+    const now = Date.now();
+    this.bindPendingWatches(now);
+    const row = this.db.sqlite.prepare('SELECT * FROM v2_workmate_watches WHERE id = ?').get(id) as unknown as WatchRow | undefined;
+    if (!row) throw Object.assign(new Error('唤醒安排不存在'), { statusCode: 404 });
+    this.assertFamily(threadId, row.observer_thread_id);
+    if (row.status !== 'active') throw Object.assign(new Error('唤醒安排已结束或取消'), { statusCode: 409 });
+    const target = this.target(row.target_message_id, row.target_run_id);
+    if (!target) throw Object.assign(new Error('等待目标开始下一轮后方可检查'), { statusCode: 409 });
+
+    const snapshot = this.snapshot(target);
+    const mate = this.threads.getThread(row.observer_thread_id);
+    const observer = mate ? this.db.getMember(mate.activeOwnerMemberId) : null;
+    const body = this.watchBody(row, snapshot, false, observer);
+    const nextCheckAt = row.interval_seconds ? now + row.interval_seconds * 1000 : row.next_check_at;
+
+    const flow = this.db.inTransaction(() => {
+      this.db.sqlite.prepare('UPDATE v2_workmate_watches SET next_check_at = ?, last_revision = ? WHERE id = ?')
+        .run(nextCheckAt, snapshot.revision, row.id);
+      return this.send({
+        sourceThreadId: target.threadId,
+        targetThreadId: row.observer_thread_id,
+        eventId: `${row.id}:manual:${now}:${randomUUID().slice(0, 6)}`,
+        kind: 'check',
+        watchId: row.id,
+        memberId: observer?.id,
+        body
+      });
+    });
+    this.changed(row.observer_thread_id);
+    this.kick();
+    return flow;
+  }
+
   private bindPendingWatches(now: number) {
     const pending = this.db.sqlite.prepare(`
       SELECT * FROM v2_workmate_watches WHERE status = 'active' AND target_thread_id IS NOT NULL

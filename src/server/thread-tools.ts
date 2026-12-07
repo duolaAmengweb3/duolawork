@@ -7,6 +7,7 @@ import { listProjects } from './projects.js';
 import type { ThreadEngine } from './threads.js';
 import type { ThreadSearch } from './thread-search.js';
 import type { Delegations } from './delegations.js';
+import type { ThreadTodosStore } from './thread-todos.js';
 
 const str = { type: 'string' }, integer = { type: 'integer' }, bool = { type: 'boolean' };
 const definitions: [string, string, Record<string, unknown>, string[]?][] = [
@@ -35,11 +36,20 @@ const definitions: [string, string, Record<string, unknown>, string[]?][] = [
   }, ['threadId', 'body']],
   ['thread_transfer', '分叉历史，或将当前会话的结果汇总回目标会话。merge_back 转移上下文，代码合并需另行审查。', {
     action: { type: 'string', enum: ['fork', 'merge_back'] }, threadId: str, messageId: str, title: str, summary: str, clientRequestId: str
+  }, ['action']],
+  ['thread_todo_list', '查看当前会话家族共享的轻量待办列表（主会话与全部 Mate 共享）。', {
+    includeDone: bool
+  }],
+  ['thread_todo_manage', '新增、完成、恢复或删除当前会话的轻量待办/暂存备忘（不用于正式派单）。', {
+    action: { type: 'string', enum: ['add', 'complete', 'reopen', 'delete'] },
+    title: str,
+    todoId: str,
+    sourceMessageId: str
   }, ['action']]
 ];
 
 export const THREAD_READ_NAMES = new Set([
-  'orchestrator_capabilities', 'task_status', 'thread_list', 'thread_search', 'thread_read', 'submit_output'
+  'orchestrator_capabilities', 'task_status', 'thread_list', 'thread_search', 'thread_read', 'submit_output', 'thread_todo_list'
 ]);
 export const THREAD_ORCHESTRATION_NAMES = new Set(definitions.map(([name]) => name));
 export const THREAD_ORCHESTRATION_TOOLS: DynamicToolDefinition[] = definitions.map(([name, description, properties, required]) => ({
@@ -59,6 +69,7 @@ type ReplyBackRow = {
 export class ThreadTools {
   private closed = false;
   private readonly unsubscribe: () => void;
+  public threadTodos?: ThreadTodosStore;
 
   constructor(
     private readonly db: DuolaWorkDatabase,
@@ -412,6 +423,84 @@ export class ThreadTools {
       const source = this.threads.getThread(threadId)!;
       const key = typeof args.clientRequestId === 'string' ? args.clientRequestId : 'merge-back:' + createHash('sha256').update(threadId + targetId + summary).digest('hex');
       return this.delegations.send(threadId, targetId, '来自会话「' + source.title + '」的汇总：\n' + summary.slice(0, 48000) + '\n工作树：' + (source.workspacePath ?? '未绑定') + '\n分支：' + (source.branchName ?? '无'), key);
+    }
+
+    if (name === 'thread_todo_list') {
+      if (!this.threadTodos) throw new Error('待办服务暂未初始化');
+      const mainThreadId = this.familyMainId(threadId);
+      const all = this.threadTodos.list(threadId, { includeDone: true });
+      const includeDone = args.includeDone === true;
+      const openCount = all.filter(item => item.status === 'open').length;
+      const doneCount = all.filter(item => item.status === 'done').length;
+      return {
+        mainThreadId,
+        openCount,
+        doneCount,
+        todos: includeDone ? all : all.filter(item => item.status === 'open')
+      };
+    }
+
+    if (name === 'thread_todo_manage') {
+      if (!this.threadTodos) throw new Error('待办服务暂未初始化');
+      const action = String(args.action || '');
+      const mainThreadId = this.familyMainId(threadId);
+      if (action === 'add') {
+        const title = typeof args.title === 'string' ? args.title.trim() : '';
+        if (!title) throw new Error('新增待办时请提供 title');
+        let sourceMessageId = typeof args.sourceMessageId === 'string' && args.sourceMessageId.trim()
+          ? args.sourceMessageId.trim()
+          : undefined;
+        if (!sourceMessageId) {
+          const latestUser = this.db.sqlite.prepare(
+            "SELECT id FROM v2_thread_messages WHERE thread_id = ? AND author_kind = 'user' ORDER BY seq DESC LIMIT 1"
+          ).get(threadId) as { id: string } | undefined;
+          sourceMessageId = latestUser?.id;
+        }
+        const todo = this.threadTodos.create(threadId, {
+          title,
+          sourceThreadId: threadId,
+          sourceMessageId,
+          createdBy: 'agent'
+        });
+        const all = this.threadTodos.list(threadId, { includeDone: true });
+        return {
+          ok: true,
+          mainThreadId,
+          todo,
+          openCount: all.filter(item => item.status === 'open').length,
+          doneCount: all.filter(item => item.status === 'done').length,
+          todos: all
+        };
+      }
+      const todoId = typeof args.todoId === 'string' ? args.todoId.trim() : '';
+      if (!todoId) throw new Error('请提供要操作的 todoId');
+      if (action === 'complete' || action === 'reopen') {
+        const todo = this.threadTodos.update(threadId, todoId, { status: action === 'complete' ? 'done' : 'open' });
+        if (!todo) throw new Error('待办不存在或不属于当前会话');
+        const all = this.threadTodos.list(threadId, { includeDone: true });
+        return {
+          ok: true,
+          mainThreadId,
+          todo,
+          openCount: all.filter(item => item.status === 'open').length,
+          doneCount: all.filter(item => item.status === 'done').length,
+          todos: all
+        };
+      }
+      if (action === 'delete') {
+        const deleted = this.threadTodos.remove(threadId, todoId);
+        if (!deleted) throw new Error('待办不存在或不属于当前会话');
+        const all = this.threadTodos.list(threadId, { includeDone: true });
+        return {
+          ok: true,
+          deleted: true,
+          mainThreadId,
+          openCount: all.filter(item => item.status === 'open').length,
+          doneCount: all.filter(item => item.status === 'done').length,
+          todos: all
+        };
+      }
+      throw new Error('不支持的待办操作');
     }
 
     throw new Error('不支持的会话操作');

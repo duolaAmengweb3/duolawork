@@ -104,7 +104,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     const delayedOwner = new Promise<void>(resolve => {releaseSwitch = resolve;});
     await page.route('**/threads/*/owner', async route => {await delayedOwner; await route.continue();}, {times:1});
     await page.locator('.chat-composer textarea').fill('先保留这段草稿');
-    await page.getByTitle('由 Beta 接手当前对话', { exact: true }).click();
+    await page.locator('.composer-member-picker-btn').click();
+    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: 'Beta' }).click();
     try {
       await page.getByText('正在切换成员…',{exact:true}).waitFor();
       assert.equal(await picker.count(),0);
@@ -113,7 +114,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 
     await picker.filter({ hasText: /^模型$/ }).waitFor();
     await change('fixed');
-    await page.getByTitle('由 Alpha 接手当前对话', { exact: true }).click();
+    await page.locator('.composer-member-picker-btn').click();
+    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: 'Alpha' }).click();
     await picker.filter({ hasText: 'deep · 高' }).waitFor();
     await sidebar('工作二').click();
     await picker.filter({ hasText: /^模型$/ }).waitFor();

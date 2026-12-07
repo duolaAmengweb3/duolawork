@@ -63,8 +63,8 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     assert.equal(await page.getByRole('heading', { name: '双唤醒测试' }).count(), 0);
     assert.equal(await page.locator('.chat-composer').count(), 1);
     assert.equal(await mateTab.getAttribute('aria-current'), 'true');
-    await page.getByRole('button', { name: '唤醒', exact: true }).click();
-    const panel = page.getByRole('region', { name: '唤醒与投递' });
+    await page.locator('.comm-hud-overlay .hud-capsule, .comm-hud-overlay .hud-empty-trigger').click();
+    const panel = page.getByRole('region', { name: '会话状态' });
 
     const schedule = panel.getByRole('button', { name: '安排唤醒' });
     const save = panel.getByRole('button', { name: '保存本次唤醒' });
@@ -76,7 +76,7 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await panel.getByPlaceholder('检查或验收要求').fill('第一条只核对正文');
     await save.click();
     const first = active.getByRole('listitem').filter({ hasText: '第一条执行' });
-    await first.getByText(/下次检查/).waitFor();
+    await first.getByText(/剩/).waitFor();
 
     await schedule.click();
     await panel.getByRole('radio', { name: '第二条任务' }).check();
@@ -84,17 +84,20 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await save.click();
     const second = active.getByRole('listitem').filter({ hasText: '第二条任务' });
     await second.waitFor();
-    await first.getByRole('button', { name: '编辑' }).click();
+    await first.locator('button[aria-label^="编辑 "]').click();
     assert.equal(await panel.getByPlaceholder('检查或验收要求').inputValue(), '第一条只核对正文');
     assert.equal(app.workmates.watches(root.id).find(watch => watch.targetMessageId)?.intervalSeconds, 20);
-    await second.getByRole('button', { name: '取消唤醒' }).click();
+    await second.locator('button[aria-label^="取消唤醒 "]').click();
     await second.waitFor({ state: 'detached' });
     await first.waitFor();
 
     release();
     await main;
+    const flowsToggle = panel.getByRole('button', { name: /协作投递/ });
+    await flowsToggle.waitFor();
+    await flowsToggle.click();
     const results = panel.getByRole('list', { name: '协作投递状态' });
-    await results.getByRole('listitem').filter({ hasText: '完工验收' }).getByText('已完成', { exact: true }).waitFor();
+    await results.getByRole('listitem').filter({ hasText: '→' }).first().getByText('已完成', { exact: true }).waitFor();
     await page.locator('.conversation-column').getByText('确认交付正文符合要求。', { exact: true }).waitFor();
 
     const conflicts = page.getByRole('region', { name: '共享文件冲突' });
@@ -117,8 +120,15 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await page.getByRole('radio', { name: '我的复核 Mate', exact: true }).check();
     await page.getByRole('button', { name: '排队投递' }).click();
     await mateTab.click();
-    await page.getByRole('button', { name: '唤醒', exact: true }).click();
-    await results.getByRole('listitem').filter({ hasText: '协作转发' }).getByText('已完成', { exact: true }).waitFor();
+    await page.locator('.comm-hud-overlay .hud-capsule, .comm-hud-overlay .hud-empty-trigger').click();
+    if ((await results.count()) === 0) {
+      await panel.getByRole('button', { name: /协作投递/ }).click();
+    }
+    await page.waitForFunction(() => {
+      const rows = Array.from(document.querySelectorAll('[aria-label="协作投递状态"] li'));
+      return rows.filter(row => row.textContent?.includes('已完成')).length >= 2;
+    });
+    await panel.getByRole('button', { name: '关闭会话状态' }).click();
 
     const sharedSpace = page.getByRole('complementary', { name: '协作空间' });
     await sharedSpace.getByTestId('space-material-list').getByText('共享文档.md', { exact: true }).click();
@@ -138,12 +148,11 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await page.getByRole('dialog', { name: '新建 Mate' }).getByRole('button', { name: '创建', exact: true }).click();
     await page.getByRole('heading', { name: 'Mate 1', exact: true, level: 1 }).waitFor();
     assert.equal(await page.locator('.chat-composer').count(), 1);
-    const members = page.getByRole('group', { name: '切换当前对接成员' });
-    assert.equal(await members.getByRole('button', { name: '主流程成员', exact: true }).getAttribute('aria-pressed'), 'true');
-    const reviewer = members.getByRole('button', { name: '复核成员', exact: true });
-    await reviewer.click();
-    await page.waitForFunction(() => Array.from(document.querySelectorAll('.composer-quick-mentions button'))
-      .some(button => button.textContent?.trim() === '复核成员' && button.getAttribute('aria-pressed') === 'true'));
+    await page.locator('.composer-member-picker-btn').click();
+    const memberListbox = page.getByRole('listbox', { name: '选择对接成员' });
+    assert.equal(await memberListbox.getByRole('option', { name: /主流程成员/ }).getAttribute('aria-selected'), 'true');
+    await memberListbox.getByRole('option', { name: /复核成员/ }).click();
+    await page.waitForFunction(() => document.querySelector('.composer-member-picker-name')?.textContent?.trim() === '复核成员');
     assert.equal(app.threads.getThread(root.id)?.activeOwnerMemberId, '主流程成员');
     await page.getByRole('button', { name: '重命名对话' }).click();
     const titleInput = page.locator('.comm-header input.dw-input');
@@ -157,10 +166,10 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     assert.equal(await page.getByRole('radio', { name: '资料搭档', exact: true }).isChecked(), true);
 
     await page.locator('.channel-open-btn').filter({ hasText: '双唤醒测试' }).click();
-    await page.getByRole('button', { name: '唤醒', exact: true }).click();
+    await page.locator('.comm-hud-overlay .hud-capsule, .comm-hud-overlay .hud-empty-trigger').click();
     await panel.getByRole('button', { name: '安排唤醒', exact: true }).click();
     await panel.getByRole('radio', { name: '资料搭档下一轮', exact: true }).check();
-    await panel.getByRole('checkbox', { name: '提交开发节点时检查' }).check();
+    await panel.getByRole('checkbox', { name: '开发节点检查' }).check();
     await panel.getByRole('button', { name: '保存本次唤醒' }).click();
     await panel.getByRole('list', { name: '已安排的唤醒' }).getByText('资料搭档 · 下一轮', { exact: true }).waitFor();
     assert.ok(app.workmates.watches(root.id).some(watch => watch.observerThreadId === root.id && watch.checkpoints && watch.review));
@@ -506,7 +515,8 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
 
     // 7. Visual Context Handoff Divider + Expandable Inspector:
     //    Switch owner from Gemini2VPS -> Codex inside Thread B, verify pending divider -> preview -> send -> delivered inspector!
-    await page.locator('[aria-label="切换当前对接成员"] button:has-text("Codex")').click();
+    await page.locator('.composer-member-picker-btn').click();
+    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: /Codex/ }).click();
     await page.waitForSelector('text=上下文交接待处理');
     await page.getByRole('button', { name: /上下文交接待处理/ }).click();
     await page.waitForSelector('[aria-label="上下文交接详情"]');
@@ -732,16 +742,18 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await page.waitForSelector('.task-overview-state:has-text("等待定时触发")');
     assert.equal(await page.locator('.task-overview-state:has-text("等待定时触发")').count(), 3);
 
-    // 2. Switch to OfflineBot -> header shows '离线', failed send surfaces error toast!
-    await page.locator('[aria-label="切换当前对接成员"] button:has-text("OfflineBot")').click();
-    await page.waitForSelector('.inline-availability.offline:has-text("离线")');
+    // 2. Switch to OfflineBot -> header shows offline status indicator, failed send surfaces error toast!
+    await page.locator('.composer-member-picker-btn').click();
+    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: /OfflineBot/ }).click();
+    await page.waitForSelector('.comm-header-main .avatar-availability[data-status="offline"]');
     await page.locator('.chat-composer textarea').fill('触发离线报错');
     await page.getByRole('button', { name: '发送消息' }).click();
     await page.waitForSelector('.comm-toast:has-text("模拟离线节点不可达")');
 
     // 3. Switch to Codex, test concurrent per-thread sending without cross-thread lock or overwrite + Stop button
-    await page.locator('[aria-label="切换当前对接成员"] button:has-text("Codex")').click();
-    await page.waitForSelector('.comm-header .inline-availability.connected');
+    await page.locator('.composer-member-picker-btn').click();
+    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: /Codex/ }).click();
+    await page.waitForSelector('.comm-header-main .avatar-availability[data-status="ready"]');
     await page.locator('.chat-composer textarea').fill('TRIGGER_SLOW 请慢速处理');
     await page.getByRole('button', { name: '发送消息' }).click();
     await page.waitForSelector('button:has-text("停止")');
@@ -891,14 +903,16 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     await page.waitForSelector('.channel-resources button:has-text("GitHub 仓库")');
 
     // 6. AI-native Task Assignment: 1-input demand + once/scheduled toggle + Agent clarification when frequency missing + structured task creation -> Stop & Delete!
-    await page.getByRole('button', { name: '指派任务' }).first().click();
+    await page.locator('.comm-hud-overlay .hud-capsule, .comm-hud-overlay .hud-empty-trigger').click();
+    await page.getByRole('region', { name: '会话状态' }).getByRole('button', { name: '指派任务' }).click();
     await page.locator('.dw-inline-panel').getByRole('button', { name: '循环定时', exact: true }).click();
     await page.locator('.dw-inline-panel textarea').fill('追踪链上新项目动态');
     await page.getByRole('button', { name: '交给 Agent 立项' }).click();
     const taskConversation = page.locator('.conversation-column');
     await taskConversation.getByTestId('clarification-card').getByText(/请问希望多久自动执行一次？/).waitFor();
 
-    await page.getByRole('button', { name: '指派任务' }).first().click();
+    await page.locator('.comm-hud-overlay .hud-capsule, .comm-hud-overlay .hud-empty-trigger').click();
+    await page.getByRole('region', { name: '会话状态' }).getByRole('button', { name: '指派任务' }).click();
     await page.locator('.dw-inline-panel').getByRole('button', { name: '一次性', exact: true }).click();
     await page.locator('.dw-inline-panel textarea').fill('HOLD_STEP 测试派单校验');
     await page.getByRole('radio', { name: 'Mate（默认）', exact: true }).check();

@@ -347,25 +347,25 @@ test('Relay attribution distinguishes Mate messages from user bubbles, shows liv
     await sysDivider.getByRole('button', { name: '收起' }).click();
     assert.equal(await sysDivider.locator('.system-trigger-detail').count(), 0);
 
-    // Verify always-visible live watch strip above composer + header count badge EVEN WITH PANEL CLOSED
-    const liveStrip = page.locator('.watch-live-bar');
-    await liveStrip.waitFor();
-    await liveStrip.getByText('每 10 分钟').waitFor();
-    await liveStrip.getByText(/M16/).waitFor();
-    const wakeBtn = page.getByRole('button', { name: '唤醒', exact: true });
-    await wakeBtn.locator('.wake-count-badge', { hasText: '1' }).waitFor();
+    // Verify always-visible HUD capsule shows live watch indicator EVEN WITH BOARD CLOSED
+    const hudOverlay = page.locator('.comm-hud-overlay');
+    const hudCapsule = hudOverlay.locator('.hud-capsule');
+    await hudCapsule.waitFor();
+    await hudCapsule.locator('.hud-live-dot').waitFor();
 
-    // Open redesigned panel and inspect cards + structured flows + capture evidence screenshot
-    await wakeBtn.click();
-    const panel = page.getByRole('region', { name: '唤醒与投递' });
-    await panel.locator('.watch-card').first().waitFor();
-    await panel.locator('.watch-cadence-pill', { hasText: '每 10 分钟' }).waitFor();
-    await panel.locator('.flow-card').first().waitFor();
-    await panel.locator('.flow-dir-btn', { hasText: 'M16' }).first().waitFor();
+    // Open one-page HUD board and inspect watch card + structured deliveries + capture evidence screenshot
+    await hudCapsule.click();
+    const panel = page.getByRole('region', { name: '会话状态' });
+    await panel.locator('.hud-watch-item').first().waitFor();
+    await panel.locator('.hud-watch-meta', { hasText: '每 10 分钟' }).waitFor();
+    await panel.locator('.hud-watch-top', { hasText: 'M16' }).waitFor();
+    await panel.getByRole('button', { name: /协作投递/ }).click();
+    await panel.locator('.hud-flow-list .hud-flow-link', { hasText: 'M16' }).first().waitFor();
 
     await fs.mkdir(path.resolve('evidence/v2-final'), { recursive: true });
     await page.locator('.messages-scroll').evaluate(el => { el.scrollTop = el.scrollHeight; });
-    await page.screenshot({ path: path.resolve('evidence/v2-final/v404-timeline-clean.png') });
+    await page.screenshot({ path: path.resolve('evidence/v2-final/v410-timeline-clean.png') });
+    await panel.getByRole('button', { name: '关闭会话状态' }).click();
 
     // Start live turn on Mate (M16) in background while still viewing T16, then switch to M16 tab -> must immediately show live streamed commentary!
     const mateTurnPromise = app.threads.sendUserMessage({ threadId: mateThread.id, body: '开始排查 Compresso' });

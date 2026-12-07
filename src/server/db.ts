@@ -257,6 +257,23 @@ export class DuolaWorkDatabase {
         attempt_id TEXT NOT NULL, artifact_id TEXT NOT NULL REFERENCES v2_artifacts(id) ON DELETE CASCADE,
         version INTEGER NOT NULL, PRIMARY KEY(attempt_id,artifact_id)
       );
+
+      CREATE TABLE IF NOT EXISTS v2_thread_todos (
+        id TEXT PRIMARY KEY,
+        main_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
+        source_thread_id TEXT,
+        source_message_id TEXT,
+        source_label TEXT,
+        created_by TEXT NOT NULL DEFAULT 'user' CHECK (created_by IN ('user', 'agent')),
+        position REAL NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_thread_todos_main_status
+        ON v2_thread_todos(main_thread_id, status, position ASC, created_at DESC);
       CREATE TABLE IF NOT EXISTS v2_workmates (
         thread_id TEXT PRIMARY KEY REFERENCES v2_threads(id) ON DELETE CASCADE,
         main_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,

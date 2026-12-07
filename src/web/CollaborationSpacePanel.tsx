@@ -88,7 +88,7 @@ export interface SpaceTaskSummary extends TaskRecord {
 
 export interface SpaceReferenceChip {
   id: string;
-  kind: SpaceItemKind | 'workspace_file';
+  kind: SpaceItemKind | 'workspace_file' | 'todo';
   title: string;
   snippet: string;
   subLabel?: string;

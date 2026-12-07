@@ -93,9 +93,10 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     const captures = process.env.DUOLAWORK_QUOTA_CAPTURES;
     if (captures) {
       await fs.mkdir(captures, { recursive: true });
-      await page.locator('.composer-recipient').screenshot({ path: path.join(captures, 'composer-quota.png'), animations: 'disabled' });
+      await page.locator('.composer-toolbar-right').screenshot({ path: path.join(captures, 'composer-quota.png'), animations: 'disabled' });
     }
-    await page.getByRole('group', { name: '切换当前对接成员' }).getByTitle('由 Codex 接手当前对话').click();
+    await page.locator('.composer-member-picker-btn').click();
+    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: 'Codex' }).click();
     await composer.getByText('5h 71% · 周 35%', { exact: true }).waitFor();
     assert.match(await composer.getAttribute('title') ?? '', /Codex Extra\n15 小时 88%/);
     assert.match(await composer.getAttribute('title') ?? '', /后重置/);
@@ -103,7 +104,7 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     await composer.click();
     await refreshCodex;
     if (captures) {
-      await page.locator('.composer-recipient').screenshot({ path: path.join(captures, 'composer-codex-quota.png'), animations: 'disabled' });
+      await page.locator('.composer-toolbar-right').screenshot({ path: path.join(captures, 'composer-codex-quota.png'), animations: 'disabled' });
     }
 
     const widthHandle = page.getByRole('separator', { name: '协作空间宽度' });

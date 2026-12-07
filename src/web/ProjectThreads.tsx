@@ -118,7 +118,7 @@ export function ProjectThreads({
                     <FolderOpen size={13} className="project-group-folder" aria-hidden="true" />
                   )}
                   <span className="project-group-name">{project.id === 'default' ? L('通用对话', 'General') : project.title}</span>
-                  <span className="project-group-count">{rows.length}</span>
+                  {rows.length > 0 && <span className="project-group-count">{rows.length}</span>}
                 </button>
                 {project.workspaceRoot ? (
                   <Menu>

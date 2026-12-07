@@ -56,6 +56,7 @@ import { DevelopmentTools, DEVELOPMENT_TOOL_NAMES } from './development-tools.js
 import type { GitHubExecutor } from './github-cli.js';
 import { ProjectScripts } from './project-scripts.js';
 import { WorkMateEngine } from './workmates.js';
+import { ThreadTodosStore } from './thread-todos.js';
 import { listLocalWorkspaceDirectories } from './workspace-directories.js';
 import { EMPTY_TURN_REPLY, redactSecrets } from './drivers/types.js';
 import { DesktopNodeTunnels, desktopTunnelConfig } from './desktop-node-tunnels.js';
@@ -159,6 +160,7 @@ export class DuolaWorkApp {
   public readonly scheduler: TaskScheduler;
   public readonly space: SpaceStore;
   public readonly workmates: WorkMateEngine;
+  public readonly threadTodos: ThreadTodosStore;
   public readonly duolabase: DuolaBaseClient;
   private readonly staticWebDir: string | null;
   private readonly agentHubDir: string;
@@ -253,6 +255,18 @@ export class DuolaWorkApp {
     this.scheduler = new TaskScheduler(this.db, this.tasks);
     this.space = new SpaceStore(this.db, this.artifacts, options.filesDir, threadId => this.workmates.familyThreadIds(threadId));
     this.workmates = new WorkMateEngine(this.db, this.threads, this.space, this.tasks);
+    this.threadTodos = new ThreadTodosStore(
+      this.db,
+      threadId => this.workmates.mainThreadId(threadId),
+      (mainThreadId, todos) => {
+        this.threads.emit({
+          type: 'thread.todos_updated',
+          threadId: mainThreadId,
+          payload: { mainThreadId, todos }
+        });
+      }
+    );
+    this.threadTools.threadTodos = this.threadTodos;
     this.staticWebDir = options.staticWebDir ?? null;
     this.agentHubDir = options.agentHubDir ?? path.join(os.homedir(), '.config', 'agent-hub');
     this.autoImportAgentHub = options.autoImportAgentHub !== false;
@@ -2805,7 +2819,7 @@ export class DuolaWorkApp {
         return;
       }
 
-      const workMateMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/workmates(?:\/(flow|watch|file))?$/);
+      const workMateMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/workmates(?:\/(flow|watch\/check|watch|file))?$/);
       if (workMateMatch) {
         const threadId = decodeURIComponent(workMateMatch[1]);
         if (!this.threads.getThread(threadId)) return sendJson(res, 404, { error: '对话不存在' });
@@ -2855,6 +2869,10 @@ export class DuolaWorkApp {
                     mateInput: body.mateInput === true, kind: body.assignTask === true ? 'task' : 'message',
                     memberId: typeof body.memberId === 'string' ? body.memberId : undefined }));
             }
+            if (action === 'watch/check' && method === 'POST') {
+              const flow = this.workmates.checkWatchNow(threadId, String(body.id || ''));
+              return sendJson(res, 202, { ok: true, flow });
+            }
             if (action === 'watch' && method === 'POST') {
               const observerThreadId = typeof body.observerThreadId === 'string' ? body.observerThreadId
                 : typeof body.mateThreadId === 'string' ? body.mateThreadId : threadId;
@@ -2877,6 +2895,52 @@ export class DuolaWorkApp {
             }
           }
           return sendJson(res, 400, { error: '无效的 WorkMate 请求' });
+        } catch (error) {
+          const status = typeof (error as { statusCode?: unknown })?.statusCode === 'number'
+            ? (error as { statusCode: number }).statusCode
+            : 400;
+          return sendJson(res, status, { error: redactSecrets((error as Error).message) });
+        }
+      }
+
+      const todoMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/todos(?:\/([^/]+))?$/);
+      if (todoMatch) {
+        const rawThreadId = decodeURIComponent(todoMatch[1]);
+        const todoId = todoMatch[2] ? decodeURIComponent(todoMatch[2]) : null;
+        try {
+          const mainThreadId = this.threadTodos.resolveFamilyMainId(rawThreadId);
+          if (method === 'GET' && !todoId) {
+            const todos = this.threadTodos.list(rawThreadId, { includeDone: true });
+            return sendJson(res, 200, { mainThreadId, todos });
+          }
+          if (method === 'POST' && !todoId) {
+            const body = await readJsonBody(req);
+            const todo = this.threadTodos.create(rawThreadId, {
+              title: String(body.title || ''),
+              sourceThreadId: typeof body.sourceThreadId === 'string' ? body.sourceThreadId : undefined,
+              sourceMessageId: typeof body.sourceMessageId === 'string' ? body.sourceMessageId : undefined,
+              createdBy: body.createdBy === 'agent' ? 'agent' : 'user'
+            });
+            const todos = this.threadTodos.list(rawThreadId, { includeDone: true });
+            return sendJson(res, 201, { todo, todos });
+          }
+          if (method === 'PATCH' && todoId) {
+            const body = await readJsonBody(req);
+            const todo = this.threadTodos.update(rawThreadId, todoId, {
+              title: typeof body.title === 'string' ? body.title : undefined,
+              status: body.status === 'open' || body.status === 'done' ? body.status : undefined
+            });
+            if (!todo) return sendJson(res, 404, { error: '待办不存在' });
+            const todos = this.threadTodos.list(rawThreadId, { includeDone: true });
+            return sendJson(res, 200, { todo, todos });
+          }
+          if (method === 'DELETE' && todoId) {
+            const deleted = this.threadTodos.remove(rawThreadId, todoId);
+            if (!deleted) return sendJson(res, 404, { error: '待办不存在' });
+            const todos = this.threadTodos.list(rawThreadId, { includeDone: true });
+            return sendJson(res, 200, { deleted: true, todos });
+          }
+          return sendJson(res, 405, { error: '不支持的待办请求方式' });
         } catch (error) {
           const status = typeof (error as { statusCode?: unknown })?.statusCode === 'number'
             ? (error as { statusCode: number }).statusCode

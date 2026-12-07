@@ -890,3 +890,20 @@ export interface ProjectRecord {
   createdAt: string;
   updatedAt: string;
 }
+
+export type ThreadTodoStatus = 'open' | 'done';
+
+export interface ThreadTodoRecord {
+  id: string;
+  mainThreadId: string;
+  title: string;
+  status: ThreadTodoStatus;
+  sourceThreadId?: string | null;
+  sourceMessageId?: string | null;
+  sourceLabel?: string | null;
+  createdBy: 'user' | 'agent';
+  position: number;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number | null;
+}
