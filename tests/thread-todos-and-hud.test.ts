@@ -353,12 +353,18 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
       const hud = document.querySelector('.hud-board') as HTMLElement;
       const chatStream = document.querySelector('.conversation-column') as HTMLElement;
       const composer = document.querySelector('.chat-composer') as HTMLElement;
+      const toolbar = document.querySelector('.composer-toolbar') as HTMLElement;
+      const tbLeft = document.querySelector('.composer-toolbar-left') as HTMLElement;
+      const tbRight = document.querySelector('.composer-toolbar-right') as HTMLElement;
 
       const headerRect = header ? header.getBoundingClientRect() : null;
       const leftRect = wingLeft ? wingLeft.getBoundingClientRect() : null;
       const centerRect = chatStream ? chatStream.getBoundingClientRect() : null;
       const rightRect = wingRight ? wingRight.getBoundingClientRect() : null;
       const composerRect = composer ? composer.getBoundingClientRect() : null;
+      const toolbarRect = toolbar ? toolbar.getBoundingClientRect() : null;
+      const tbLeftRect = tbLeft ? tbLeft.getBoundingClientRect() : null;
+      const tbRightRect = tbRight ? tbRight.getBoundingClientRect() : null;
 
       return {
         headerHeight: headerRect ? headerRect.height : 0,
@@ -376,7 +382,13 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
           Boolean(leftRect && centerRect && leftRect.right > centerRect.left + 1) ||
           Boolean(rightRect && centerRect && rightRect.left < centerRect.right - 1),
         hasOverflow: document.documentElement.scrollWidth > window.innerWidth,
-        composerWidth: composerRect ? composerRect.width : 0
+        composerWidth: composerRect ? composerRect.width : 0,
+        composerHeight: composerRect ? composerRect.height : 0,
+        toolbarHeight: toolbarRect ? toolbarRect.height : 0,
+        toolbarSingleRow:
+          Boolean(tbLeftRect && tbRightRect) &&
+          Math.abs(tbLeftRect!.top - tbRightRect!.top) < 10 &&
+          tbLeftRect!.right <= tbRightRect!.left + 2
       };
     });
 
@@ -395,6 +407,9 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
     assert.ok(!checks.bodyText.includes('继续拆'), 'Anti-Drift #2: 继续拆 must NEVER appear');
     assert.equal(checks.overlaps, false, 'Twin Floating Widgets must not overlap chat column');
     assert.equal(checks.hasOverflow, false);
+    assert.equal(checks.toolbarSingleRow, true, 'Desktop composer bottom toolbar must stay on one compact row');
+    assert.ok(checks.toolbarHeight <= 36, `Expected single-row toolbar <= 36px, got ${checks.toolbarHeight}`);
+    assert.ok(checks.composerHeight <= 112, `Expected 2-row composer <= 112px, got ${checks.composerHeight}`);
     assert.notEqual(checks.sidebarBg, checks.mainBg, '2-tone palette: sidebar and main workspace must differ');
     assert.equal(checks.headerBg, checks.mainBg, '2-tone palette: header must match main workspace');
 

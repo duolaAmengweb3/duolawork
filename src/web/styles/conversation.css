@@ -832,7 +832,7 @@
   border: 1px solid var(--border);
   border-radius: 14px;
   margin: 8px 28px 14px;
-  padding: 8px 12px;
+  padding: 7px 10px 6px;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
   flex-shrink: 0;
   background: var(--card);
@@ -844,14 +844,14 @@
 .chat-composer textarea {
   border: 0;
   resize: vertical;
-  min-height: 54px;
+  min-height: 44px;
   max-height: 200px;
   outline: 0;
   width: 100%;
-  padding: 8px 6px;
+  padding: 4px 4px 6px;
   background: transparent;
   font-size: 13.5px;
-  line-height: 1.65;
+  line-height: 1.55;
   color: var(--foreground);
 }
 .chat-composer textarea::placeholder {
@@ -859,11 +859,12 @@
 }
 .composer-toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: space-between;
   align-items: center;
-  gap: 6px 8px;
-  padding: 2px 2px 1px;
+  gap: 6px;
+  padding: 2px 2px 0;
+  min-width: 0;
 }
 .composer-toolbar > div {
   display: flex;
@@ -874,30 +875,40 @@
 .composer-toolbar-left {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 2px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0;
+}
+.composer-toolbar-left > .dw-btn-icon {
+  flex: none;
+  width: 26px;
+  height: 26px;
 }
 .composer-toolbar-right {
   display: flex;
   align-items: center;
-  gap: 5px;
-  margin-left: auto;
-  flex: none;
+  flex-wrap: nowrap;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 .composer-member-picker-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 8px 0 5px;
-  border-radius: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px 0 4px;
+  border-radius: 7px;
   background: var(--muted);
   color: var(--foreground);
   font-size: 12px;
   font-weight: 500;
-  max-width: 170px;
+  max-width: 136px;
+}
+.composer-member-picker-btn > svg {
+  flex: none;
 }
 .composer-member-picker-btn:hover {
   background: color-mix(in srgb, var(--foreground) 8%, var(--muted));
@@ -1617,6 +1628,18 @@
     gap: 15px;
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+@media (max-width: 520px) {
+  .composer-toolbar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .composer-toolbar-left {
+    flex: 1 1 auto;
+  }
+  .composer-toolbar-right {
+    margin-left: auto;
   }
 }
 .sidebar-footer > button {

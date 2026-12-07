@@ -1826,8 +1826,8 @@ button.turn-tool-row { cursor: pointer; }
 .chat-task-route { color: var(--dw-muted, #66758d); font-size: 12px; }
 .task-outcome-question { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
 .task-outcome-question button { text-decoration: underline; text-underline-offset: 3px; }
-.inference-picker { position: relative; min-width: 0; }
-.composer-toolbar .inference-trigger { display: inline-flex; align-items: center; gap: 5px; width: auto; max-width: clamp(66px,16vw,182px); padding: 0 6px; border-radius: 6px; }
+.inference-picker { position: relative; min-width: 0; flex: 0 1 auto; max-width: 164px; }
+.composer-toolbar .inference-trigger { display: inline-flex; align-items: center; gap: 4px; width: auto; max-width: 100%; height: 26px; padding: 0 6px; border-radius: 6px; }
 .inference-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .inference-trigger svg { flex: none; }
 .inference-trigger:hover, .inference-trigger[aria-expanded=true] { background: var(--surface-hover, #8997b018); }
