@@ -952,13 +952,20 @@ html.dark {
 }
 .turn-activity {
   display: inline-flex;
-  align-items: baseline;
-  gap: 3px;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
   font-size: 12px;
   color: inherit;
   font-weight: 400;
 }
-.turn-activity-dots { display: inline-flex; gap: 2px; align-self: center; }
+.turn-activity-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.turn-activity-dots { display: inline-flex; gap: 2px; flex: none; }
 .turn-activity-dots i {
   width: 3px;
   height: 3px;

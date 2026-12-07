@@ -60,9 +60,12 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
   const { file } = await upload.json();
   first.auth.revokeSession(seed.session.id);
   const assetUrl = '/api/v2/space/files/' + file.id;
+  let finishMobileReply!: () => void;
+  const mobileReplyGate = new Promise<void>(resolve => { finishMobileReply = resolve; });
   first.registry.mockDriver.handlers.set('mobile-team', async input => {
     const marker = await fs.readFile(path.join(input.cwd, 'workspace-marker.txt'), 'utf8');
     await fs.writeFile(path.join(input.cwd, 'workspace-result.txt'), marker);
+    await mobileReplyGate;
     return { text: '移动端实时回传通过\n\n![回执图片](' + assetUrl + ')' };
   });
 
@@ -296,6 +299,16 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     simulatedOutage = false;
     assert.equal(await composer.inputValue(), '请验证手机端的实时对话');
     await page.getByRole('button', { name: '发送消息', exact: true }).click();
+    const processing = page.locator('.turn-activity').getByText('正在处理', { exact: true });
+    await processing.waitFor();
+    const centers = await page.locator('.chat-message').filter({ has: processing }).evaluate(el =>
+      ['.agent-avatar', 'header strong', '.turn-activity-label', '.turn-activity-dots'].map(selector => {
+        const box = el.querySelector(selector)!.getBoundingClientRect();
+        return box.y + box.height / 2;
+      }));
+    assert.ok(Math.max(...centers) - Math.min(...centers) <= 1, JSON.stringify(centers));
+    if (proof) await page.screenshot({path: path.join(proof, 'mobile-processing.png')});
+    finishMobileReply();
     await page.getByText('移动端实时回传通过', { exact: true }).waitFor().catch(async error => {
       if (process.env.DUOLAWORK_NATIVE_CAPTURES) await page.screenshot({path: path.join(process.env.DUOLAWORK_NATIVE_CAPTURES,'debug-chat.png')});
       console.error(JSON.stringify({ wire, problems, body: (await page.locator('body').innerText()).slice(-1900),
@@ -540,7 +553,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
       }), { cause: error });
     }
     assert.deepEqual(problems, []);
-  } finally { finishSubtask(); await browser.close(); }
+  } finally { finishSubtask(); finishMobileReply(); await browser.close(); }
 });
 
 test('390×844 mobile shell checks for updates, dismisses to nav pill across reloads, downloads APK, and supports manual check', { timeout: 45_000 }, async t => {

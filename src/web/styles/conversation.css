@@ -611,10 +611,28 @@
   margin-bottom: 6px;
   min-height: 20px;
 }
+/* Keep the author line aligned to the desktop avatar through the full turn. */
+.chat-message:not(.owner-message, .relay-message):has(> .agent-avatar) {
+  --message-avatar-size: 38px;
+}
+.chat-message:not(.owner-message, .relay-message) > .agent-avatar {
+  width: var(--message-avatar-size);
+  min-width: var(--message-avatar-size);
+  height: var(--message-avatar-size);
+}
+.chat-message:not(.owner-message, .relay-message):has(> .agent-avatar) > .message-content > header {
+  min-height: var(--message-avatar-size);
+}
 .message-content > header strong {
   font-weight: 600;
   font-size: 12px;
   color: var(--foreground);
+}
+.message-content > header:has(.turn-activity) > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .message-content time {
   color: var(--muted-foreground);

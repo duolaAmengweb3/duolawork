@@ -1005,7 +1005,7 @@ test('chat shows one animated status for the current turn, restores live phases 
     staticWebDir: path.join(projectRoot, 'dist/web'), autoImportAgentHub: false
   });
   const member = app.db.upsertMember({
-    id: 'progress-test', name: '测试成员', platformId: 'codex', driverKind: 'mock', location: 'local',
+    id: 'progress-test', name: 'Gemini2VPS', platformId: 'antigravity', driverKind: 'mock', location: 'local',
     capabilities: { supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: true, maxConcurrentRuns: 1 },
     status: 'ready', statusMessage: '', config: {}
   });
@@ -1032,6 +1032,21 @@ test('chat shows one animated status for the current turn, restores live phases 
     const shows = (label: string) => status.filter({ hasText: label }).waitFor();
     await shows('正在处理');
     assert.equal(await page.getByText('正在处理', {exact: true}).count(), 1);
+    const message = page.locator('.chat-message').filter({ has: status });
+    const checkActivityAlignment = () => message.evaluate(el => [
+      '.agent-avatar', 'header strong', '.turn-activity-label', '.turn-activity-dots'
+    ].map(selector => {
+      const box = el.querySelector(selector)!.getBoundingClientRect();
+      return box.y + box.height / 2;
+    }));
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const centers = await checkActivityAlignment();
+      assert.ok(Math.max(...centers) - Math.min(...centers) <= 1, JSON.stringify({ width, centers }));
+      const captures = process.env.DUOLAWORK_ACTIVITY_CAPTURES;
+      if (captures) await message.screenshot({path: path.join(captures, `processing-${width}.png`)});
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
     const dot = status.locator('i').first();
     assert.equal(await dot.evaluate(el => el.getAnimations()[0]?.playState), 'running');
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -1066,6 +1081,12 @@ test('chat shows one animated status for the current turn, restores live phases 
     await turn;
     await page.getByText('已完成测试', {exact:true}).waitFor();
     await page.getByText('已执行 23 项操作', {exact:true}).waitFor();
+    const settledCenters = await page.locator('.chat-message').filter({ hasText: '已完成测试' }).evaluate(el =>
+      ['.agent-avatar', 'header strong', 'header time'].map(selector => {
+        const box = el.querySelector(selector)!.getBoundingClientRect();
+        return box.y + box.height / 2;
+      }));
+    assert.ok(Math.max(...settledCenters) - Math.min(...settledCenters) <= 1);
     assert.equal(await status.count(), 0);
 
     // A dropped upstream request remains in recovery; the manual action checks its terminal state.
