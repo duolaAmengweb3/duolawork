@@ -143,6 +143,10 @@ node dist/node-runner/index.mjs
 
 </details>
 
+### 选择 VPS 工作目录
+
+在 VPS 的节点配置中开启 `allowWorkspaceBrowse`，并在 `allowedWorkspaceRoots` 填写项目根目录的绝对路径。节点空闲后重启执行进程。节点进程与所选 Agent 的执行账号都需要能访问项目目录。回到原会话顶部的「选择工作目录」，即可绑定 VPS 上的项目。
+
 ### 从旧版 Antigravity 桥接迁移
 
 使用同一个系统账号安装并验证 ACP 执行节点后，执行 `node dist/node-runner/index.mjs retire-legacy-hooks` 预览遗留 Hook。确认旧桥接已经停用，再加 `--apply` 清除 DuolaWork 安装的 Hook。执行节点会私下备份原配置，保留其余 Hook 和自定义技能。发现遗留 Hook 时，执行节点会在启动日志里提示迁移。

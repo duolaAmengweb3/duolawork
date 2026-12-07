@@ -6,7 +6,7 @@ import { Spinner } from './components/ui/spinner.js';
 import { useI18n } from './lib/i18n.js';
 import { MobileSheet } from './lib/mobile-sheet.js';
 
-type Directory = { path: string; home: string; parent: string | null; entries: { name: string; path: string }[] };
+type Directory = { path: string; home: string; roots?: string[]; parent: string | null; entries: { name: string; path: string }[] };
 export type Workspace = Pick<ThreadRecord, 'workspacePath' | 'workspaceNodeId'> & { threadId?: string };
 
 export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose }: {
@@ -92,6 +92,19 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
       }
     >
       <div className="space-y-3">
+        {directory?.roots && directory.roots.length > 1 && (
+          <label className="block space-y-1.5 text-[13px] text-muted-foreground">
+            <span>{L('项目根目录', 'Workspace root')}</span>
+            <select
+              className="h-10 w-full rounded-lg border border-border bg-card px-3 text-foreground"
+              value={directory.home}
+              disabled={dirLoading || savingDir}
+              onChange={event => navigateFolder(event.target.value)}
+            >
+              {directory.roots.map(root => <option key={root} value={root}>{root}</option>)}
+            </select>
+          </label>
+        )}
         <div className="rounded-xl bg-muted/75 px-3 py-2 font-mono text-[12px] leading-relaxed text-muted-foreground break-all">
           {directory?.path ?? L('选择运行当前成员的电脑上的文件夹。', 'Choose a folder on the computer running this member.')}
         </div>
@@ -120,7 +133,7 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
               onClick={() => navigateFolder(directory.home)}
             >
               <Home className="size-3.5" aria-hidden="true" />
-              <span>{L('主文件夹', 'Home folder')}</span>
+              <span>{L('根目录', 'Root folder')}</span>
             </Button>
           </div>
         )}

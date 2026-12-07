@@ -3165,7 +3165,7 @@ export class DuolaWorkApp {
         const workspaceThread = thread.workspacePath ? thread
           : this.threads.getThread(this.workmates.mainThreadId(thread.id)) ?? thread;
         const body = method === 'PUT' ? await readJsonBody(req, 16 * 1024) : null;
-        if (method === 'PUT' && (!body || typeof body.path !== 'string' || body.memberId !== member.id)) {
+        if (method === 'PUT' && (!body || typeof body.path !== 'string' || !body.path.trim() || body.memberId !== member.id)) {
           return sendJson(res, 400, { message: '会话的当前成员或目录已变化，请重新选择' });
         }
         const requested = body ? String(body.path) : url.searchParams.get('path');
@@ -3182,16 +3182,23 @@ export class DuolaWorkApp {
               return sendJson(res, 409, { message: '运行该成员的电脑已离线' });
             }
             if (!node.capabilities.allowWorkspaceBrowse || !node.capabilities.allowedWorkspaceRoots?.length) {
-              return sendJson(res, 409, { message: '这台执行电脑未开放工作目录。请在 Agent 设置中切回目录所在的电脑。' });
+              return sendJson(res, 409, { message: '这台执行电脑还没有开放项目目录。请在节点配置中添加可选的项目根目录。' });
             }
-            const listing = await this.nodeHub.listNodeDirectory(nodeId, requested ?? bound ?? '');
+            const listing = bound && requested === null
+              ? await this.nodeHub.listNodeDirectory(nodeId, bound).catch(() => this.nodeHub.listNodeDirectory(nodeId, ''))
+              : await this.nodeHub.listNodeDirectory(nodeId, requested ?? '');
             const paths = /^[A-Za-z]:|^\\\\/.test(listing.root) ? path.win32 : path.posix;
             const parent = paths.dirname(listing.root);
-            const roots = node.capabilities.allowedWorkspaceRoots ?? [];
+            const roots = listing.workspaceRoots ?? node.capabilities.allowedWorkspaceRoots;
+            const home = listing.workspaceRoot ?? roots.filter(root => {
+              const relative = paths.relative(root, listing.root);
+              return !paths.isAbsolute(relative) && !relative.split(paths.sep).includes('..');
+            }).sort((a, b) => b.length - a.length)[0] ?? listing.root;
             directory = {
               path: listing.root,
-              home: roots[0] ?? listing.root,
-              parent: parent === listing.root || roots.some(root => paths.normalize(root) === listing.root) ? null : parent,
+              home,
+              roots,
+              parent: listing.root === home || parent === listing.root ? null : parent,
               entries: listing.entries.filter(entry => entry.kind === 'dir')
                 .map(entry => ({ name: entry.name, path: paths.join(listing.root, entry.name) }))
             };

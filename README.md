@@ -151,6 +151,8 @@ Use **Discover local CLIs** in Members & Usage for agents installed on the same 
 
 On the desktop app, enter a trusted OpenSSH host alias and a free remote port. Run the generated pairing command on that host and keep the node runner running there. Its control-plane address is the remote loopback address, and the desktop app restores the SSH tunnel on startup. The tunnel forwards the pairing and authenticated node WebSocket endpoints. Existing legacy bridges appear as compatibility connections.
 
+To select a project folder on a VPS, set `allowWorkspaceBrowse` to `true` and set `allowedWorkspaceRoots` to the absolute project roots in that node's configuration. Restart the runner when it is idle. Both the runner and the selected Agent's execution account need access to the project. Open **Choose workspace** at the top of the original conversation to bind the VPS folder.
+
 After verifying a migrated Antigravity ACP node and retiring its legacy bridge, use `node dist/node-runner/index.mjs retire-legacy-hooks` to preview cleanup on that node as the same system user. Add `--apply` to remove DuolaWork's old hooks and create a private backup. The node warns at startup when these hooks are present.
 
 ### Remote WorkMate checks and reviews

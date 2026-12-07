@@ -1061,7 +1061,7 @@ export class ExecutionNodeHub {
   public async listNodeDirectory(
     nodeId: string,
     targetPath: string
-  ): Promise<{ root: string; entries: WorkspaceFileEntry[] }> {
+  ): Promise<{ root: string; workspaceRoot?: string; workspaceRoots?: string[]; entries: WorkspaceFileEntry[] }> {
     return this.sendRpc(nodeId, 'fs.list_dir', { targetPath }, 15_000);
   }
 

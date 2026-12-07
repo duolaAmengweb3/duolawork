@@ -29,5 +29,5 @@ export async function listLocalWorkspaceDirectories(requested: string | null, bo
     .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules')
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
     .map(entry => ({ name: entry.name, path: path.join(canonical, entry.name) }));
-  return { path: canonical, home, parent: canonical === root ? null : path.dirname(canonical), entries };
+  return { path: canonical, home, roots: [home], parent: canonical === root ? null : path.dirname(canonical), entries };
 }

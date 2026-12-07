@@ -5189,7 +5189,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     <p role="status" className="mx-3 my-1 text-xs text-muted-foreground">
                       {canBrowseExecutionWorkspace
                         ? L('工作目录在另一台电脑。请在顶部选择当前 Agent 所在电脑上的目录。', 'Choose a workspace on the computer running this agent.')
-                        : L('当前 Agent 无法访问会话工作目录。请在 Agent 设置中切回目录所在的电脑。', 'Switch to an agent that runs on the computer hosting this workspace.')}
+                        : L('当前执行电脑还没有开放项目目录。配置后可在会话顶部选择。', 'This computer has no workspace roots configured. Once set up, choose one above.')}
                     </p>
                   )}
                   {pendingNewThread && activeThread.id === pendingNewThread.tempId && (

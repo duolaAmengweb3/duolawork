@@ -18,6 +18,7 @@ import { ClaudeCliDriver } from '../server/drivers/claude-cli-driver.js';
 import { CodexAppServerDriver, resolveLocalProxyEnv } from '../server/drivers/codex-driver.js';
 import { MockDriver } from '../server/drivers/mock-driver.js';
 import { readLegacyAgyHooks } from './legacy-hooks.js';
+import { listNodeWorkspaceDirectory } from './workspace-directories.js';
 import { ScopedTurnMcp } from '../server/drivers/scoped-turn-mcp.js';
 import { TurnSecretFiles } from '../server/drivers/turn-secrets.js';
 import {
@@ -39,8 +40,7 @@ import {
   type CompanionKeepalivePrefs,
   type DriverKind,
   type MemberRecord,
-  type TurnApprovalRequest,
-  type WorkspaceFileEntry
+  type TurnApprovalRequest
 } from '../shared/types.js';
 
 interface OutboxEntry {
@@ -875,36 +875,8 @@ export class DuolaWorkNodeRunner {
         if (!this.config.allowWorkspaceBrowse) {
           throw new Error('该执行节点未开启本地目录浏览权限');
         }
-        const roots = (this.config.allowedWorkspaceRoots ?? []).map((r) => path.resolve(r));
-        const target = path.resolve(String(msg.targetPath || roots[0] || os.homedir()));
-        const isAllowed =
-          roots.length > 0 &&
-          roots.some((root) => target === root || target.startsWith(root + path.sep));
-        if (!isAllowed) {
-          throw new Error('目标目录不在该节点授权白名单范围内');
-        }
-        const dirents = fs.readdirSync(target, { withFileTypes: true });
-        const entries: WorkspaceFileEntry[] = [];
-        for (const d of dirents) {
-          if (d.name.startsWith('.') || d.name === 'node_modules') continue;
-          const full = path.join(target, d.name);
-          let st: fs.Stats | null = null;
-          try {
-            st = fs.statSync(full);
-          } catch {
-            continue;
-          }
-          entries.push({
-            name: d.name,
-            relPath: d.name,
-            kind: d.isDirectory() ? 'dir' : 'file',
-            sizeBytes: d.isDirectory() ? 0 : st.size,
-            updatedAt: st.mtime.toISOString()
-          });
-          if (entries.length >= 200) break;
-        }
-        entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1));
-        this.send({ type: 'rpc.result', reqId, ok: true, result: { root: target, entries } });
+        const result = await listNodeWorkspaceDirectory(this.config.allowedWorkspaceRoots ?? [], String(msg.targetPath ?? ''));
+        this.send({ type: 'rpc.result', reqId, ok: true, result });
       } catch (err) {
         this.send({ type: 'rpc.result', reqId, ok: false, error: redactSecrets((err as Error).message) });
       }

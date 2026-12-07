@@ -204,11 +204,14 @@ test('CLOUD-02 & CLOUD-03: Multipart binary file upload, encrypted DuolaBase sec
 });
 
 test('CLOUD-04: Universal Execution NodeHub + outbound DuolaWorkNodeRunner (streaming, cloud sandbox 403, fs allowlist, offline guard, outbox replay & croner)', async () => {
-  const tmpDir = createTempDir('dw2-cloud-node-');
+  const tmpDir = fs.realpathSync(createTempDir('dw2-cloud-node-'));
   const workspaceDir = path.join(tmpDir, 'allowed-repo');
+  const secondWorkspace = path.join(tmpDir, 'another-repo');
   const secretDir = path.join(tmpDir, 'forbidden-dir');
   fs.mkdirSync(workspaceDir, { recursive: true });
+  fs.mkdirSync(secondWorkspace, { recursive: true });
   fs.mkdirSync(secretDir, { recursive: true });
+  fs.symlinkSync(secretDir, path.join(workspaceDir, 'outside'), 'junction');
   fs.writeFileSync(path.join(workspaceDir, 'hello.ts'), 'export const ok = true;\n');
 
   const mcpCalls: string[] = [];
@@ -256,7 +259,7 @@ test('CLOUD-04: Universal Execution NodeHub + outbound DuolaWorkNodeRunner (stre
       name: 'TestNode-Alpha',
       kind: 'cloud',
       allowWorkspaceBrowse: true,
-      allowedWorkspaceRoots: [workspaceDir],
+      allowedWorkspaceRoots: [workspaceDir, secondWorkspace],
       outboxPath,
       mockDriver: nodeMockDriver,
       members: [
@@ -382,7 +385,23 @@ test('CLOUD-04: Universal Execution NodeHub + outbound DuolaWorkNodeRunner (stre
     const workspacePicker = `${url}/api/v2/threads/${thread.id}/workspace-directory`;
     const directory = await fetch(workspacePicker);
     assert.equal(directory.status, 200);
-    assert.equal((await directory.json()).path, workspaceDir);
+    const initialFolder = await directory.json();
+    assert.equal(initialFolder.path, workspaceDir);
+    assert.deepEqual(initialFolder.roots, [workspaceDir, secondWorkspace]);
+    assert.ok(!initialFolder.entries.some((entry: { name: string }) => entry.name === 'outside'));
+    const otherFolder = await fetch(workspacePicker + '?path=' + encodeURIComponent(secondWorkspace));
+    assert.equal(otherFolder.status, 200);
+    assert.deepEqual(await otherFolder.json(), {
+      path: secondWorkspace, home: secondWorkspace, roots: [workspaceDir, secondWorkspace], parent: null, entries: []
+    });
+    const linkedPath = path.join(workspaceDir, 'outside');
+    const unsupportedBinding = await fetch(workspacePicker, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: linkedPath, memberId: registered.id }) });
+    assert.equal(unsupportedBinding.status, 400);
+    app.threads.updateThread(thread.id, { workspacePath: path.join(workspaceDir, 'removed'), workspaceNodeId: node.id });
+    const recoveredPicker = await fetch(workspacePicker);
+    assert.equal(recoveredPicker.status, 200);
+    assert.equal((await recoveredPicker.json()).path, workspaceDir);
     const bound = await fetch(workspacePicker, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: workspaceDir, memberId: registered.id }) });
     assert.equal(bound.status, 200);
