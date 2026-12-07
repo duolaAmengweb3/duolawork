@@ -518,10 +518,11 @@ function ComposerModelOptions({
       </div> : !catalog ? <p role="status" className="text-xs text-muted-foreground">{L('正在读取模型…', 'Loading models…')}</p> :
         catalog.models.length === 0 ? <p className="text-xs text-muted-foreground">{L('由执行端自动选择模型', 'Model selected by the runtime')}</p> : (
           <>
-            <div className="max-h-40 divide-y divide-border overflow-y-auto rounded-xl border border-border bg-card">
+            <div className="grid grid-cols-2 gap-1.5" role="group" aria-label={L('可选模型', 'Available models')}>
               {catalog.models.map(model => <button key={model.id} type="button" disabled={pending}
                 aria-pressed={model.id === selected?.id} onClick={() => choose(model.id)}
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-accent">
+                title={model.label}
+                className="composer-setting-option flex min-h-10 min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-left text-sm hover:bg-accent">
                 <span className="min-w-0 truncate">{model.label}</span>
                 {model.id === selected?.id && <Check size={14} className="shrink-0 text-primary" aria-hidden="true" />}
               </button>)}

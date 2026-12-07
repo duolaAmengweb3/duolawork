@@ -16,7 +16,7 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const send = value => process.stdout.write(JSON.stringify(value)+'\\n');
-const models = ['standard','deep','fixed'].map((model,index)=>({model,displayName:model,isDefault:index===0,
+const models = ['standard','deep','fixed','compact','fast','balanced','small','long'].map((model,index)=>({model,displayName:model,isDefault:index===0,
   supportedReasoningEfforts: index===2 ? [] : ['low','high'].map(reasoningEffort=>({reasoningEffort})),defaultReasoningEffort:index===2?null:'low'}));
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const {id,method,params}=JSON.parse(line);
@@ -92,6 +92,18 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     const betaFavorite = agents.getByRole('button', { name: '收藏 Beta', exact: true });
     const firstAgent = agents.getByRole('listitem').first().getByRole('button').first();
     await picker.click();
+    const modelOptions = panel.getByRole('group', { name: '可选模型' });
+    await modelOptions.getByRole('button', { name: 'long', exact: true }).waitFor();
+    assert.equal(await modelOptions.getByRole('button').count(), 8);
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 850 });
+      assert.equal(await modelOptions.evaluate(el => el.scrollHeight - el.clientHeight), 0);
+      assert.ok(await modelOptions.getByRole('button', { name: 'long', exact: true }).evaluate(el => {
+        const dialog = el.closest('dialog')!.getBoundingClientRect();
+        return el.getBoundingClientRect().bottom <= Math.min(dialog.bottom, window.innerHeight);
+      }));
+    }
+    await page.setViewportSize({ width: 1280, height: 850 });
     await switchMember.click();
     assert.equal(await firstAgent.getAttribute('aria-label'), 'Alpha');
     await betaFavorite.click();

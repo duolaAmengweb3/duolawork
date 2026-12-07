@@ -241,7 +241,8 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     assert.equal(await members.getByRole('button', { name: '测试成员', exact: true }).getAttribute('aria-current'), 'true');
     await members.getByRole('button', { name: 'Claude', exact: true }).click();
     await switchMember.filter({ hasText: 'Claude' }).waitFor();
-    await members.getByRole('button', { name: 'Claude Opus 4.6', exact: true }).click();
+    await members.getByRole('group', { name: '可选模型' })
+      .getByRole('button', { name: 'Claude Opus 4.6', exact: true }).click();
     await members.getByRole('group', { name: '推理强度' }).getByRole('button', { name: '高', exact: true, pressed: true }).waitFor();
     if (proof) await capture('mobile-member-picker');
     await switchMember.click();
