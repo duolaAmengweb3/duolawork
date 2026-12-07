@@ -198,7 +198,7 @@ test('DW3-03: EmptyThreadWelcome scenarios, bilingual i18n toggle persistence, t
 
     // 2. Click Spec scenario -> pre-fills composer
     await page.getByTestId('scenario-card-spec').click();
-    const specDraft = await page.locator('textarea[placeholder*="Gemini"]').inputValue();
+    const specDraft = await page.getByRole('textbox', { name: /给 Gemini.*发消息/ }).inputValue();
     assert.match(specDraft, /Markdown/);
 
     // 3. Click Schedule scenario -> opens Assign Task drawer in scheduled mode + click preset chip

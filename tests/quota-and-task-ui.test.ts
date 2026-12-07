@@ -64,6 +64,8 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     await fs.mkdir(path.join(workspacePath, '交付与归档'), { recursive: true });
     await fs.writeFile(path.join(workspacePath, '项目说明与本周交付清单.md'), '示例文档');
     const thread = app.threads.createThread({ title: '项目工作台', activeOwnerMemberId: member.id, workspacePath });
+    const longModel = 'codex-with-a-long-model-name-for-narrow-composer-layout';
+    app.db.setSetting('inference:' + JSON.stringify([thread.id, codex.id]), { model: longModel, effort: 'high' });
     const mate = app.workmates.create(thread.id, { title: '资料整理 Mate', memberId: member.id }).thread;
     app.space.createDocument({threadId:thread.id,title:'项目记录与交付材料.md',content:'示例资料'});
     for (const [source, title, cron] of [
@@ -209,6 +211,56 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
       const table = page.getByText('成员与运行端', { exact: true }).locator('../..');
       await table.screenshot({ path: path.join(captures,'members-quota.png'), animations:'disabled' });
     }
+
+    await page.goto(url);
+    await page.locator('.inference-trigger').filter({ hasText: longModel }).waitFor();
+    await composer.getByText('5h 71% · 周 35%', { exact: true }).waitFor();
+    await page.setViewportSize({ width: 1080, height: 900 });
+    await widthHandle.press('End');
+    const tools = page.getByRole('button', { name: '对话工具', exact: true });
+    await tools.waitFor();
+
+    for (const width of [1080, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      const layout = await page.locator('.web-composer').evaluate(form => {
+        const bounds = form.getBoundingClientRect();
+        const toolbar = form.querySelector('.composer-toolbar')!.getBoundingClientRect();
+        const controls = Array.from(form.querySelectorAll('.composer-toolbar button'))
+          .map(button => button.getBoundingClientRect())
+          .filter(rect => rect.width > 0 && rect.height > 0)
+          .sort((a, b) => a.left - b.left);
+        return {
+          height: toolbar.height,
+          fits: controls.every((rect, index) => rect.left >= bounds.left && rect.right <= bounds.right &&
+            (!index || controls[index - 1].right <= rect.left + 1)),
+          horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth
+        };
+      });
+      assert.ok(layout.height <= 36 && layout.fits && !layout.horizontalOverflow,
+        `Composer must fit in one toolbar row at ${width}px: ${JSON.stringify(layout)}`);
+    }
+
+    await tools.click();
+    const imageChooser = page.waitForEvent('filechooser');
+    await page.getByRole('menuitem', { name: '添加图片到对话' }).click();
+    await imageChooser;
+    await tools.click();
+    const fileChooser = page.waitForEvent('filechooser');
+    await page.getByRole('menuitem', { name: '上传文件到协作空间' }).click();
+    await fileChooser;
+    await page.getByRole('button', { name: '对话权限' }).click();
+    const permissionMenu = page.getByRole('menu').filter({ hasText: '关键操作先问我' });
+    const permissionBounds = (await permissionMenu.boundingBox())!;
+    assert.ok(permissionBounds.x >= 0 && permissionBounds.x + permissionBounds.width <= 320);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: '查看额度' }).click();
+    await page.getByRole('menu').getByText(/5 小时 71%/).waitFor();
+    const refreshCompact = page.waitForRequest(request => request.url().endsWith('/members/codex-visual/quota?refresh=1'));
+    await page.getByRole('menuitem', { name: '刷新额度' }).click();
+    await refreshCompact;
+    await tools.click();
+    await page.getByRole('menuitem', { name: '打开协作资料' }).click();
+    await panel.getByText('项目记录与交付材料.md').waitFor();
   } finally {
     await browser.close();
     await app.close();

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Gauge, RefreshCw } from 'lucide-react';
 import { isMemberQuotaSupported, type MemberQuotaBucket, type MemberQuotaGroup, type MemberQuotaSnapshot, type MemberRecord } from '../shared/types.js';
 import { useI18n, type Locale } from './lib/i18n.js';
 import { useViewCache, useViewData } from './view-cache.js';
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from './components/ui/menu.js';
 
 export function useQuotaData<T>(path: string, enabled = true) {
   const cache = useViewCache();
@@ -184,18 +185,37 @@ export function ComposerQuota({ member, revision }: { member?: MemberRecord | nu
   const compact = compactQuota(quota, locale);
   if (!compact) return null;
   const { label, title, tone } = compact;
+  async function refreshQuota() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try { await refresh(); } catch { /* Keep the last reading. */ }
+    finally { setRefreshing(false); }
+  }
   return (
-    <button
-      type="button" className="composer-quota" data-testid="composer-quota" data-tone={tone}
-      title={title} aria-label={L(`刷新额度 · ${label}`, `Refresh quota · ${label}`)} aria-busy={refreshing}
-      onClick={async () => {
-        if (refreshing) return;
-        setRefreshing(true);
-        try { await refresh(); } catch { /* Keep the last reading. */ }
-        finally { setRefreshing(false); }
-      }}
-    >
-      {label}
-    </button>
+    <>
+      <button
+        type="button" className="composer-quota" data-testid="composer-quota" data-tone={tone}
+        title={title} aria-label={L(`刷新额度 · ${label}`, `Refresh quota · ${label}`)}
+        aria-busy={refreshing} onClick={refreshQuota}
+      >
+        {label}
+      </button>
+      <div className="composer-quota-menu composer-quota" data-tone={tone}>
+        <Menu>
+          <MenuTrigger>
+            <Gauge size={15} aria-hidden="true" />
+            <span className="sr-only">{L('查看额度', 'View quota')}</span>
+          </MenuTrigger>
+          <MenuPopup className="bottom-full top-auto mb-2 mt-0 w-52">
+            <div className="max-h-44 overflow-y-auto whitespace-pre-line px-2 py-1.5 text-xs text-foreground">
+              {title}
+            </div>
+            <MenuItem disabled={refreshing} onClick={refreshQuota}>
+              <RefreshCw />{L('刷新额度', 'Refresh quota')}
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
+      </div>
+    </>
   );
 }

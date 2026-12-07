@@ -16,6 +16,7 @@ export function PermissionPicker({ value, member, onChange, global }: {
   return (
     <Menu>
       <MenuTrigger render={<button type="button" className="conversation-permission"
+        title={labels[value]}
         aria-label={global ? L('新对话默认权限', 'New conversation permissions') : L('对话权限', 'Conversation permissions')}>
         <Shield size={13} /><span>{labels[value]}</span><ChevronDown size={11} />
       </button>} />

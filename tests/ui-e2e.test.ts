@@ -510,7 +510,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.getByRole('button', { name: '发回原对话继续改' }).click();
     await page.waitForSelector('h1:has-text("每日早晚报选题")');
     assert.equal(await page.getByRole('button', { name: /绑定工作目录/ }).count(), 0, 'Non-local agent thread hides 绑定工作目录 when unbound');
-    const prefilled = await page.locator('textarea[placeholder*="Gemini2VPS"]').inputValue();
+    const prefilled = await page.getByRole('textbox', { name: '给 Gemini2VPS 发消息…' }).inputValue();
     assert.match(prefilled, /第1期/, 'Input prefilled with exact Run #1 artifact reference in origin Thread B');
 
     // 7. Visual Context Handoff Divider + Expandable Inspector:
@@ -522,7 +522,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.waitForSelector('[aria-label="上下文交接详情"]');
     await page.waitForSelector('text=待发送下条消息时触发');
 
-    const composerBox = page.locator('textarea[placeholder*="Codex"]');
+    const composerBox = page.getByRole('textbox', { name: /给 Codex.*发消息/ });
     await composerBox.fill('请基于当前讨论整理交付清单');
     await page.getByRole('button', { name: '发送消息' }).click();
     await page.waitForSelector('text=上下文已交接');

@@ -815,7 +815,8 @@ test('Audit-M1, M2, M3 & Browser Retry (Playwright 390x844): Mobile unobstructed
     );
 
     // Open Space explicitly -> select document & quote reference chip -> auto-closes Space on mobile!
-    await page.click('button[aria-label="打开协作资料"]');
+    await page.getByRole('button', { name: '对话工具' }).click();
+    await page.getByRole('menuitem', { name: '打开协作资料' }).click();
     await page.waitForSelector('aside.collaboration-space', { state: 'visible' });
     await page.locator('aside.collaboration-space').getByText(doc.title).first().click();
     await page.locator('aside.collaboration-space').getByRole('button', { name: '引用到对话' }).click();

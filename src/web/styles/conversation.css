@@ -892,11 +892,41 @@
   gap: 4px;
   flex: 0 0 auto;
 }
+.web-composer .composer-toolbar {
+  container: composer-tools / inline-size;
+}
+.composer-tools-menu,
+.web-composer .composer-quota-menu {
+  display: none;
+}
+.web-composer .composer-toolbar-left > .inference-picker {
+  min-width: 46px;
+}
+.web-composer .composer-toolbar-right .conversation-permission {
+  max-width: 140px;
+}
+.web-composer .conversation-permission > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.web-composer .conversation-permission > svg {
+  flex: none;
+}
+.web-composer .composer-toolbar-right .composer-plan-toggle {
+  white-space: nowrap;
+}
+.web-composer .composer-toolbar small[role="status"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .composer-member-picker-btn {
   display: inline-flex;
   align-items: center;
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: 52px;
   gap: 5px;
   height: 26px;
   padding: 0 7px 0 4px;
@@ -937,6 +967,92 @@
 }
 .composer-toolbar > button:disabled {
   opacity: 0.35;
+}
+/* A wide window can still have a narrow composer when the side panels are open. */
+@container composer-tools (max-width: 610px) {
+  .composer-toolbar-left > .dw-btn-icon {
+    display: none;
+  }
+  .composer-tools-menu {
+    display: block;
+    flex: none;
+  }
+  .composer-tools-menu [data-slot="menu-trigger"],
+  .composer-quota-menu [data-slot="menu-trigger"],
+  .web-composer .composer-toolbar-right .conversation-permission,
+  .web-composer .composer-toolbar-right .composer-stop-btn {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 7px;
+  }
+  .composer-tools-menu [data-slot="menu-trigger"]:hover,
+  .composer-tools-menu [aria-expanded="true"] {
+    background: var(--muted);
+    color: var(--foreground);
+  }
+  .web-composer .composer-toolbar-right .conversation-permission > :not(:first-child),
+  .web-composer .composer-stop-btn > span {
+    display: none;
+  }
+  .web-composer .composer-toolbar-right > [data-slot="menu"] {
+    position: static;
+  }
+  .web-composer .composer-toolbar-right [data-slot="menu-popup"] {
+    right: 0;
+    left: auto;
+  }
+}
+
+@container composer-tools (max-width: 410px) {
+  .web-composer .composer-toolbar-right > .composer-quota:not(.composer-quota-menu) {
+    display: none;
+  }
+  .web-composer .composer-toolbar .composer-quota-menu {
+    display: block;
+    overflow: visible;
+    padding: 0;
+  }
+  .composer-quota-menu > [data-slot="menu"] {
+    position: static;
+  }
+  .web-composer .composer-toolbar-left > .inference-picker {
+    min-width: 30px;
+  }
+  .web-composer .composer-toolbar .inference-trigger {
+    min-width: 30px;
+  }
+  .web-composer .composer-toolbar .inference-trigger > svg:last-child,
+  .web-composer .composer-member-picker-btn > svg:last-child {
+    display: none;
+  }
+  .web-composer .composer-member-picker-btn {
+    min-width: 31px;
+  }
+}
+
+@container composer-tools (max-width: 325px) {
+  .web-composer .composer-toolbar .inference-trigger > span {
+    display: none;
+  }
+  .web-composer .composer-toolbar-right {
+    gap: 2px;
+  }
+  .web-composer .composer-toolbar-right .composer-plan-toggle {
+    padding-inline: 5px;
+  }
+}
+
+@container composer-tools (max-width: 275px) {
+  .composer-tools-menu [data-slot="menu-trigger"] {
+    width: 26px;
+  }
+  .web-composer .composer-toolbar-left > .inference-picker,
+  .web-composer .composer-toolbar .inference-trigger {
+    min-width: 26px;
+  }
 }
 .mention-picker {
   position: absolute;
@@ -1628,18 +1744,6 @@
     gap: 15px;
     align-items: flex-start;
     flex-direction: column;
-  }
-}
-@media (max-width: 520px) {
-  .composer-toolbar {
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .composer-toolbar-left {
-    flex: 1 1 auto;
-  }
-  .composer-toolbar-right {
-    margin-left: auto;
   }
 }
 .sidebar-footer > button {

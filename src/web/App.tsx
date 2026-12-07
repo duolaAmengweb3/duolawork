@@ -104,6 +104,7 @@ import { Frame, FramePanel } from './components/ui/frame.js';
 import { EmptyThreadWelcome } from './components/EmptyThreadWelcome.js';
 import { useI18n, type Locale } from './lib/i18n.js';
 import { PermissionPicker } from './PermissionPicker.js';
+import { Menu as ToolbarMenu, MenuItem, MenuPopup, MenuTrigger } from './components/ui/menu.js';
 
 const pendingApprovalsUrl = (threadId: string) => '/api/v2/approvals?status=pending&threadId=' + encodeURIComponent(threadId);
 
@@ -5133,7 +5134,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     </button>
                   </div>
                 )}
-                <form className="chat-composer" onSubmit={handleSendMessage}>
+                <form className={__DW_NATIVE_SHELL__ ? 'chat-composer' : 'chat-composer web-composer'} onSubmit={handleSendMessage}>
                   {pendingNewThread && activeThread.id === pendingNewThread.tempId && (
                     <div
                       data-testid="pending-thread-banner"
@@ -5339,7 +5340,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         void handleSendMessage();
                       }
                     }}
-                    placeholder={__DW_NATIVE_SHELL__ ? L('问点什么', 'Ask anything…') : t('sendPlaceholder', { name: currentOwner?.name || L('负责人', 'Lead') })}
+                    aria-label={t('sendPlaceholder', { name: currentOwner?.name || L('负责人', 'Lead') })}
+                    placeholder={__DW_NATIVE_SHELL__ ? L('问点什么', 'Ask anything…') : L('发消息…', 'Send a message…')}
                   />
 
                   <div className="composer-toolbar">
@@ -5450,6 +5452,25 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       </MobileSheet>
                     ) : (
                       <div className="composer-toolbar-left" onClick={(e) => e.stopPropagation()}>
+                        <div className="composer-tools-menu">
+                          <ToolbarMenu>
+                            <MenuTrigger>
+                              <Plus size={16} aria-hidden="true" />
+                              <span className="sr-only">{L('对话工具', 'Conversation tools')}</span>
+                            </MenuTrigger>
+                            <MenuPopup align="start" className="bottom-full top-auto mb-2 mt-0 w-48">
+                              <MenuItem disabled={uploadingChatImages} onClick={() => composerImageRef.current?.click()}>
+                                <ImagePlus />{L('添加图片到对话', 'Attach image to thread')}
+                              </MenuItem>
+                              <MenuItem onClick={() => composerFileRef.current?.click()}>
+                                <Paperclip />{L('上传文件到协作空间', 'Upload file to Collaboration Space')}
+                              </MenuItem>
+                              <MenuItem onClick={() => { setSpaceOpen(true); setSpaceTab('documents'); }}>
+                                <FileText />{L('打开协作资料', 'Open Collaboration Materials')}
+                              </MenuItem>
+                            </MenuPopup>
+                          </ToolbarMenu>
+                        </div>
                         <button
                           type="button"
                           onClick={() => setOwnerMenuOpen((o) => !o)}
@@ -5579,7 +5600,9 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       ) : (
                         <>
                           {hasRunningTurn && (
-                            <button type="button" onClick={() => void handleAbortTurn()} className="dw-btn dw-btn-outline dw-btn-sm">
+                            <button type="button" onClick={() => void handleAbortTurn()}
+                              aria-label={L('停止', 'Stop')} title={L('停止', 'Stop')}
+                              className="dw-btn dw-btn-outline dw-btn-sm composer-stop-btn">
                               <Square size={11} />
                               <span>{L('停止', 'Stop')}</span>
                             </button>
