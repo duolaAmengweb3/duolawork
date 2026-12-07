@@ -32,6 +32,12 @@ type AcpTurn = { stopReason?: string; turnId?: unknown; usage?: unknown };
 type ChatReply = { text: string; incomplete: boolean };
 const replyRecoveryPrompt = '请直接补上对上一条用户消息的最终正文。只用已获得的信息和来源，不要继续搜索、运行命令、修改文件或调用工具。缺少证据的地方明确说明。';
 const missingFinalChatReply = '执行端已结束，未交付最终回复。操作记录已保留。';
+const unfinishedAcpReplies = new Map([
+  ['max_tokens', '本轮达到输出长度上限，未交付完整回复。'],
+  ['max_turn_requests', '本轮达到请求次数上限，未交付完整回复。'],
+  ['refusal', '执行端拒绝了本轮请求。'],
+  ['error', '执行端报告本轮失败，未交付最终回复。']
+]);
 
 // ACP uses the same text event for narration and the final reply.
 function readChatReply(text: string, replyId: string): ChatReply | undefined {
@@ -659,7 +665,11 @@ export class AcpStdioDriver implements AgentDriver {
         if (recovery?.incomplete) throw new Error('本轮尚未完成。\n\n' + recovery.text);
         if (recovery) text = recovery.text;
       }
-      if (replyId && sawTool && !text && !input.hasChatDelivery?.()) throw new Error(missingFinalChatReply);
+      if (input.hasChatDelivery && !input.hasChatDelivery()) {
+        const unfinished = !recovery && unfinishedAcpReplies.get(res?.stopReason ?? '');
+        if (unfinished) throw new Error(unfinished);
+        if (replyId && sawTool && !text) throw new Error(missingFinalChatReply);
+      }
       if (replyId && text && (sawTool || !streamedFinalLength)) onEvent?.({ kind: 'delta', text });
       if (!input.allowEmptyReply && !input.hasChatDelivery?.()) requireTurnReply(text);
 

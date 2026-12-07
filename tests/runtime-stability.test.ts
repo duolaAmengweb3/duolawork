@@ -203,7 +203,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       } else {
         const scenario = Array.from(text.matchAll(/验证样本「([^」]+)」/g)).at(-1)?.[1] ?? '';
         fs.writeFileSync(new URL('scenario',import.meta.url),scenario);
-        if (scenario === '短回复') chunk('正常简短回复');
+        if (scenario === '短回复' || scenario === '短回复截断') chunk('正常简短回复');
         else {
           if (scenario && scenario !== '空白') chunk('先处理资料。\n');
           if (scenario === '过早交付') chunk(marker + '\n旧结果\n');
@@ -217,7 +217,8 @@ for await (const line of readline.createInterface({input:process.stdin})) {
             chunk(marker.replace('-final:', '-incomplete:') + '\n数据源无响应。');
           } else if (scenario !== '空白') chunk('正在整理，马上给你结果。');
         }
-        ok({stopReason:scenario==='拒绝'?'refusal':scenario==='答复截断'?'max_tokens':'end_turn',
+        const stopReason = {拒绝:'refusal',答复截断:'max_tokens',短回复截断:'max_tokens',请求上限:'max_turn_requests'}[scenario];
+        ok({stopReason:stopReason ?? 'end_turn',
           usage:{modelRequests:2,inputTokens:30,outputTokens:6}});
       }
       break;
@@ -251,7 +252,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     assert.deepEqual(await readLog('resume'), [{sessionId:'native-session',sandbox:true,servers:[]}]);
     assert.deepEqual(await readLog('mode'), ['plan']);
 
-    await assert.rejects(send('拒绝'), /未交付最终回复/);
+    await assert.rejects(send('拒绝'), /执行端拒绝了本轮请求/);
     assert.equal(app.threads.listMessages(thread.id).at(-1)?.turnStatus, 'failed');
     assert.equal((await readLog('prompt')).length, 3);
 
@@ -260,7 +261,8 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       ['短回复', '正常简短回复', 1],
       ['明确交付', '真实交付', 1],
       ['过早交付', '补齐的研究结论', 2],
-      ['答复截断', '补齐的研究结论', 2]
+      ['答复截断', '补齐的研究结论', 2],
+      ['请求上限', '补齐的研究结论', 2]
     ] as const) {
       const before = (await readLog('prompt')).length;
       const message = (await send(scenario)).agentMessage;
@@ -268,6 +270,8 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       assert.equal(message.turnStatus, 'completed', scenario);
       assert.equal((await readLog('prompt')).length - before, turns, scenario);
     }
+    await assert.rejects(send('短回复截断'), /达到输出长度上限/);
+    assert.equal(app.threads.listMessages(thread.id).at(-1)?.turnStatus, 'failed');
     for (const [scenario, failure, turns] of [
       ['仍在进度', /未交付最终回复/, 2],
       ['工具未结束', /未交付最终回复/, 1],
