@@ -193,8 +193,10 @@ test('Browser renders real approval and queue controls, then forks from the sett
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     page.setDefaultTimeout(9000);
     await page.goto(url);
-    await page.getByRole('button', { name: '对话权限', exact: true }).click();
-    await page.getByRole('menuitem', { name: '关键操作先问我' }).click();
+    await page.getByRole('button', { name: 'Agent 设置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Agent 设置' });
+    await settings.getByRole('button', { name: '关键操作先问我', exact: true }).click();
+    await settings.getByRole('button', { name: '关闭 Agent 设置' }).click();
     await eventually(() => app.threads.getThread(thread.id)?.permissionMode === 'approval_required');
     const composer = page.locator('.chat-composer textarea');
     await composer.fill('执行第一条操作');

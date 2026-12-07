@@ -22,7 +22,16 @@ test('Development UI stages, commits, pushes and opens PR details; Plan approval
   await page.getByRole('button',{name:'取消暂存 README.md',exact:true}).waitFor();await page.getByRole('textbox',{name:'提交说明',exact:true}).fill('UI verified commit');
   await page.getByRole('button',{name:'提交',exact:true}).click();await page.getByText('工作区没有待处理的改动',{exact:true}).waitFor();await Promise.all([page.waitForResponse(r=>r.url().endsWith('/git/push')&&r.status()===200),page.getByRole('button',{name:'推送',exact:true}).click()]);assert.equal(git('log','origin/main','-1','--format=%s'),'UI verified commit');
   await page.locator('.project-pr-pill').click();await page.getByRole('heading',{name:'#1 New workspace',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Plan',exact:true}).click();await page.locator('textarea').filter({hasNot:page.locator('[aria-label="PR 评论"]')}).first().fill('请先出方案');await page.getByRole('button',{name:'发送消息',exact:true}).click();
+  const agentSettings=page.getByRole('button',{name:'Agent 设置',exact:true});
+  const settings=page.getByRole('dialog',{name:'Agent 设置'});
+  const modes=settings.getByRole('region',{name:'执行模式'});
+  await agentSettings.click();
+  await modes.getByRole('button',{name:'Plan · 先出方案',exact:true}).click();
+  await modes.getByRole('button',{name:'Plan · 先出方案',exact:true,pressed:true}).waitFor();
+  assert.equal(await modes.getByRole('button',{pressed:true}).count(),1);
+  assert.equal(app.threads.getThread(thread.id)?.interactionMode,'plan');
+  await settings.getByRole('button',{name:'关闭 Agent 设置'}).click();
+  await page.locator('textarea').filter({hasNot:page.locator('[aria-label="PR 评论"]')}).first().fill('请先出方案');await page.getByRole('button',{name:'发送消息',exact:true}).click();
   await page.getByTestId('plan-proposal').waitFor();const capture=process.env.DUOLAWORK_V4_CAPTURES;
   if(capture){await fs.mkdir(capture,{recursive:true});await page.screenshot({path:path.join(capture,'development-desktop-light.png')});}
   await page.getByRole('button',{name:'收起协作空间',exact:true}).click();
@@ -32,5 +41,11 @@ test('Development UI stages, commits, pushes and opens PR details; Plan approval
    if(capture)await page.screenshot({path:path.join(capture,'plan-phone-'+appearance+'.png')});
   }
   await page.getByRole('button',{name:'批准方案并开始执行',exact:true}).click();await page.getByText('已完成方案。',{exact:true}).waitFor();assert.equal(executions,1);
+  await agentSettings.click();
+  await modes.getByRole('button',{name:'全自动',exact:true}).click();
+  await modes.getByRole('button',{name:'全自动',exact:true,pressed:true}).waitFor();
+  assert.equal(await modes.getByRole('button',{pressed:true}).count(),1);
+  assert.equal(app.threads.getThread(thread.id)?.interactionMode,'default');
+  assert.equal(app.threads.getThread(thread.id)?.permissionMode,'full_access');
  }finally{await browser.close();await app.close();await fs.rm(root,{recursive:true,force:true});}
 });

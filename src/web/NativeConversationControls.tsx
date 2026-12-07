@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -7,8 +7,7 @@ import {
   FolderOpen,
   Home,
   Shield,
-  SlidersHorizontal,
-  Users
+  SlidersHorizontal
 } from 'lucide-react';
 import {
   permissionModes,
@@ -24,7 +23,7 @@ import { Button } from './components/ui/button.js';
 import { Spinner } from './components/ui/spinner.js';
 import { useI18n } from './lib/i18n.js';
 import { MobileSheet } from './lib/mobile-sheet.js';
-import { useViewCache } from './view-cache.js';
+import { useViewCache, useViewData } from './view-cache.js';
 
 type Directory = { path: string; home: string; parent: string | null; entries: { name: string; path: string }[] };
 type Workspace = Pick<ThreadRecord, 'workspacePath' | 'workspaceNodeId'>;
@@ -256,358 +255,260 @@ export function NativeWorkspaceAction({
   );
 }
 
-export function NativeComposerPicker({
-  thread,
-  members,
-  ownerName,
-  ownerDriver,
-  switching,
-  permissionMode,
-  controlsEnabled,
-  inferenceSupported,
-  onSwitch,
-  onPermissionChange
+export type ComposerMode = PermissionMode | 'plan';
+
+export function ComposerSettings({
+  thread, members, ownerName, ownerDriver, switching, controlsEnabled, inferenceSupported,
+  running, native, nativeBack, onSwitch, onModeChange
 }: {
   thread: ThreadRecord;
   members: MemberRecord[];
   ownerName: string;
   ownerDriver?: string;
   switching: boolean;
-  permissionMode: PermissionMode;
   controlsEnabled: boolean;
   inferenceSupported: boolean;
-  onSwitch: (memberId: string) => void;
-  onPermissionChange: (mode: PermissionMode) => void;
+  running: boolean;
+  native: boolean;
+  nativeBack: RefObject<(() => void) | null>;
+  onSwitch: (memberId: string) => Promise<void>;
+  onModeChange: (mode: ComposerMode) => Promise<void>;
 }) {
   const { locale, L } = useI18n();
   const views = useViewCache();
   const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    setOpen(false);
-  }, [thread.id]);
-
+  const [choosingMember, setChoosingMember] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const changing = useRef(false);
   const current = members.find(member => member.id === thread.activeOwnerMemberId);
-  const perModel = String(ownerDriver) === 'acp-stdio';
-  const inferenceUrl =
-    '/api/v2/threads/' +
-    encodeURIComponent(thread.id) +
-    '/members/' +
-    encodeURIComponent(thread.activeOwnerMemberId) +
-    '/inference';
-  const menuKey = inferenceUrl + '?catalog=1';
-  const catalogFor = (id?: string) => menuKey + (perModel && id ? '&model=' + encodeURIComponent(id) : '');
-
-  const [savedPref, setSavedPref] = useState<ModelPreference | null>(
-    () => (inferenceSupported ? views.peek<{ preference: ModelPreference | null }>(inferenceUrl)?.preference ?? null : null)
-  );
-  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
-  const [model, setModel] = useState('');
-  const [effort, setEffort] = useState('');
-  const [inferenceBusy, setInferenceBusy] = useState(false);
-  const [inferenceSaving, setInferenceSaving] = useState(false);
-  const [inferenceError, setInferenceError] = useState('');
-  const inferenceReq = useRef(0);
-
-  useEffect(() => {
-    setCatalog(null);
-    setModel('');
-    setEffort('');
-    setInferenceError('');
-    if (!inferenceSupported) {
-      setSavedPref(null);
-      return;
-    }
-    const peeked = views.peek<{ preference: ModelPreference | null }>(inferenceUrl)?.preference ?? null;
-    setSavedPref(peeked);
-    let active = true;
-    const seq = ++inferenceReq.current;
-    void views
-      .json<{ preference: ModelPreference | null }>(inferenceUrl, 15000)
-      .then(data => {
-        if (active && seq === inferenceReq.current) setSavedPref(data.preference);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [inferenceUrl, inferenceSupported, views]);
-
-  const loadInference = async (targetModelId?: string, retry = false) => {
-    if (!inferenceSupported) return null;
-    const seq = ++inferenceReq.current;
-    const key = catalogFor(
-      targetModelId ??
-        (perModel ? views.peek<{ preference: ModelPreference | null }>(inferenceUrl)?.preference?.model : undefined)
-    );
-    const cached = views.peek<ConfigView>(key);
-    const preference = views.peek<{ preference: ModelPreference | null }>(inferenceUrl)?.preference;
-    const show = (data: ConfigView) => {
-      const pref = preference === undefined ? data.preference : preference;
-      const requested = targetModelId ?? pref?.model ?? data.catalog.defaultModel;
-      const item = data.catalog.models.find(m => m.id === requested) ?? data.catalog.models[0];
-      setCatalog(data.catalog);
-      setModel(item?.id ?? '');
-      setSavedPref(pref);
-      setEffort(
-        item && pref?.model === item.id && item.efforts.includes(pref.effort || '')
-          ? pref.effort!
-          : (item?.defaultEffort ?? '')
-      );
-      return { item, data };
-    };
-    if (cached) show(cached);
-    setInferenceBusy(!cached);
-    setInferenceError('');
-    if (retry) views.invalidate(key);
-    try {
-      const data = await views.json<ConfigView>(key, 120000);
-      if (seq !== inferenceReq.current) return null;
-      return show(data);
-    } catch {
-      if (seq === inferenceReq.current) {
-        setInferenceError(L('暂时无法读取模型列表', 'Unable to load models'));
-      }
-      return null;
-    } finally {
-      if (seq === inferenceReq.current) setInferenceBusy(false);
-    }
-  };
-
-  useEffect(() => {
-    if (open && inferenceSupported) {
-      void loadInference();
-    }
-  }, [open, inferenceSupported, thread.activeOwnerMemberId]);
-
-  const saveInference = async (nextModel: string, nextEffort: string) => {
-    setInferenceSaving(true);
-    setInferenceError('');
-    try {
-      const response = await fetch(inferenceUrl, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: nextModel, effort: nextEffort || null })
-      });
-      if (!response.ok) throw new Error();
-      const { preference } = await response.json();
-      views.put(inferenceUrl, { preference });
-      if (catalog) {
-        const result = { catalog, preference };
-        views.put(menuKey, result);
-        views.put(catalogFor(nextModel), result);
-      }
-      setSavedPref(preference);
-      setModel(nextModel);
-      setEffort(nextEffort);
-    } catch {
-      setInferenceError(L('模型设置未保存，请重试', 'Could not save model settings'));
-    } finally {
-      setInferenceSaving(false);
-    }
-  };
-
-  const candidates = current ? [current, ...members.filter(member => member.id !== current.id)] : members;
-  const selectedModelItem = catalog?.models.find(m => m.id === model);
-  const permissionLabels: Record<PermissionMode, string> = {
-    auto_accept_edits: L('自动编辑，命令先确认', 'Auto edits, ask before commands'),
+  const inferenceUrl = '/api/v2/threads/' + encodeURIComponent(thread.id) + '/members/' +
+    encodeURIComponent(thread.activeOwnerMemberId) + '/inference';
+  const baseCatalog = inferenceUrl + '?catalog=1';
+  const perModel = ownerDriver === 'acp-stdio';
+  const preference = useViewData<{ preference: ModelPreference | null }>(inferenceUrl, 15000, inferenceSupported);
+  useEffect(() => { void preference.read().catch(() => {}); }, [preference.read]);
+  const saved = inferenceSupported ? preference.data?.preference : null;
+  const mode: ComposerMode = thread.interactionMode === 'plan' ? 'plan' : thread.permissionMode ?? 'full_access';
+  const modeLabels: Record<ComposerMode, string> = {
+    plan: L('Plan · 先出方案', 'Plan first'),
     full_access: L('全自动', 'Full access'),
-    approval_required: L('先问我', 'Ask first'),
+    auto_accept_edits: L('自动编辑，命令先确认', 'Auto edits, ask before commands'),
+    approval_required: L('关键操作先问我', 'Ask before key actions'),
     read_only: L('只读', 'Read only')
   };
 
+  function setPanel(next: boolean) {
+    if (!next && changing.current) return;
+    setOpen(next);
+    setChoosingMember(false);
+    setError('');
+  }
+
+  useLayoutEffect(() => {
+    if (!open || !native) return;
+    nativeBack.current = () => setPanel(false);
+    return () => { nativeBack.current = null; };
+  }, [open, native, nativeBack]);
+
+  async function change(action: () => Promise<void>, failure: string) {
+    if (changing.current || switching) return;
+    changing.current = true;
+    setPending(true);
+    setError('');
+    try {
+      await action();
+    } catch {
+      setError(failure);
+    } finally {
+      changing.current = false;
+      setPending(false);
+    }
+  }
+
+  const modelLabel = saved?.model ? saved.model + (saved.effort ? ' · ' + effortLabel(saved.effort, locale) : '') : '';
+  const label = L('Agent 设置', 'Agent settings');
+  const summary = [ownerName, modelLabel, controlsEnabled ? modeLabels[mode] : ''].filter(Boolean).join(' · ');
   return (
     <>
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        disabled={switching || !members.length}
-        aria-label={L(`切换成员，当前为 ${ownerName}`, `Switch member, currently ${ownerName}`)}
-        title={savedPref?.model ? `${ownerName} · ${savedPref.model}` : ownerName}
-        onClick={() => setOpen(true)}
-        className="phone-composer-model-btn"
-      >
+      <button type="button" className={native ? 'phone-composer-model-btn' : 'composer-settings-trigger'}
+        aria-label={label} aria-haspopup="dialog" aria-expanded={open} disabled={switching || !members.length}
+        title={summary} aria-description={summary}
+        data-plan={mode === 'plan' || undefined} onClick={() => setPanel(true)}>
         <AgentAvatar small name={ownerName} platformId={current?.platformId} status={current?.status} />
+        {!native && <span className="composer-settings-summary">
+          <strong>{ownerName}</strong>{modelLabel && <span className="composer-settings-model"> · {modelLabel}</span>}
+        </span>}
+        {mode === 'plan' && <span className="composer-settings-plan">Plan</span>}
         <ChevronDown size={13} aria-hidden="true" />
       </button>
-
-      <MobileSheet
-        open={open}
-        onOpenChange={setOpen}
-        title={L('模型与成员', 'Model & Agent')}
-        closeLabel={L('关闭模型与成员', 'Close model and agent picker')}
-      >
+      <MobileSheet open={open} onOpenChange={setPanel} title={label} closeLabel={L('关闭 Agent 设置', 'Close agent settings')}
+        className="composer-settings-sheet" dismissible={!pending}>
         <div className="space-y-4">
-          {inferenceSupported && (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2 px-1">
-                <div className="flex items-center gap-1.5 text-[12px] font-medium text-muted-foreground">
-                  <SlidersHorizontal className="size-3.5" aria-hidden="true" />
-                  <span>{L('模型与推理强度', 'Model & Reasoning')}</span>
-                </div>
-                {inferenceSaving ? (
-                  <span className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground">
-                    <Spinner className="size-3" />
-                    <span>{L('保存中…', 'Saving…')}</span>
-                  </span>
-                ) : savedPref?.model ? (
-                  <span className="truncate font-mono text-[11.5px] text-muted-foreground">{savedPref.model}</span>
-                ) : null}
-              </div>
-
-              {inferenceBusy && !catalog ? (
-                <div className="flex items-center gap-2 rounded-2xl border border-border bg-card px-3.5 py-3 text-[13px] text-muted-foreground" role="status">
-                  <Spinner className="size-3.5" />
-                  <span>{L('正在读取模型…', 'Loading models…')}</span>
-                </div>
-              ) : inferenceError ? (
-                <div className="flex items-center justify-between gap-2 rounded-2xl border border-destructive/20 bg-destructive/8 px-3.5 py-2.5 text-[12.5px] text-destructive-foreground" role="alert">
-                  <span>{inferenceError}</span>
-                  <Button type="button" variant="ghost" size="xs" onClick={() => void loadInference(model || undefined, true)}>
-                    {L('重试', 'Retry')}
-                  </Button>
-                </div>
-              ) : catalog && catalog.models.length > 0 ? (
-                <div className="space-y-2.5">
-                  <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
-                    {catalog.models.map(item => {
-                      const activeModel = item.id === model;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          disabled={inferenceBusy || inferenceSaving}
-                          aria-pressed={activeModel}
-                          onClick={async () => {
-                            if (perModel) {
-                              const loaded = await loadInference(item.id);
-                              const nextEff = loaded?.item?.defaultEffort ?? '';
-                              await saveInference(item.id, nextEff);
-                            } else {
-                              const nextEff = item.efforts.includes(effort) ? effort : (item.defaultEffort ?? '');
-                              setModel(item.id);
-                              setEffort(nextEff);
-                              await saveInference(item.id, nextEff);
-                            }
-                          }}
-                          className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-[13.5px] transition-colors hover:bg-accent active:bg-accent disabled:opacity-50"
-                        >
-                          <span className={activeModel ? 'truncate font-semibold text-foreground' : 'truncate font-normal text-foreground'}>
-                            {item.label}
-                          </span>
-                          {activeModel && <Check className="size-4 shrink-0 text-primary" aria-hidden="true" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {selectedModelItem && selectedModelItem.efforts.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="px-1 text-[11.5px] text-muted-foreground">{L('推理强度', 'Reasoning effort')}</div>
-                      <div className="flex flex-wrap gap-1.5" role="group" aria-label={L('推理强度', 'Reasoning effort')}>
-                        {(selectedModelItem.defaultEffort ? selectedModelItem.efforts : ['', ...selectedModelItem.efforts]).map(val => {
-                          const activeEffort = val === effort;
-                          return (
-                            <button
-                              key={val}
-                              type="button"
-                              disabled={inferenceBusy || inferenceSaving}
-                              aria-pressed={activeEffort}
-                              onClick={() => void saveInference(model, val)}
-                              className={
-                                activeEffort
-                                  ? 'h-8 rounded-full border border-primary bg-primary px-3 text-[12px] font-medium text-primary-foreground transition'
-                                  : 'h-8 rounded-full border border-border bg-card px-3 text-[12px] font-medium text-muted-foreground transition hover:text-foreground'
-                              }
-                            >
-                              {effortLabel(val, locale)}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : catalog ? (
-                <p className="m-0 rounded-2xl border border-border bg-card px-3.5 py-3 text-[12.5px] text-muted-foreground">
-                  {L('此执行端自行管理模型', 'Managed automatically by runtime')}
-                </p>
-              ) : null}
-            </div>
-          )}
-
-          {controlsEnabled && current && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-1.5 px-1 text-[12px] font-medium text-muted-foreground">
-                <Shield className="size-3.5" aria-hidden="true" />
-                <span>{L('对话权限', 'Permissions')}</span>
-              </div>
-              <div
-                className="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1"
-                role="group"
-                aria-label={L('对话权限', 'Conversation permissions')}
-              >
-                {permissionModes.map(mode => {
-                  const supported = supportsMemberPermissionMode(current, mode);
-                  const activeMode = permissionMode === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      disabled={!supported}
-                      aria-pressed={activeMode}
-                      onClick={() => onPermissionChange(mode)}
-                      className={
-                        activeMode
-                          ? 'h-9 rounded-lg bg-card px-2 text-[12.5px] font-semibold text-foreground shadow-xs transition disabled:opacity-40'
-                          : 'h-9 rounded-lg px-2 text-[12.5px] font-medium text-muted-foreground transition hover:text-foreground disabled:opacity-40'
-                      }
-                    >
-                      {permissionLabels[mode]}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <div className="flex items-center gap-1.5 px-1 text-[12px] font-medium text-muted-foreground">
-              <Users className="size-3.5" aria-hidden="true" />
-              <span>{L('切换成员', 'Switch member')}</span>
-            </div>
-            <ul className="m-0 list-none divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card p-0">
-              {candidates.map(member => {
-                const isSelected = member.id === thread.activeOwnerMemberId;
-                const memberOnline = member.status === 'ready' || member.status === 'busy';
+          <section aria-label={L('成员', 'Agent')} className="space-y-2">
+            <button type="button" aria-expanded={choosingMember} aria-label={L('切换成员', 'Switch agent')}
+              disabled={pending || switching} onClick={() => setChoosingMember(value => !value)}
+              className="flex w-full items-center gap-2.5 rounded-xl border border-border bg-card px-3 py-2.5 text-left hover:bg-accent disabled:opacity-50">
+              <AgentAvatar small name={ownerName} platformId={current?.platformId} status={current?.status} />
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">{ownerName}</span>
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>
+            {choosingMember && <ul aria-label={L('可选成员', 'Available agents')}
+              className="m-0 max-h-40 list-none divide-y divide-border overflow-y-auto rounded-xl border border-border bg-card p-0">
+              {members.map(member => {
+                const isCurrent = member.id === current?.id;
+                const status = member.statusMessage || (
+                  member.status === 'ready' || member.status === 'busy' ? L('在线', 'Online') : L('离线', 'Offline')
+                );
                 return (
                   <li key={member.id}>
-                    <button
-                      type="button"
-                      aria-label={member.name}
-                      aria-current={isSelected || undefined}
+                    <button type="button" aria-label={member.name} aria-description={status}
+                      aria-current={isCurrent || undefined} disabled={pending || switching}
                       onClick={() => {
-                        setOpen(false);
-                        if (member.id !== thread.activeOwnerMemberId) onSwitch(member.id);
+                        if (isCurrent) setChoosingMember(false);
+                        else void change(async () => {
+                          await onSwitch(member.id);
+                          setChoosingMember(false);
+                        }, L('没有切换成功，请重试。', 'Could not switch agents. Try again.'));
                       }}
-                      className="flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-accent active:bg-accent"
-                    >
+                      className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm hover:bg-accent">
                       <AgentAvatar small name={member.name} platformId={member.platformId} status={member.status} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[14.5px] font-medium text-foreground">{member.name}</div>
-                        <div className="mt-0.5 truncate text-[12px] text-muted-foreground">
-                          {member.statusMessage || (memberOnline ? L('在线可用', 'Online') : L('离线', 'Offline'))}
-                        </div>
-                      </div>
-                      {isSelected && <Check className="size-4.5 shrink-0 text-primary" aria-hidden="true" />}
+                      <span className="min-w-0 flex-1 truncate">{member.name}</span>
+                      {isCurrent && <Check size={14} className="shrink-0 text-primary" aria-hidden="true" />}
                     </button>
                   </li>
                 );
               })}
-            </ul>
-          </div>
+            </ul>}
+          </section>
+          {switching ? <p role="status" className="text-xs text-muted-foreground">{L('正在切换成员…', 'Switching agent…')}</p> :
+            open && inferenceSupported && <ComposerModelOptions key={inferenceUrl} inferenceUrl={inferenceUrl}
+              baseCatalog={baseCatalog} perModel={perModel} saved={saved} pending={pending} change={change} />}
+          {controlsEnabled && current && !switching && (
+            <section className="space-y-2" aria-label={L('执行模式', 'Execution mode')}>
+              <div className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+                <Shield size={14} aria-hidden="true" />{L('执行模式', 'Execution mode')}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(['plan', ...permissionModes] as const).map(option => (
+                  <button key={option} type="button" aria-pressed={mode === option}
+                    disabled={pending || running || !supportsMemberPermissionMode(current, option === 'plan' ? 'read_only' : option)}
+                    onClick={() => {
+                      if (option !== mode) void change(() => onModeChange(option),
+                        L('执行模式未保存，请重试。', 'Could not save execution mode.'));
+                    }}
+                    className="composer-setting-option min-h-9 rounded-lg border border-border px-2 py-1.5 text-left text-xs hover:bg-accent disabled:opacity-45">
+                    {modeLabels[option]}
+                  </button>
+                ))}
+              </div>
+              {mode === 'plan' && <p className="px-1 text-xs text-muted-foreground">
+                {L('先只读调研，等你批准方案后再执行。', 'Research in read-only mode, then wait for your approval.')}
+              </p>}
+            </section>
+          )}
+          {error && <p role="alert" className="text-sm text-destructive-foreground">{error}</p>}
         </div>
       </MobileSheet>
     </>
+  );
+}
+
+function ComposerModelOptions({
+  inferenceUrl, baseCatalog, perModel, saved, pending, change
+}: {
+  inferenceUrl: string;
+  baseCatalog: string;
+  perModel: boolean;
+  saved: ModelPreference | null | undefined;
+  pending: boolean;
+  change: (action: () => Promise<void>, failure: string) => Promise<void>;
+}) {
+  const { locale, L } = useI18n();
+  const views = useViewCache();
+  const requestedModel = saved?.model;
+  const keyFor = (id?: string) => baseCatalog + (perModel && id ? '&model=' + encodeURIComponent(id) : '');
+  const key = keyFor(requestedModel);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [loaded, setLoaded] = useState<{ key: string; data: ConfigView }>();
+  const cached = views.peek<ConfigView>(key);
+  const data = loaded?.key === key ? loaded.data : cached;
+  const catalog = data?.catalog;
+  const effective = saved === undefined ? data?.preference : saved;
+  const selected = catalog?.models.find(item => item.id === (effective?.model ?? catalog.defaultModel)) ?? catalog?.models[0];
+  const savedEffort = effective?.effort ?? '';
+  const effort = selected && effective?.model === selected.id && selected.efforts.includes(savedEffort)
+    ? savedEffort : selected?.defaultEffort ?? '';
+
+  useEffect(() => {
+    let active = true;
+    setFailed(false);
+    void views.json<ConfigView>(key, 120000).then(result => {
+      if (active) setLoaded({ key, data: result });
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [views, key, retry]);
+
+  async function save(modelId: string, nextEffort: string, nextCatalog: ModelCatalog) {
+    const response = await fetch(inferenceUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: modelId, effort: nextEffort || null })
+    });
+    if (!response.ok) throw new Error('inference_save_failed');
+    const { preference } = await response.json() as { preference: ModelPreference };
+    const nextKey = keyFor(preference.model);
+    const result = { catalog: nextCatalog, preference };
+    views.put(nextKey, result);
+    views.put(inferenceUrl, { preference });
+    setLoaded({ key: nextKey, data: result });
+  }
+
+  function choose(modelId: string) {
+    if (!catalog || modelId === selected?.id) return;
+    void change(async () => {
+      const next = perModel ? (await views.json<ConfigView>(keyFor(modelId), 120000)).catalog : catalog;
+      const model = next.models.find(item => item.id === modelId);
+      if (!model) throw new Error('selected_model_unavailable');
+      await save(model.id, model.defaultEffort ?? '', next);
+    }, L('模型未切换，请重试。', 'Could not change the model. Try again.'));
+  }
+
+  return (
+    <section className="space-y-2" aria-label={L('模型与推理强度', 'Model and reasoning effort')}>
+      <div className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+        <SlidersHorizontal size={14} aria-hidden="true" />{L('模型与推理强度', 'Model and reasoning effort')}
+      </div>
+      {failed && !catalog ? <div role="alert" className="flex items-center justify-between gap-2 text-sm text-destructive-foreground">
+        {L('暂时无法读取模型列表', 'Unable to load models')}
+        <Button type="button" variant="ghost" size="xs" onClick={() => { views.invalidate(key); setRetry(value => value + 1); }}>
+          {L('重试', 'Retry')}
+        </Button>
+      </div> : !catalog ? <p role="status" className="text-xs text-muted-foreground">{L('正在读取模型…', 'Loading models…')}</p> :
+        catalog.models.length === 0 ? <p className="text-xs text-muted-foreground">{L('由执行端自动选择模型', 'Model selected by the runtime')}</p> : (
+          <>
+            <div className="max-h-40 divide-y divide-border overflow-y-auto rounded-xl border border-border bg-card">
+              {catalog.models.map(model => <button key={model.id} type="button" disabled={pending}
+                aria-pressed={model.id === selected?.id} onClick={() => choose(model.id)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-accent">
+                <span className="min-w-0 truncate">{model.label}</span>
+                {model.id === selected?.id && <Check size={14} className="shrink-0 text-primary" aria-hidden="true" />}
+              </button>)}
+            </div>
+            {selected && selected.efforts.length > 0 && (
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label={L('推理强度', 'Reasoning effort')}>
+                {(selected.defaultEffort ? selected.efforts : ['', ...selected.efforts]).map(value =>
+                  <button key={value} type="button" aria-pressed={value === effort} disabled={pending}
+                    onClick={() => void change(() => save(selected.id, value, catalog),
+                      L('推理强度未保存，请重试。', 'Could not save reasoning effort.'))}
+                    className="composer-setting-option min-h-8 rounded-full border border-border px-3 text-xs hover:bg-accent">
+                    {effortLabel(value, locale)}
+                  </button>)}
+              </div>
+            )}
+          </>
+        )}
+    </section>
   );
 }

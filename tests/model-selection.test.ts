@@ -66,24 +66,29 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
     page.setDefaultTimeout(12000);
     const sidebar = (name: string) => page.locator('.channel-open-btn').filter({ hasText: name });
-    const picker = page.getByRole('button', { name: '模型与推理强度' });
-    const panel = page.getByRole('dialog', { name: '模型与推理强度' });
-    const change = async (model: string, effort?: string) => {
-      await picker.click();
-      await panel.locator('input[name=inference-model][value="' + model + '"]').check();
-      await page.waitForFunction(
-        (value) =>
-          document.querySelector<HTMLInputElement>('input[name=inference-model]:checked')?.value === value,
-        model
-      );
-      if (effort) await panel.locator('input[name=inference-effort][value="' + effort + '"]').check();
-      else assert.equal(await panel.getByRole('group', {name:'推理强度'}).count(), 0);
-      await panel.getByText('应用到下次执行').click();
+    const picker = page.getByRole('button', { name: 'Agent 设置', exact: true });
+    const panel = page.getByRole('dialog', { name: 'Agent 设置' });
+    const switchMember = panel.getByRole('button', { name: '切换成员' });
+    const close = async () => {
+      await panel.getByRole('button', { name: '关闭 Agent 设置' }).click();
       await panel.waitFor({ state: 'hidden' });
+    };
+    const change = async (model: string, effort?: string) => {
+      if (!await panel.isVisible()) await picker.click();
+      await panel.getByRole('button', { name: model, exact: true }).click();
+      await panel.getByRole('button', { name: model, exact: true, pressed: true }).waitFor();
+      const efforts = panel.getByRole('group', { name: '推理强度' });
+      if (effort) {
+        await efforts.getByRole('button', { name: effort, exact: true }).click();
+        await efforts.getByRole('button', { name: effort, exact: true, pressed: true }).waitFor();
+      } else {
+        assert.equal(await efforts.count(), 0);
+      }
+      await close();
     };
     await page.goto(url);
     await sidebar('工作一').click();
-    await change('deep', 'high');
+    await change('deep', '高');
     await page.reload();
     await picker.filter({ hasText: 'deep · 高' }).waitFor();
     await page.locator('.chat-composer textarea').fill('返回执行端收到的选项');
@@ -104,21 +109,24 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     const delayedOwner = new Promise<void>(resolve => {releaseSwitch = resolve;});
     await page.route('**/threads/*/owner', async route => {await delayedOwner; await route.continue();}, {times:1});
     await page.locator('.chat-composer textarea').fill('先保留这段草稿');
-    await page.locator('.composer-member-picker-btn').click();
-    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: 'Beta' }).click();
+    await picker.click();
+    await switchMember.click();
+    await panel.getByRole('button', { name: 'Beta', exact: true }).click();
     try {
       await page.getByText('正在切换成员…',{exact:true}).waitFor();
-      assert.equal(await picker.count(),0);
+      assert.equal(await panel.getByRole('region', { name: '模型与推理强度' }).count(), 0);
       assert.ok(await page.getByRole('button',{name:'发送消息',exact:true}).isDisabled());
     } finally {releaseSwitch();}
 
-    await picker.filter({ hasText: /^模型$/ }).waitFor();
+    await switchMember.filter({ hasText: 'Beta' }).waitFor();
     await change('fixed');
-    await page.locator('.composer-member-picker-btn').click();
-    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: 'Alpha' }).click();
+    await picker.click();
+    await switchMember.click();
+    await panel.getByRole('button', { name: 'Alpha', exact: true }).click();
+    await close();
     await picker.filter({ hasText: 'deep · 高' }).waitFor();
     await sidebar('工作二').click();
-    await picker.filter({ hasText: /^模型$/ }).waitFor();
+    await picker.filter({ hasText: /^Alpha$/ }).waitFor();
     await sidebar('工作一').click();
     const invalid = await page.request.put(url + '/api/v2/threads/' + first.id + '/members/Alpha/inference', {
       data: { model: 'deep', effort: 'unknown' }
@@ -127,6 +135,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     assert.equal(app.registry.getPreference(first.id, 'Alpha')?.effort, 'high');
     await picker.click();
     await panel.getByRole('group', {name: '推理强度'}).waitFor();
+    await page.route('**/inference', route => route.fulfill({ status: 409 }), { times: 1 });
+    await panel.getByRole('group', { name: '推理强度' }).getByRole('button', { name: '低', exact: true }).click();
+    await panel.getByRole('alert').getByText('推理强度未保存，请重试。').waitFor();
+    assert.equal(app.registry.getPreference(first.id, 'Alpha')?.effort, 'high');
+    await panel.getByRole('group', { name: '推理强度' }).getByRole('button', { name: '高', exact: true, pressed: true }).waitFor();
     await page.keyboard.press('Escape');
     await page.locator('.chat-composer textarea').fill('保留输入的草稿');
     let catalogRequests = 0;

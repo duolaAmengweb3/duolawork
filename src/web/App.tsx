@@ -6,8 +6,7 @@ import { MobileSheet } from './lib/mobile-sheet.js';
 import type { MobileTarget } from '../shared/notification-types.js';
 import { ViewCache, ViewCacheContext, useViewCache, useViewData } from './view-cache.js';
 import { Toaster } from 'sonner';
-import { ModelPicker } from './ModelPicker.js';
-import { NativeComposerPicker, NativeWorkspaceAction } from './NativeConversationControls.js';
+import { ComposerSettings, NativeWorkspaceAction, type ComposerMode } from './NativeConversationControls.js';
 import { WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
 import { ThreadStatusHud, MobileHudStrip } from './ThreadStatusHud.js';
 import { WorkMateForward } from './WorkMateForward.js';
@@ -67,7 +66,6 @@ import {
   type ExecutionNodeRecord,
   type HandoffNoticeMeta,
   type MemberRecord,
-  type PermissionMode,
   type SpaceFolderRecord,
   type SpaceItemKind,
   type SpaceItemView,
@@ -103,7 +101,6 @@ import { Button } from './components/ui/button.js';
 import { Frame, FramePanel } from './components/ui/frame.js';
 import { EmptyThreadWelcome } from './components/EmptyThreadWelcome.js';
 import { useI18n, type Locale } from './lib/i18n.js';
-import { PermissionPicker } from './PermissionPicker.js';
 import { Menu as ToolbarMenu, MenuItem, MenuPopup, MenuTrigger } from './components/ui/menu.js';
 
 const pendingApprovalsUrl = (threadId: string) => '/api/v2/approvals?status=pending&threadId=' + encodeURIComponent(threadId);
@@ -489,8 +486,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
 
   // Custom popover states
   const [switchingThreads, setSwitchingThreads] = useState<Set<string>>(() => new Set());
-  const [ownerMenuOpen, setOwnerMenuOpen] = useState<boolean>(false);
   const [mobileToolsOpen, setMobileToolsOpen] = useState<boolean>(false);
+  const composerNativeBack = useRef<(() => void) | null>(null);
   const [taskModalOpen, setTaskModalOpen] = useState<boolean>(false);
   const [todosByMainId, setTodosByMainId] = useState<Record<string, ThreadTodoRecord[]>>({});
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(false);
@@ -691,7 +688,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     setTaskModalOpen(false);
     setEditingThreadTitle(false);
     setEditingWorkspace(false);
-    setOwnerMenuOpen(false);
     setMobileToolsOpen(false);
     setLeadMenuOpen(false);
     setConfirmDeleteTaskId(null);
@@ -1875,7 +1871,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     if (!mobileRuntime()) return;
     const back = (event: Event) => {
       if (event.defaultPrevented || document.querySelector('.native-reader')) return;
-      if (mobileSidebarOpen) {
+      if (composerNativeBack.current) composerNativeBack.current();
+      else if (mobileSidebarOpen) {
         if (__DW_NATIVE_SHELL__ && sidebarOpenedByBack.current) return;
         setMobileSidebarOpen(false);
       } else if (__DW_NATIVE_SHELL__ && mobileToolsOpen) setMobileToolsOpen(false);
@@ -2268,7 +2265,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   };
 
   const handleSwitchOwner = async (memberId: string) => {
-    setOwnerMenuOpen(false);
     setEditingWorkspace(false);
     if (!activeThreadId || switchingThreads.has(activeThreadId) || activeThread?.activeOwnerMemberId === memberId) return;
     if (isPendingThreadId(activeThreadId)) {
@@ -2290,7 +2286,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       });
       if (!res.ok) throw new Error();
       const data = await res.json();
-      setThreads(prev => prev.map(t => t.id === targetThreadId ? data.thread : t));
+      updateDevelopmentThread(data.thread);
       if (activeThreadIdRef.current === targetThreadId) {
         setPendingHandoffPreviews({});
         setMessagesThreadId(targetThreadId);
@@ -2298,8 +2294,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         setMessages(data.messages || []);
       }
       await loadBootstrap(true);
-    } catch {
-      showChatNotice(L('暂时无法确认对接成员，请稍后重试', 'Unable to confirm member handoff right now.'));
     } finally {
       setSwitchingThreads(prev => {
         const next = new Set(prev);
@@ -2463,27 +2457,15 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     });
   };
 
-  const setThreadPermission = async (threadId: string, permissionMode: PermissionMode) => {
-    try {
-      const { thread } = await workMateRequest<{ thread: ThreadRecord }>(threadUrl(threadId), 'PATCH', { permissionMode });
-      setThreads(current => current.map(item => item.id === threadId ? thread : item));
-      setSidebarMates(current => current.map(item => item.thread.id === threadId ? { ...item, thread } : item));
-    } catch (error) { showChatNotice((error as Error).message); }
-  };
-
   const updateDevelopmentThread = (thread: ThreadRecord) => {
     setThreads(current => current.map(item => item.id === thread.id ? thread : item));
     setSidebarMates(current => current.map(item => item.thread.id === thread.id ? {...item,thread} : item));
   };
-  const togglePlan = async () => {
-    if (!activeThread) return;
-    try {
-      const {thread}=await workMateRequest<{thread:ThreadRecord}>(threadUrl(activeThread.id),'PATCH',
-        {interactionMode:activeThread.interactionMode==='plan'?'default':'plan'});
-      updateDevelopmentThread(thread);
-    } catch(error) { showChatNotice((error as Error).message); }
+  const setComposerMode = async (threadId: string, mode: ComposerMode) => {
+    const patch = mode === 'plan' ? { interactionMode: 'plan' } : { interactionMode: 'default', permissionMode: mode };
+    const { thread } = await workMateRequest<{ thread: ThreadRecord }>(threadUrl(threadId), 'PATCH', patch);
+    updateDevelopmentThread(thread);
   };
-
 
   const forkAtMessage = async (message: ThreadMessageRecord) => {
     try {
@@ -3256,9 +3238,23 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     : undefined;
   const showWorkspaceBinding = isLocalCodingMember(currentOwner) || Boolean(activeThread?.workspacePath);
   const hasRunningTurn = sending || waitingForTurn;
-  const planToggle = activeThread && controlsEnabled && <button type="button" className="composer-plan-toggle"
-    aria-pressed={activeThread.interactionMode==='plan'} disabled={hasRunningTurn||isPendingThreadId(activeThread.id)}
-    title={L('先只读调研，批准方案后再执行','Research first; execute after approval')} onClick={()=>void togglePlan()}>Plan</button>;
+  const composerSettings = activeThread && (
+    <ComposerSettings key={activeThread.id}
+      thread={activeThread}
+      members={members}
+      ownerName={currentOwner?.name || activeThread.activeOwnerMemberId}
+      ownerDriver={typeof ownerDriver === 'string' ? ownerDriver : undefined}
+      switching={switchingThreads.has(activeThread.id)}
+      controlsEnabled={controlsEnabled && !isPendingThreadId(activeThread.id)}
+      inferenceSupported={!isPendingThreadId(activeThread.id) && Boolean(currentOwner) &&
+        ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(String(ownerDriver))}
+      running={hasRunningTurn}
+      native={__DW_NATIVE_SHELL__}
+      nativeBack={composerNativeBack}
+      onSwitch={handleSwitchOwner}
+      onModeChange={mode => setComposerMode(activeThread.id, mode)}
+    />
+  );
   const spaceThread = threads.find((t) => t.id === spaceThreadId) ?? null;
   const taskThreadId = taskDetail?.task.executionThreadId ?? taskDetail?.task.sourceThreadId;
   const spaceChatThread = viewMode === 'thread' ? activeThread
@@ -3701,10 +3697,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       leaveWideSpace={() => setWideSpace(false)}
       data-build-id={buildId}
       className={`communication${mobileSidebarOpen ? ' mobile-sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}
-      onClick={() => {
-        setOwnerMenuOpen(false);
-        setLeadMenuOpen(false);
-      }}
+      onClick={() => setLeadMenuOpen(false)}
     >
       {/* Left Sidebar: Exact 1.9.6 DuolaWork Brand + Nav + Spacious Conversations */}
       <aside id="workbench-sidebar" className="comm-sidebar">
@@ -5334,7 +5327,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       void uploadChatImages(files);
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Escape') setOwnerMenuOpen(false);
                       if (!__DW_NATIVE_SHELL__ && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         void handleSendMessage();
@@ -5471,123 +5463,13 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                             </MenuPopup>
                           </ToolbarMenu>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setOwnerMenuOpen((o) => !o)}
-                          disabled={switchingThreads.has(activeThread.id)}
-                          className="composer-member-picker-btn"
-                          aria-label={L('切换当前对接成员', 'Switch active member')}
-                          aria-expanded={ownerMenuOpen}
-                          title={L('切换当前对接成员', 'Switch active member')}
-                        >
-                          <AgentAvatar
-                            small
-                            name={currentOwner?.name || activeThread.activeOwnerMemberId}
-                            platformId={currentOwner?.platformId}
-                            status={currentOwner?.status}
-                          />
-                          <span className="composer-member-picker-name">{currentOwner?.name || activeThread.activeOwnerMemberId}</span>
-                          <ChevronDown size={11} />
-                        </button>
-                        {ownerMenuOpen && (
-                          <div className="mention-picker" role="listbox" aria-label={L('选择对接成员', 'Select member')}>
-                            {members.map((m) => (
-                              <button
-                                key={m.id}
-                                type="button"
-                                role="option"
-                                aria-selected={m.id === activeThread.activeOwnerMemberId}
-                                className={m.id === activeThread.activeOwnerMemberId ? 'is-selected' : ''}
-                                onClick={() => {
-                                  setOwnerMenuOpen(false);
-                                  void handleSwitchOwner(m.id);
-                                }}
-                              >
-                                <AgentAvatar small name={m.name} platformId={m.platformId} status={m.status} />
-                                <span className="mention-picker-name">{m.name}</span>
-                                {m.id === activeThread.activeOwnerMemberId && <Check size={12} className="mention-picker-check" />}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {switchingThreads.has(activeThread.id) ? (
-                          <small role="status">{L('正在切换成员…', 'Switching member…')}</small>
-                        ) : (
-                          !isPendingThreadId(activeThread.id) &&
-                          currentOwner &&
-                          ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(String(ownerDriver)) && (
-                            <ModelPicker
-                              key={activeThread.id + '/' + currentOwner.id}
-                              threadId={activeThread.id}
-                              memberId={currentOwner.id}
-                              perModel={ownerDriver === 'acp-stdio'}
-                            />
-                          )
-                        )}
-                        <button
-                          type="button"
-                          disabled={uploadingChatImages}
-                          onClick={() => composerImageRef.current?.click()}
-                          className="dw-btn dw-btn-ghost dw-btn-icon"
-                          aria-label={L('发送图片', 'Attach image')}
-                          title={uploadingChatImages ? L('图片上传中…', 'Uploading images…') : L('添加图片到对话', 'Attach image to thread')}
-                        >
-                          <ImagePlus size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => composerFileRef.current?.click()}
-                          className="dw-btn dw-btn-ghost dw-btn-icon"
-                          aria-label={L('上传文件到协作空间', 'Upload file to Collaboration Space')}
-                          title={L('上传任意格式文件到资料区', 'Upload file to Materials')}
-                        >
-                          <Paperclip size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSpaceOpen(true);
-                            setSpaceTab('documents');
-                          }}
-                          className="dw-btn dw-btn-ghost dw-btn-icon"
-                          aria-label={L('打开协作资料', 'Open Collaboration Materials')}
-                          title={L('打开协作资料', 'Open Collaboration Materials')}
-                        >
-                          <FileText size={15} />
-                        </button>
+                        {composerSettings}
                       </div>
                     )}
 
                     <div className="composer-toolbar-right">
-                      {!__DW_NATIVE_SHELL__ && (
-                        <>
-                          <ComposerQuota key={currentOwner?.id} member={currentOwner} revision={quotaRevision} />
-                          {controlsEnabled && (
-                            <PermissionPicker
-                              value={activeThread.permissionMode ?? 'full_access'}
-                              member={currentOwner}
-                              onChange={(mode) => void setThreadPermission(activeThread.id, mode)}
-                            />
-                          )}
-                          {planToggle}
-                        </>
-                      )}
-                      {__DW_NATIVE_SHELL__ && planToggle}
-                      {__DW_NATIVE_SHELL__ && (
-                        <NativeComposerPicker
-                          key={activeThread.id}
-                          thread={activeThread}
-                          members={members}
-                          ownerName={currentOwner?.name || activeThread.activeOwnerMemberId}
-                          ownerDriver={ownerDriver ? String(ownerDriver) : undefined}
-                          switching={switchingThreads.has(activeThread.id)}
-                          permissionMode={activeThread.permissionMode ?? 'full_access'}
-                          controlsEnabled={controlsEnabled}
-                          inferenceSupported={!isPendingThreadId(activeThread.id) && Boolean(currentOwner) && ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(String(ownerDriver))}
-                          onSwitch={memberId => void handleSwitchOwner(memberId)}
-                          onPermissionChange={mode => void setThreadPermission(activeThread.id, mode)}
-                        />
-                      )}
+                      {!__DW_NATIVE_SHELL__ && <ComposerQuota key={currentOwner?.id} member={currentOwner} revision={quotaRevision} />}
+                      {__DW_NATIVE_SHELL__ && composerSettings}
                       {hasRunningTurn && __DW_NATIVE_SHELL__ ? (
                         <button
                           type="button"

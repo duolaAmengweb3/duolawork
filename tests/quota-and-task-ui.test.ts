@@ -97,8 +97,11 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
       await fs.mkdir(captures, { recursive: true });
       await page.locator('.composer-toolbar-right').screenshot({ path: path.join(captures, 'composer-quota.png'), animations: 'disabled' });
     }
-    await page.locator('.composer-member-picker-btn').click();
-    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: 'Codex' }).click();
+    await page.getByRole('button', { name: 'Agent 设置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Agent 设置' });
+    await settings.getByRole('button', { name: '切换成员' }).click();
+    await settings.getByRole('button', { name: 'Codex', exact: true }).click();
+    await settings.getByRole('button', { name: '关闭 Agent 设置' }).click();
     await composer.getByText('5h 71% · 周 35%', { exact: true }).waitFor();
     assert.match(await composer.getAttribute('title') ?? '', /Codex Extra\n15 小时 88%/);
     assert.match(await composer.getAttribute('title') ?? '', /后重置/);
@@ -213,7 +216,7 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     }
 
     await page.goto(url);
-    await page.locator('.inference-trigger').filter({ hasText: longModel }).waitFor();
+    await page.locator('.composer-settings-trigger').filter({ hasText: longModel }).waitFor();
     await composer.getByText('5h 71% · 周 35%', { exact: true }).waitFor();
     await page.setViewportSize({ width: 1080, height: 900 });
     await widthHandle.press('End');
@@ -248,8 +251,8 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     const fileChooser = page.waitForEvent('filechooser');
     await page.getByRole('menuitem', { name: '上传文件到协作空间' }).click();
     await fileChooser;
-    await page.getByRole('button', { name: '对话权限' }).click();
-    const permissionMenu = page.getByRole('menu').filter({ hasText: '关键操作先问我' });
+    await page.getByRole('button', { name: 'Agent 设置', exact: true }).click();
+    const permissionMenu = page.getByRole('dialog', { name: 'Agent 设置' });
     const permissionBounds = (await permissionMenu.boundingBox())!;
     assert.ok(permissionBounds.x >= 0 && permissionBounds.x + permissionBounds.width <= 320);
     await page.keyboard.press('Escape');

@@ -25,6 +25,19 @@ function findChromeExecutable(): string | undefined {
   return candidates.find((p) => fs.existsSync(p));
 }
 
+async function openAgentSettings(page: import('playwright').Page) {
+  await page.getByRole('button', { name: 'Agent 设置', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: 'Agent 设置' });
+  await settings.getByRole('button', { name: '切换成员' }).click();
+  return settings;
+}
+
+async function switchAgent(page: import('playwright').Page, name: string) {
+  const settings = await openAgentSettings(page);
+  await settings.getByRole('button', { name, exact: true }).click();
+  await settings.getByRole('button', { name: '关闭 Agent 设置' }).click();
+}
+
 test('WorkMate manages two wake-ups independently and shows a completed review', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dw-mate-wake-ui-'));
   const app = new DuolaWorkApp({ dbPath: path.join(tmp, 'ui.sqlite'), filesDir: path.join(tmp, 'files'),
@@ -148,11 +161,11 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await page.getByRole('dialog', { name: '新建 Mate' }).getByRole('button', { name: '创建', exact: true }).click();
     await page.getByRole('heading', { name: 'Mate 1', exact: true, level: 1 }).waitFor();
     assert.equal(await page.locator('.chat-composer').count(), 1);
-    await page.locator('.composer-member-picker-btn').click();
-    const memberListbox = page.getByRole('listbox', { name: '选择对接成员' });
-    assert.equal(await memberListbox.getByRole('option', { name: /主流程成员/ }).getAttribute('aria-selected'), 'true');
-    await memberListbox.getByRole('option', { name: /复核成员/ }).click();
-    await page.waitForFunction(() => document.querySelector('.composer-member-picker-name')?.textContent?.trim() === '复核成员');
+    const settings = await openAgentSettings(page);
+    assert.equal(await settings.getByRole('button', { name: '主流程成员', exact: true }).getAttribute('aria-current'), 'true');
+    await settings.getByRole('button', { name: '复核成员', exact: true }).click();
+    await settings.getByRole('button', { name: '关闭 Agent 设置' }).click();
+    await page.locator('.composer-settings-trigger', { hasText: '复核成员' }).waitFor();
     assert.equal(app.threads.getThread(root.id)?.activeOwnerMemberId, '主流程成员');
     await page.getByRole('button', { name: '重命名对话' }).click();
     const titleInput = page.locator('.comm-header input.dw-input');
@@ -515,8 +528,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
 
     // 7. Visual Context Handoff Divider + Expandable Inspector:
     //    Switch owner from Gemini2VPS -> Codex inside Thread B, verify pending divider -> preview -> send -> delivered inspector!
-    await page.locator('.composer-member-picker-btn').click();
-    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: /Codex/ }).click();
+    await switchAgent(page, 'Codex');
     await page.waitForSelector('text=上下文交接待处理');
     await page.getByRole('button', { name: /上下文交接待处理/ }).click();
     await page.waitForSelector('[aria-label="上下文交接详情"]');
@@ -743,16 +755,14 @@ test('DW2-26: Real-human full Chrome click-through across Chat, Archive/Undo, Ta
     assert.equal(await page.locator('.task-overview-state:has-text("等待定时触发")').count(), 3);
 
     // 2. Switch to OfflineBot -> header shows offline status indicator, failed send surfaces error toast!
-    await page.locator('.composer-member-picker-btn').click();
-    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: /OfflineBot/ }).click();
+    await switchAgent(page, 'OfflineBot');
     await page.waitForSelector('.comm-header-main .avatar-availability[data-status="offline"]');
     await page.locator('.chat-composer textarea').fill('触发离线报错');
     await page.getByRole('button', { name: '发送消息' }).click();
     await page.waitForSelector('.comm-toast:has-text("模拟离线节点不可达")');
 
     // 3. Switch to Codex, test concurrent per-thread sending without cross-thread lock or overwrite + Stop button
-    await page.locator('.composer-member-picker-btn').click();
-    await page.getByRole('listbox', { name: '选择对接成员' }).getByRole('option', { name: /Codex/ }).click();
+    await switchAgent(page, 'Codex');
     await page.waitForSelector('.comm-header-main .avatar-availability[data-status="ready"]');
     await page.locator('.chat-composer textarea').fill('TRIGGER_SLOW 请慢速处理');
     await page.getByRole('button', { name: '发送消息' }).click();

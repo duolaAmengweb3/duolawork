@@ -483,10 +483,12 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
     await page.locator('.owner-message').filter({ hasText: '我们核对一下这条' }).waitFor();
 
     // Composer compact member picker
-    await page.locator('.composer-member-picker-btn').click();
-    const memberMenu = page.getByRole('listbox', { name: '选择对接成员' });
-    await memberMenu.getByRole('option', { name: 'Gemini' }).click();
-    await page.locator('.composer-member-picker-btn', { hasText: 'Gemini' }).waitFor();
+    await page.getByRole('button', { name: 'Agent 设置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Agent 设置' });
+    await settings.getByRole('button', { name: '切换成员' }).click();
+    await settings.getByRole('button', { name: 'Gemini', exact: true }).click();
+    await settings.getByRole('button', { name: '关闭 Agent 设置' }).click();
+    await page.locator('.composer-settings-trigger', { hasText: 'Gemini' }).waitFor();
 
     // HUD collapse -> capsule -> expand -> Twin Wings tall-thread wheel scroll containment -> open Space -> compact fallback screenshot
     await rightHud.getByRole('button', { name: '收起会话状态' }).click();
