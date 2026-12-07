@@ -695,11 +695,6 @@ body {
   color: var(--muted-foreground);
 }
 
-.native-content .message-content > header > button,
-.native-content .message-content > header > button.msg-todo-btn {
-  opacity: 0.72;
-}
-
 .hud-board.is-sheet .hud-todo-del {
   opacity: 0.62;
   width: 28px;

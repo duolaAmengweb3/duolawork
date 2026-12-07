@@ -593,7 +593,8 @@
 .owner-message { flex-direction:row-reverse; }
 .owner-message > .message-content { flex:0 1 auto; max-width:min(82%,750px); display:flex; flex-direction:column; align-items:flex-end; }
 .owner-message > .message-content > * { max-width:100%; }
-.owner-message .message-content > header { justify-content:flex-end; flex-wrap:wrap; gap:7px; }
+.owner-message .message-content > header { justify-content:flex-end; gap:7px; }
+.owner-message .message-header-actions { order:-1; }
 .owner-message .message-markdown {
   background: var(--muted);
   color: var(--foreground);
@@ -612,15 +613,15 @@
   min-height: 20px;
 }
 /* Keep the author line aligned to the desktop avatar through the full turn. */
-.chat-message:not(.owner-message, .relay-message):has(> .agent-avatar) {
+.chat-message:not(.relay-message):has(> .agent-avatar) {
   --message-avatar-size: 38px;
 }
-.chat-message:not(.owner-message, .relay-message) > .agent-avatar {
+.chat-message:not(.relay-message) > .agent-avatar {
   width: var(--message-avatar-size);
   min-width: var(--message-avatar-size);
   height: var(--message-avatar-size);
 }
-.chat-message:not(.owner-message, .relay-message):has(> .agent-avatar) > .message-content > header {
+.chat-message:not(.relay-message):has(> .agent-avatar) > .message-content > header {
   min-height: var(--message-avatar-size);
 }
 .message-content > header strong {
@@ -638,9 +639,28 @@
   color: var(--muted-foreground);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.message-content > header > button {
-  opacity: 0;
+.message-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.message-header-actions:empty { display: none; }
+@media (hover: hover) {
+  .message-header-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .chat-message:is(:hover, :focus-within) .message-header-actions,
+  .message-header-actions:has(.workmate-forward > button[aria-expanded="true"]),
+  .native-content .message-header-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.message-header-actions > button {
   color: var(--muted-foreground);
   display: inline-flex;
   align-items: center;
@@ -648,21 +668,16 @@
   height: 20px;
   border-radius: 5px;
 }
-.message-content > header > button.msg-todo-btn {
+.message-header-actions > .msg-todo-btn {
   width: auto;
   padding: 0 6px;
   font-size: 11px;
   font-weight: 500;
 }
-.message-content > header > button:not(.msg-todo-btn) {
+.message-header-actions > .conversation-fork {
   width: 24px;
 }
-.chat-message:hover header > button,
-.chat-message:focus-within header > button {
-  opacity: 0.85;
-}
-.message-content > header > button:hover {
-  opacity: 1 !important;
+.message-header-actions > button:hover {
   color: var(--foreground);
   background: var(--muted);
 }

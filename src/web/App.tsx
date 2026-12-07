@@ -4908,24 +4908,26 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                     hour: '2-digit', minute: '2-digit'
                                   })}</time>
                                 )}
-                                <WorkMateForward message={m} targets={[
-                                  { id: mainThreadId, title: L('主会话', 'Main conversation') },
-                                  ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))
-                                ]} />
-                                {!isPendingThreadId(activeThread.id) && m.body.trim() && (
-                                  <button
-                                    type="button"
-                                    className="msg-todo-btn"
-                                    aria-label={L('记为待办', 'Save to Todo')}
-                                    title={L('将本条消息记为会话待办', 'Save message as thread todo')}
-                                    onClick={() => void handleCreateTodoFromMessage(m)}
-                                  >
-                                    + {L('记为待办', 'Todo')}
-                                  </button>
-                                )}
-                                {m.turnStatus === 'completed' && (!m.clarificationCard || m.clarificationCard.answeredAt) &&
-                                  <button type="button" className="conversation-fork" title={L('从这里分叉', 'Fork from here')}
-                                    aria-label={L('从这里分叉', 'Fork from here')} onClick={() => void forkAtMessage(m)}><GitFork size={13} /></button>}
+                                <div className="message-header-actions">
+                                  <WorkMateForward message={m} targets={[
+                                    { id: mainThreadId, title: L('主会话', 'Main conversation') },
+                                    ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))
+                                  ]} />
+                                  {!isPendingThreadId(activeThread.id) && m.body.trim() && (
+                                    <button
+                                      type="button"
+                                      className="msg-todo-btn"
+                                      aria-label={L('记为待办', 'Save to Todo')}
+                                      title={L('将本条消息记为会话待办', 'Save message as thread todo')}
+                                      onClick={() => void handleCreateTodoFromMessage(m)}
+                                    >
+                                      + {L('记为待办', 'Todo')}
+                                    </button>
+                                  )}
+                                  {m.turnStatus === 'completed' && (!m.clarificationCard || m.clarificationCard.answeredAt) &&
+                                    <button type="button" className="conversation-fork" title={L('从这里分叉', 'Fork from here')}
+                                      aria-label={L('从这里分叉', 'Fork from here')} onClick={() => void forkAtMessage(m)}><GitFork size={13} /></button>}
+                                </div>
                               </header>
                             )}
                             {!isUser &&

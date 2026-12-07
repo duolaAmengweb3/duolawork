@@ -7,7 +7,8 @@ import {
   FolderOpen,
   Home,
   Shield,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Star
 } from 'lucide-react';
 import {
   permissionModes,
@@ -257,6 +258,8 @@ export function NativeWorkspaceAction({
 
 export type ComposerMode = PermissionMode | 'plan';
 
+const favoriteAgentsKey = 'dw2-favorite-agents';
+
 export function ComposerSettings({
   thread, members, ownerName, ownerDriver, switching, controlsEnabled, inferenceSupported,
   running, native, nativeBack, onSwitch, onModeChange
@@ -280,8 +283,18 @@ export function ComposerSettings({
   const [choosingMember, setChoosingMember] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(favoriteAgentsKey) ?? '[]');
+      if (Array.isArray(saved)) return new Set(saved.filter(id => typeof id === 'string'));
+    } catch { /* Storage is optional. */ }
+    return new Set();
+  });
   const changing = useRef(false);
   const current = members.find(member => member.id === thread.activeOwnerMemberId);
+  const orderedMembers = choosingMember ? [...members].sort((a, b) =>
+    Number(favoriteIds.has(b.id)) - Number(favoriteIds.has(a.id))
+  ) : members;
   const inferenceUrl = '/api/v2/threads/' + encodeURIComponent(thread.id) + '/members/' +
     encodeURIComponent(thread.activeOwnerMemberId) + '/inference';
   const baseCatalog = inferenceUrl + '?catalog=1';
@@ -303,6 +316,14 @@ export function ComposerSettings({
     setOpen(next);
     setChoosingMember(false);
     setError('');
+  }
+
+  function toggleFavorite(memberId: string) {
+    const next = new Set(favoriteIds);
+    if (next.has(memberId)) next.delete(memberId);
+    else next.add(memberId);
+    setFavoriteIds(next);
+    try { localStorage.setItem(favoriteAgentsKey, JSON.stringify([...next])); } catch { /* Storage is optional. */ }
   }
 
   useLayoutEffect(() => {
@@ -355,13 +376,14 @@ export function ComposerSettings({
             </button>
             {choosingMember && <ul aria-label={L('可选成员', 'Available agents')}
               className="m-0 max-h-40 list-none divide-y divide-border overflow-y-auto rounded-xl border border-border bg-card p-0">
-              {members.map(member => {
+              {orderedMembers.map(member => {
                 const isCurrent = member.id === current?.id;
+                const isFavorite = favoriteIds.has(member.id);
                 const status = member.statusMessage || (
                   member.status === 'ready' || member.status === 'busy' ? L('在线', 'Online') : L('离线', 'Offline')
                 );
                 return (
-                  <li key={member.id}>
+                  <li key={member.id} className="flex items-center gap-1 pr-1">
                     <button type="button" aria-label={member.name} aria-description={status}
                       aria-current={isCurrent || undefined} disabled={pending || switching}
                       onClick={() => {
@@ -371,10 +393,18 @@ export function ComposerSettings({
                           setChoosingMember(false);
                         }, L('没有切换成功，请重试。', 'Could not switch agents. Try again.'));
                       }}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm hover:bg-accent">
+                      className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-sm hover:bg-accent">
                       <AgentAvatar small name={member.name} platformId={member.platformId} status={member.status} />
                       <span className="min-w-0 flex-1 truncate">{member.name}</span>
                       {isCurrent && <Check size={14} className="shrink-0 text-primary" aria-hidden="true" />}
+                    </button>
+                    <button type="button" aria-pressed={isFavorite}
+                      aria-label={L(`收藏 ${member.name}`, `Favorite ${member.name}`)}
+                      title={isFavorite ? L('取消收藏', 'Remove from favorites') : L('收藏', 'Add to favorites')}
+                      onClick={() => toggleFavorite(member.id)}
+                      className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-accent ${isFavorite
+                        ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}>
+                      <Star size={16} fill={isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
                     </button>
                   </li>
                 );

@@ -128,8 +128,9 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await page.locator('.channel-open-btn').filter({ hasText: '双唤醒测试' }).click();
     await page.getByRole('heading', { name: '双唤醒测试' }).waitFor();
     assert.equal(await page.getByText('确认交付正文符合要求。', { exact: true }).count(), 0);
-    const forwarded = page.locator('.chat-message').filter({ hasText: '第一条执行' }).getByRole('button', { name: '转发', exact: true });
-    await forwarded.click();
+    const sourceMessage = page.locator('.chat-message').filter({ hasText: '第一条执行' });
+    await sourceMessage.hover();
+    await sourceMessage.getByRole('button', { name: '转发', exact: true }).click();
     await page.getByRole('radio', { name: '我的复核 Mate', exact: true }).check();
     await page.getByRole('button', { name: '排队投递' }).click();
     await mateTab.click();

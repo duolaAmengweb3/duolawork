@@ -342,6 +342,31 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
     await page.getByRole('button', { name: '隐藏协作空间' }).click();
     await page.locator('.comm-stage.has-twin-wings').waitFor();
 
+    const ownerMessage = page.locator('.owner-message').first();
+    const headerActions = ownerMessage.locator('.message-header-actions');
+    const messageTime = ownerMessage.locator('header time');
+    const ownerAvatar = ownerMessage.locator(':scope > .agent-avatar');
+    const opacity = () => headerActions.evaluate(element => getComputedStyle(element).opacity);
+    await page.mouse.move(0, 0);
+    assert.equal(await opacity(), '0');
+    const time = (await messageTime.boundingBox())!;
+    const avatar = (await ownerAvatar.boundingBox())!;
+    const actions = (await headerActions.boundingBox())!;
+    assert.ok(avatar.x - time.x - time.width <= 14, 'Time should sit beside the owner avatar');
+    assert.ok(Math.abs((time.y + time.height / 2) - (avatar.y + avatar.height / 2)) <= 2);
+    assert.ok(actions.x + actions.width < time.x, 'Actions should sit left of the owner and time');
+    await ownerMessage.hover();
+    assert.equal(await opacity(), '1');
+    assert.deepEqual(await messageTime.boundingBox(), time, 'Hover should keep identity in place');
+    await ownerMessage.getByRole('button', { name: '转发', exact: true }).click();
+    await ownerMessage.getByRole('group', { name: '转给' }).waitFor();
+    await ownerMessage.getByRole('button', { name: '转发', exact: true }).click();
+    await page.mouse.move(0, 0);
+    await ownerMessage.getByRole('button', { name: '记为待办' }).focus();
+    assert.equal(await opacity(), '1');
+    await ownerMessage.getByRole('button', { name: '记为待办' }).blur();
+    assert.equal(await opacity(), '0');
+
     // Anti-Drift #3 & #6 checks: Single-row header, no brand subtitle, no quick-mentions, no connected bottom note, no full path
     const checks = await page.evaluate(() => {
       const header = document.querySelector('.comm-header') as HTMLElement;
