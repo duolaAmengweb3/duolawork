@@ -60,6 +60,8 @@ export class ChatImageDelivery {
 
   constructor(private readonly input: TurnDispatchInput) {}
 
+  get hasAttachedImage() { return this.uploaded.size > 0; }
+
   toolResult(tool: string, args: Record<string, unknown>, result: unknown) {
     if (tool !== 'chat_attach_image' && tool !== 'space_save_file') return;
     if (!result || typeof result !== 'object' || !('markdownEmbed' in result)) return;

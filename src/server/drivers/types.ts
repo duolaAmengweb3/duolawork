@@ -323,6 +323,7 @@ export interface TurnDispatchInput {
   cancelApprovals?: () => void;
   /** Task delivery may be carried by a verified artifact instead of chat text. */
   allowEmptyReply?: boolean;
+  hasChatDelivery?: () => boolean;
   readOnly?: boolean;
   workspaceOnly?: boolean;
   permissionMode?: import('../../shared/types.js').PermissionMode;
@@ -350,6 +351,7 @@ export interface GeneratedImage {
 
 export interface TurnExecutionResult {
   generatedImages?: GeneratedImage[];
+  nativeTurns?: number;
   text: string;
   nativeSessionId: string;
   nativeTurnId: string | null;

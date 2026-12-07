@@ -27,6 +27,9 @@ import {
   type TurnStreamEvent
 } from './types.js';
 
+type AcpTurn = { stopReason?: string; turnId?: unknown; usage?: unknown };
+const replyRecoveryPrompt = '请直接补上对上一条用户消息的最终正文。只用已获得的信息和来源，不要继续搜索、运行命令、修改文件或调用工具。缺少证据的地方明确说明。';
+
 type AcpOption = {
   id: string;
   category?: string;
@@ -171,7 +174,8 @@ export class AcpStdioDriver implements AgentDriver {
     cwd: string,
     readOnly = false,
     workspaceOnly = false,
-    permissionMode: PermissionMode = 'full_access'
+    permissionMode: PermissionMode = 'full_access',
+    initializeTimeoutMs = 20_000
   ): Promise<{ rpc: JsonRpcStdioClient; capabilities: Record<string, any> }> {
     const bin = this.resolveBinary(member);
     if (!fs.existsSync(bin)) {
@@ -210,7 +214,7 @@ export class AcpStdioDriver implements AgentDriver {
           clientInfo: { name: 'duolawork-v2', version: '2.0.0' },
           clientCapabilities: {}
         },
-        20_000
+        initializeTimeoutMs
       );
       return { rpc, capabilities: capabilities ?? {} };
     } catch (err) {
@@ -359,6 +363,60 @@ export class AcpStdioDriver implements AgentDriver {
     return { nativeSessionId: client.sessionId, resumed: client.resumed };
   }
 
+  private async recoverChatReply(
+    input: TurnDispatchInput,
+    sessionId: string,
+    active: { rpc: JsonRpcStdioClient; cancelled: boolean }
+  ): Promise<{ text: string; turn: AcpTurn } | undefined> {
+    const { rpc } = await this.openInitializedAcp(input.member, input.cwd, true, false, 'read_only', 8_000);
+    active.rpc = rpc;
+    try {
+      if (active.cancelled) return;
+      let requestedTool = false;
+      rpc.onRequest = async (method) => {
+        requestedTool = true;
+        if (method !== 'session/request_permission') throw new Error('补回正文时暂不接受其他执行请求');
+        return { outcome: { outcome: 'cancelled' } };
+      };
+      const resumed = await rpc.call('session/resume', { sessionId, cwd: input.cwd, mcpServers: [] }, 10_000);
+      if (active.cancelled || (resumed?.sessionId && resumed.sessionId !== sessionId)) return;
+
+      const mode = acpOptions(resumed).find(option => option.category === 'mode');
+      if (mode?.currentValue !== 'plan' && resumed?.modes?.currentModeId !== 'plan') {
+        if (mode && optionValues(mode).some(option => option.value === 'plan')) {
+          await rpc.call('session/set_config_option', { sessionId, configId: mode.id, value: 'plan' }, 5_000);
+        } else if (resumed?.modes?.availableModes?.some((option: { id: string }) => option.id === 'plan')) {
+          await rpc.call('session/set_mode', { sessionId, modeId: 'plan' }, 5_000);
+        } else {
+          return;
+        }
+      }
+      if (active.cancelled || requestedTool) return;
+
+      let text = '';
+      rpc.on('notification', (method, params) => {
+        if (method !== 'session/update' || params.sessionId !== sessionId || active.cancelled) return;
+        const update = params.update;
+        if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
+          if (!requestedTool && !rpc.isClosed) {
+            rpc.sendRaw({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
+          }
+          requestedTool = true;
+        } else if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+          text += String(update.content.text ?? '');
+        }
+      });
+      const turn: AcpTurn = await rpc.call('session/prompt', {
+        sessionId, prompt: [{ type: 'text', text: replyRecoveryPrompt }]
+      }, 30_000);
+      if (!requestedTool && !active.cancelled && turn?.stopReason === 'end_turn' && text.trim()) {
+        return { text, turn };
+      }
+    } finally {
+      await rpc.stop();
+    }
+  }
+
   public async runTurn(
     input: TurnDispatchInput,
     onEvent?: (ev: TurnStreamEvent) => void
@@ -374,6 +432,9 @@ export class AcpStdioDriver implements AgentDriver {
     const progress = progressOnOutput(onEvent);
     let text = '';
     let permissionDenied = false;
+    let completedTool = false;
+    const recoverableChat = input.hasChatDelivery && input.member.location === 'local' &&
+      input.member.platformId === 'antigravity' && supportsAcpRework(input.member);
 
     rpc.onRequest = async (method, params) => {
       if (method !== 'session/request_permission') {
@@ -468,6 +529,7 @@ export class AcpStdioDriver implements AgentDriver {
           text += chunk;
           onEvent?.({ kind: 'delta', text: chunk });
         } else if (upd?.sessionUpdate === 'tool_call' || upd?.sessionUpdate === 'tool_call_update') {
+          if (upd.status === 'completed') completedTool = true;
           const toolStatus: 'running' | 'done' | 'error' =
             upd.status === 'failed' ? 'error' : upd.status === 'completed' ? 'done' : 'running';
           const summary =
@@ -495,6 +557,9 @@ export class AcpStdioDriver implements AgentDriver {
       onEvent?.({ kind: 'started' });
       let effectivePrompt =
         sessionReset && input.fallbackFullPrompt ? input.fallbackFullPrompt : input.prompt;
+      if (recoverableChat) {
+        effectivePrompt += '\n\n[回复要求：使用工具后，仍需在会话中发出面向用户的最终正文，说明结论或实际交付。]';
+      }
       // Note: `agy acp` rejects inline base64 image blocks inside `session/prompt` at runtime.
       // Instead, `node-runner` (or local host) provides real on-disk `localPath`s that ACP reads natively.
       const localImgPaths = (input.images ?? []).filter((img) => img.localPath);
@@ -504,7 +569,7 @@ export class AcpStdioDriver implements AgentDriver {
           .join('\n')}\n]`;
       }
       active.prompting = true;
-      const res = await rpc.call(
+      const res: AcpTurn = await rpc.call(
         'session/prompt',
         {
           sessionId,
@@ -523,17 +588,38 @@ export class AcpStdioDriver implements AgentDriver {
       if (active.cancelled || res?.stopReason === 'cancelled') {
         throw new Error('ACP 会话请求已取消');
       }
-      if (!input.allowEmptyReply) requireTurnReply(text);
-
       const usage = parseAcpUsage(res?.usage);
       diagnostic('session/prompt', sessionId, res?.usage);
-      reusable = true;
+
+      let recovery: { text: string; turn: AcpTurn } | undefined;
+      const tryRecovery = recoverableChat && completedTool && !text.trim() &&
+        !permissionDenied && ['end_turn', 'max_tokens', 'max_turn_requests'].includes(res?.stopReason ?? '') &&
+        !input.hasChatDelivery?.();
+      if (tryRecovery) {
+        // Resume the persisted session in a sandbox without its original MCP servers.
+        await rpc.stop();
+        if (!active.cancelled) {
+          onEvent?.({ kind: 'activity', phase: 'processing' });
+          recovery = await this.recoverChatReply(input, sessionId, active).catch(() => undefined);
+        }
+        diagnostic(recovery ? 'reply_recovered' : 'reply_recovery_empty', sessionId, recovery?.turn.usage);
+        if (active.cancelled) throw new Error('ACP 会话请求已取消');
+        if (recovery) {
+          text = recovery.text;
+          onEvent?.({ kind: 'delta', text });
+        }
+      }
+      if (!input.allowEmptyReply && !input.hasChatDelivery?.()) requireTurnReply(text);
+
+      reusable = !tryRecovery;
+      const turnId = recovery?.turn.turnId ?? res?.turnId;
       return {
         text: text.trim(),
         nativeSessionId: sessionId,
-        nativeTurnId: res?.turnId ? String(res.turnId) : null,
+        nativeTurnId: turnId ? String(turnId) : null,
+        ...(recovery ? { nativeTurns: 2 } : {}),
         ...(sessionReset ? { sessionReset: true } : {}),
-        providerUsage: usage
+        providerUsage: recovery ? combineAcpUsage(usage, parseAcpUsage(recovery.turn.usage)) : usage
       };
     } finally {
       this.activeClients.delete(input.attemptId);
@@ -589,6 +675,22 @@ export class AcpStdioDriver implements AgentDriver {
       return false;
     }
   }
+}
+
+function combineAcpUsage(first: ProviderUsageMetrics, second: ProviderUsageMetrics): ProviderUsageMetrics {
+  const sum = (key: Exclude<keyof ProviderUsageMetrics, 'observable'>) => {
+    const a = first[key], b = second[key];
+    return a === null || b === null ? null : a + b;
+  };
+  return {
+    observable: first.observable && second.observable,
+    modelRequests: sum('modelRequests'),
+    inputTokens: sum('inputTokens'),
+    cachedInputTokens: sum('cachedInputTokens'),
+    uncachedInputTokens: sum('uncachedInputTokens'),
+    outputTokens: sum('outputTokens'),
+    totalTokens: sum('totalTokens')
+  };
 }
 
 export function parseAcpUsage(raw: unknown): ProviderUsageMetrics {

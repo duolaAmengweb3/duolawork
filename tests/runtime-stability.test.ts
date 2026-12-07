@@ -162,6 +162,74 @@ test('ACP reports a native permission denial when the provider ends without a re
   } finally { await driver.close(); await fs.rm(cwd, { force: true, recursive: true }); }
 });
 
+test('A local Gemini chat with completed tools recovers its missing answer without replaying the user turn', async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-acp-reply-recovery-'));
+  const script = path.join(cwd, 'agy');
+  await fs.writeFile(script, '#!' + process.execPath + '\n' + String.raw`
+import fs from 'node:fs';
+import readline from 'node:readline';
+const sandbox = process.argv.includes('--sandbox');
+const send = value => process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value}) + '\n');
+const update = data => send({method:'session/update',params:{sessionId:'native-session',update:data}});
+const log = (file,value) => fs.appendFileSync(new URL(file,import.meta.url),JSON.stringify(value)+'\n');
+for await (const line of readline.createInterface({input:process.stdin})) {
+  const {id,method,params} = JSON.parse(line);
+  if (id === undefined) continue;
+  const ok = result => send({id,result});
+  switch (method) {
+    case 'initialize': ok({agentCapabilities:{loadSession:true}}); break;
+    case 'session/new': ok({sessionId:'native-session'}); break;
+    case 'session/resume':
+      log('resume', {sessionId:params.sessionId,sandbox,servers:params.mcpServers});
+      ok({sessionId:'native-session',modes:{currentModeId:'default',availableModes:[{id:'plan'}]}});
+      break;
+    case 'session/set_mode': log('mode',params.modeId); ok({}); break;
+    case 'session/prompt': {
+      const text=params.prompt[0].text;
+      log('prompt',{sandbox,text});
+      if (sandbox) {
+        update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'补齐的研究结论'}});
+        ok({stopReason:'end_turn',usage:{modelRequests:1,inputTokens:10,outputTokens:4}});
+      } else {
+        update({sessionUpdate:'tool_call',toolCallId:'web',title:'搜索资料',status:'completed'});
+        ok({stopReason:text.includes('拒绝样本')?'refusal':'end_turn',
+          usage:{modelRequests:2,inputTokens:30,outputTokens:6}});
+      }
+      break;
+    }
+  }
+}
+`, { mode: 0o700 });
+  const app = new DuolaWorkApp({ dbPath: path.join(cwd, 'db'), filesDir: path.join(cwd, 'files'),
+    autoImportAgentHub: false, agentHubDir: cwd });
+  const member = { ...fixtureMember('acp-stdio', { command: script }), platformId: 'antigravity' };
+  try {
+    app.db.setSetting('duolabase', { enabled: false });
+    app.db.upsertMember(member);
+    const thread = app.threads.createThread({ title: '研究对话', activeOwnerMemberId: member.id, workspacePath: cwd });
+    const { agentMessage } = await app.threads.sendUserMessage({ threadId: thread.id, body: '请研究示例产品' });
+    assert.equal(agentMessage.turnStatus, 'completed');
+    assert.equal(agentMessage.body, '补齐的研究结论');
+    assert.equal(agentMessage.usage?.nativeTurns, 2);
+    assert.equal(agentMessage.usage?.providerUsage.modelRequests, 3);
+    assert.equal(agentMessage.usage?.providerUsage.totalTokens, 50);
+    assert.ok(agentMessage.toolTrace?.some(tool => tool.name === '搜索资料'));
+    const readLog = async (name: string) => (await fs.readFile(path.join(cwd,name),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    const prompts = await readLog('prompt');
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[0].text, /请研究示例产品/);
+    assert.match(prompts[0].text, /最终正文/);
+    assert.equal(prompts[1].sandbox, true);
+    assert.doesNotMatch(prompts[1].text, /请研究示例产品/);
+    assert.deepEqual(await readLog('resume'), [{sessionId:'native-session',sandbox:true,servers:[]}]);
+    assert.deepEqual(await readLog('mode'), ['plan']);
+
+    await assert.rejects(app.threads.sendUserMessage({ threadId: thread.id, body: '拒绝样本' }), /没有返回正文/);
+    assert.equal(app.threads.listMessages(thread.id).at(-1)?.turnStatus, 'failed');
+    assert.equal((await readLog('prompt')).length, 3);
+  } finally { await app.close(); await fs.rm(cwd, { force: true, recursive: true }); }
+});
+
 for (const kind of ['acp-stdio', 'codex-app-server'] as const) {
   test(`${kind} reuses one child, rejects empty replies and cleans up native processes`, async () => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-driver-'));

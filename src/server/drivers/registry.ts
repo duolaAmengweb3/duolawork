@@ -270,10 +270,12 @@ export class DriverRegistry {
 
   public recoverLateThreadReply(attempt: DispatchAttemptRecord, receipt: {
     text?: string; nativeSessionId?: string | null; nativeTurnId?: string | null;
+    nativeTurns?: number;
     providerUsage?: TurnExecutionResult['providerUsage'];
   }): boolean {
     if (attempt.targetKind !== 'thread_message' || !receipt.text?.trim() || this.hasTurnSecret(attempt.id)) return false;
-    const usage = { ...attempt.usage, nativeTurns: 1, providerUsage: receipt.providerUsage ?? attempt.usage.providerUsage };
+    const usage = { ...attempt.usage, nativeTurns: receipt.nativeTurns ?? 1,
+      providerUsage: receipt.providerUsage ?? attempt.usage.providerUsage };
     const saved = this.db.sqlite.prepare(
       `UPDATE v2_dispatch_attempts SET status='succeeded', response_text=?, usage_json=?, error_message=NULL,
          native_session_id=COALESCE(?,native_session_id), native_turn_id=COALESCE(?,native_turn_id), settled_at=?
@@ -672,6 +674,9 @@ export class DriverRegistry {
         {
           attemptId,
           allowEmptyReply: input.targetKind !== 'thread_message'||planOnly||canRender||canSubmit,
+          ...(interactive && driver.kind === 'acp-stdio' && !input.readOnly && !input.workspaceOnly
+            ? { hasChatDelivery: () => htmlSubmitted || outputSubmitted || Boolean(imageDelivery?.hasAttachedImage) }
+            : {}),
           member: input.member,
           scopeKey: input.scopeKey,
           cwd: input.cwd,
@@ -773,7 +778,7 @@ export class DriverRegistry {
 
       const finalUsage: ThreeTierUsage = {
         workbenchDispatches: 1,
-        nativeTurns: 1,
+        nativeTurns: res.nativeTurns ?? 1,
         providerUsage: res.providerUsage
       };
       const succeedUpdate = this.db.sqlite
