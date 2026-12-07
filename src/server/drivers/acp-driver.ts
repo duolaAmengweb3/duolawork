@@ -1,4 +1,5 @@
 import {THREAD_READ_NAMES,THREAD_ORCHESTRATION_NAMES} from '../thread-tools.js';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,7 +29,19 @@ import {
 } from './types.js';
 
 type AcpTurn = { stopReason?: string; turnId?: unknown; usage?: unknown };
+type ChatReply = { text: string; incomplete: boolean };
 const replyRecoveryPrompt = '请直接补上对上一条用户消息的最终正文。只用已获得的信息和来源，不要继续搜索、运行命令、修改文件或调用工具。缺少证据的地方明确说明。';
+const missingFinalChatReply = '执行端已结束，未交付最终回复。操作记录已保留。';
+
+// ACP uses the same text event for narration and the final reply.
+function readChatReply(text: string, replyId: string): ChatReply | undefined {
+  const start = new RegExp(`(?:^|\\n)<duolawork-(final|incomplete):${replyId}>\\r?\\n`).exec(text);
+  return start ? { text: text.slice(start.index + start[0].length), incomplete: start[1] === 'incomplete' } : undefined;
+}
+
+function finalReplyInstruction(replyId: string): string {
+  return `工具全部结束后再交付。已完成用户要求时，先单独输出一行 <duolawork-final:${replyId}>，然后给出实际结果。若未完成，先单独输出一行 <duolawork-incomplete:${replyId}>，然后说明已经确认的结果、尚未完成的事项和具体阻碍。进度或稍后处理的承诺不使用任何标记。`;
+}
 
 type AcpOption = {
   id: string;
@@ -366,8 +379,9 @@ export class AcpStdioDriver implements AgentDriver {
   private async recoverChatReply(
     input: TurnDispatchInput,
     sessionId: string,
+    replyId: string,
     active: { rpc: JsonRpcStdioClient; cancelled: boolean }
-  ): Promise<{ text: string; turn: AcpTurn } | undefined> {
+  ): Promise<(ChatReply & { turn: AcpTurn }) | undefined> {
     const { rpc } = await this.openInitializedAcp(input.member, input.cwd, true, false, 'read_only', 8_000);
     active.rpc = rpc;
     try {
@@ -407,10 +421,11 @@ export class AcpStdioDriver implements AgentDriver {
         }
       });
       const turn: AcpTurn = await rpc.call('session/prompt', {
-        sessionId, prompt: [{ type: 'text', text: replyRecoveryPrompt }]
+        sessionId, prompt: [{ type: 'text', text: replyRecoveryPrompt + '\n' + finalReplyInstruction(replyId) }]
       }, 30_000);
-      if (!requestedTool && !active.cancelled && turn?.stopReason === 'end_turn' && text.trim()) {
-        return { text, turn };
+      const reply = readChatReply(text, replyId);
+      if (!requestedTool && !active.cancelled && turn?.stopReason === 'end_turn' && reply?.text.trim()) {
+        return { ...reply, text: reply.text.trim(), turn };
       }
     } finally {
       await rpc.stop();
@@ -432,9 +447,14 @@ export class AcpStdioDriver implements AgentDriver {
     const progress = progressOnOutput(onEvent);
     let text = '';
     let permissionDenied = false;
-    let completedTool = false;
     const recoverableChat = input.hasChatDelivery && input.member.location === 'local' &&
       input.member.platformId === 'antigravity' && supportsAcpRework(input.member);
+    const replyId = recoverableChat ? randomUUID() : '';
+    const pendingTools = new Set<string>();
+    let sawTool = false;
+    let settledTool = false;
+    let lastToolTextOffset = 0;
+    let streamedFinalLength = 0;
 
     rpc.onRequest = async (method, params) => {
       if (method !== 'session/request_permission') {
@@ -527,11 +547,32 @@ export class AcpStdioDriver implements AgentDriver {
         if (upd?.sessionUpdate === 'agent_message_chunk' && upd.content?.type === 'text') {
           const chunk = String(upd.content.text || '');
           text += chunk;
-          onEvent?.({ kind: 'delta', text: chunk });
+          if (!replyId) {
+            onEvent?.({ kind: 'delta', text: chunk });
+          } else if (!sawTool) {
+            const finalReply = readChatReply(text, replyId)?.text;
+            if (finalReply && finalReply.length > streamedFinalLength) {
+              onEvent?.({ kind: 'delta', text: finalReply.slice(streamedFinalLength) });
+              streamedFinalLength = finalReply.length;
+            } else {
+              progress();
+            }
+          } else {
+            progress();
+          }
         } else if (upd?.sessionUpdate === 'tool_call' || upd?.sessionUpdate === 'tool_call_update') {
-          if (upd.status === 'completed') completedTool = true;
           const toolStatus: 'running' | 'done' | 'error' =
             upd.status === 'failed' ? 'error' : upd.status === 'completed' ? 'done' : 'running';
+          if (replyId) {
+            sawTool = true;
+            lastToolTextOffset = text.length;
+            if (toolStatus !== 'running') {
+              settledTool = true;
+              if (upd.toolCallId) pendingTools.delete(String(upd.toolCallId));
+            } else if (upd.toolCallId && (upd.status || upd.sessionUpdate === 'tool_call')) {
+              pendingTools.add(String(upd.toolCallId));
+            }
+          }
           const summary =
             upd.rawInput?.command !== undefined
               ? sanitizeToolSummary('command', upd.rawInput.command)
@@ -557,8 +598,8 @@ export class AcpStdioDriver implements AgentDriver {
       onEvent?.({ kind: 'started' });
       let effectivePrompt =
         sessionReset && input.fallbackFullPrompt ? input.fallbackFullPrompt : input.prompt;
-      if (recoverableChat) {
-        effectivePrompt += '\n\n[回复要求：使用工具后，仍需在会话中发出面向用户的最终正文，说明结论或实际交付。]';
+      if (replyId) {
+        effectivePrompt += '\n\n' + finalReplyInstruction(replyId);
       }
       // Note: `agy acp` rejects inline base64 image blocks inside `session/prompt` at runtime.
       // Instead, `node-runner` (or local host) provides real on-disk `localPath`s that ACP reads natively.
@@ -591,8 +632,19 @@ export class AcpStdioDriver implements AgentDriver {
       const usage = parseAcpUsage(res?.usage);
       diagnostic('session/prompt', sessionId, res?.usage);
 
-      let recovery: { text: string; turn: AcpTurn } | undefined;
-      const tryRecovery = recoverableChat && completedTool && !text.trim() &&
+      let recovery: (ChatReply & { turn: AcpTurn }) | undefined;
+      if (replyId) {
+        const reply = readChatReply(text.slice(lastToolTextOffset), replyId);
+        const canUseReply = !sawTool || (!pendingTools.size && res?.stopReason === 'end_turn');
+        if (canUseReply && reply?.incomplete) {
+          throw new Error('本轮尚未完成。' + (reply.text.trim() ? '\n\n' + reply.text.trim() : ''));
+        }
+        text = canUseReply
+          ? (reply?.text ?? (sawTool ? '' : text.replaceAll(`<duolawork-final:${replyId}>`, '')
+            .replaceAll(`<duolawork-incomplete:${replyId}>`, ''))).trim()
+          : '';
+      }
+      const tryRecovery = Boolean(replyId) && sawTool && settledTool && !pendingTools.size && !text &&
         !permissionDenied && ['end_turn', 'max_tokens', 'max_turn_requests'].includes(res?.stopReason ?? '') &&
         !input.hasChatDelivery?.();
       if (tryRecovery) {
@@ -600,15 +652,15 @@ export class AcpStdioDriver implements AgentDriver {
         await rpc.stop();
         if (!active.cancelled) {
           onEvent?.({ kind: 'activity', phase: 'processing' });
-          recovery = await this.recoverChatReply(input, sessionId, active).catch(() => undefined);
+          recovery = await this.recoverChatReply(input, sessionId, replyId, active).catch(() => undefined);
         }
         diagnostic(recovery ? 'reply_recovered' : 'reply_recovery_empty', sessionId, recovery?.turn.usage);
         if (active.cancelled) throw new Error('ACP 会话请求已取消');
-        if (recovery) {
-          text = recovery.text;
-          onEvent?.({ kind: 'delta', text });
-        }
+        if (recovery?.incomplete) throw new Error('本轮尚未完成。\n\n' + recovery.text);
+        if (recovery) text = recovery.text;
       }
+      if (replyId && sawTool && !text && !input.hasChatDelivery?.()) throw new Error(missingFinalChatReply);
+      if (replyId && text && (sawTool || !streamedFinalLength)) onEvent?.({ kind: 'delta', text });
       if (!input.allowEmptyReply && !input.hasChatDelivery?.()) requireTurnReply(text);
 
       reusable = !tryRecovery;

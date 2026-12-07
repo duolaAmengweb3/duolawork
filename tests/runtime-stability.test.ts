@@ -162,7 +162,7 @@ test('ACP reports a native permission denial when the provider ends without a re
   } finally { await driver.close(); await fs.rm(cwd, { force: true, recursive: true }); }
 });
 
-test('A local Gemini chat with completed tools recovers its missing answer without replaying the user turn', async () => {
+test('A local Gemini chat requires a final reply after tools and recovers missing delivery without replaying the user turn', async () => {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-acp-reply-recovery-'));
   const script = path.join(cwd, 'agy');
   await fs.writeFile(script, '#!' + process.execPath + '\n' + String.raw`
@@ -172,6 +172,8 @@ const sandbox = process.argv.includes('--sandbox');
 const send = value => process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value}) + '\n');
 const update = data => send({method:'session/update',params:{sessionId:'native-session',update:data}});
 const log = (file,value) => fs.appendFileSync(new URL(file,import.meta.url),JSON.stringify(value)+'\n');
+const chunk = text => update({sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
+const tool = (id, status) => update({sessionUpdate:'tool_call_update',toolCallId:id,title:'搜索资料',status});
 for await (const line of readline.createInterface({input:process.stdin})) {
   const {id,method,params} = JSON.parse(line);
   if (id === undefined) continue;
@@ -187,12 +189,35 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     case 'session/prompt': {
       const text=params.prompt[0].text;
       log('prompt',{sandbox,text});
+      const marker = /<duolawork-final:[a-f0-9-]+>/.exec(text)?.[0];
       if (sandbox) {
-        update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'补齐的研究结论'}});
+        const fixture = fs.readFileSync(new URL('scenario',import.meta.url),'utf8');
+        if (fixture === '仍在进度') chunk('现在汇总，稍后给你结论。');
+        else if (fixture === '缺少证据') chunk(marker.replace('-final:', '-incomplete:') + '\n已有两项记录，另外三项缺少来源。');
+        else if (fixture === '恢复尝试工具') {
+          tool('replayed-tool','in_progress');
+          chunk(marker+'\n不应接受的结果');
+        }
+        else chunk(marker+'\n补齐的研究结论');
         ok({stopReason:'end_turn',usage:{modelRequests:1,inputTokens:10,outputTokens:4}});
       } else {
-        update({sessionUpdate:'tool_call',toolCallId:'web',title:'搜索资料',status:'completed'});
-        ok({stopReason:text.includes('拒绝样本')?'refusal':'end_turn',
+        const scenario = Array.from(text.matchAll(/验证样本「([^」]+)」/g)).at(-1)?.[1] ?? '';
+        fs.writeFileSync(new URL('scenario',import.meta.url),scenario);
+        if (scenario === '短回复') chunk('正常简短回复');
+        else {
+          if (scenario && scenario !== '空白') chunk('先处理资料。\n');
+          if (scenario === '过早交付') chunk(marker + '\n旧结果\n');
+          const count = scenario === '有进度但无交付' ? 55 : 1;
+          for (let i=0;i<count;i++) tool('web-'+i,
+            scenario === '工具未结束' ? 'in_progress' : i<2 && count>1 ? 'failed' : 'completed');
+          if (scenario === '明确交付' || scenario === '答复截断') {
+            chunk(marker.slice(0,12));
+            chunk(marker.slice(12) + '\r\n真实交付');
+          } else if (scenario === '明确未完成') {
+            chunk(marker.replace('-final:', '-incomplete:') + '\n数据源无响应。');
+          } else if (scenario !== '空白') chunk('正在整理，马上给你结果。');
+        }
+        ok({stopReason:scenario==='拒绝'?'refusal':scenario==='答复截断'?'max_tokens':'end_turn',
           usage:{modelRequests:2,inputTokens:30,outputTokens:6}});
       }
       break;
@@ -207,26 +232,56 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     app.db.setSetting('duolabase', { enabled: false });
     app.db.upsertMember(member);
     const thread = app.threads.createThread({ title: '研究对话', activeOwnerMemberId: member.id, workspacePath: cwd });
-    const { agentMessage } = await app.threads.sendUserMessage({ threadId: thread.id, body: '请研究示例产品' });
+    const send = (scenario: string) => app.threads.sendUserMessage({ threadId: thread.id, body: `验证样本「${scenario}」` });
+    const { agentMessage } = await send('有进度但无交付');
     assert.equal(agentMessage.turnStatus, 'completed');
     assert.equal(agentMessage.body, '补齐的研究结论');
     assert.equal(agentMessage.usage?.nativeTurns, 2);
     assert.equal(agentMessage.usage?.providerUsage.modelRequests, 3);
     assert.equal(agentMessage.usage?.providerUsage.totalTokens, 50);
     assert.ok(agentMessage.toolTrace?.some(tool => tool.name === '搜索资料'));
+    assert.equal(agentMessage.toolTrace?.length, 55);
     const readLog = async (name: string) => (await fs.readFile(path.join(cwd,name),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
     const prompts = await readLog('prompt');
     assert.equal(prompts.length, 2);
-    assert.match(prompts[0].text, /请研究示例产品/);
-    assert.match(prompts[0].text, /最终正文/);
+    assert.match(prompts[0].text, /有进度但无交付/);
+    assert.match(prompts[0].text, /duolawork-final/);
     assert.equal(prompts[1].sandbox, true);
-    assert.doesNotMatch(prompts[1].text, /请研究示例产品/);
+    assert.doesNotMatch(prompts[1].text, /有进度但无交付/);
     assert.deepEqual(await readLog('resume'), [{sessionId:'native-session',sandbox:true,servers:[]}]);
     assert.deepEqual(await readLog('mode'), ['plan']);
 
-    await assert.rejects(app.threads.sendUserMessage({ threadId: thread.id, body: '拒绝样本' }), /没有返回正文/);
+    await assert.rejects(send('拒绝'), /未交付最终回复/);
     assert.equal(app.threads.listMessages(thread.id).at(-1)?.turnStatus, 'failed');
     assert.equal((await readLog('prompt')).length, 3);
+
+    for (const [scenario, result, turns] of [
+      ['空白', '补齐的研究结论', 2],
+      ['短回复', '正常简短回复', 1],
+      ['明确交付', '真实交付', 1],
+      ['过早交付', '补齐的研究结论', 2],
+      ['答复截断', '补齐的研究结论', 2]
+    ] as const) {
+      const before = (await readLog('prompt')).length;
+      const message = (await send(scenario)).agentMessage;
+      assert.equal(message.body, result, scenario);
+      assert.equal(message.turnStatus, 'completed', scenario);
+      assert.equal((await readLog('prompt')).length - before, turns, scenario);
+    }
+    for (const [scenario, failure, turns] of [
+      ['仍在进度', /未交付最终回复/, 2],
+      ['工具未结束', /未交付最终回复/, 1],
+      ['恢复尝试工具', /未交付最终回复/, 2],
+      ['明确未完成', /本轮尚未完成。\n\n数据源无响应/, 1],
+      ['缺少证据', /本轮尚未完成。\n\n已有两项记录/, 2]
+    ] as const) {
+      const before = (await readLog('prompt')).length;
+      await assert.rejects(send(scenario), failure, scenario);
+      const message = app.threads.listMessages(thread.id).at(-1);
+      assert.equal(message?.turnStatus, 'failed', scenario);
+      assert.equal(message?.toolTrace?.length, 1, scenario);
+      assert.equal((await readLog('prompt')).length - before, turns, scenario);
+    }
   } finally { await app.close(); await fs.rm(cwd, { force: true, recursive: true }); }
 });
 
