@@ -145,7 +145,7 @@ export function MemberQuotaDetails({ quota }: { quota?: MemberQuotaSnapshot }) {
   );
 }
 
-function compactQuota(quota: MemberQuotaSnapshot | null | undefined, locale: Locale) {
+function compactQuota(quota: MemberQuotaSnapshot | null | undefined, locale: Locale, now = Date.now()) {
   if (quota?.status !== 'ok') return;
   const groups = quotaGroups(quota);
   const [primary] = groups;
@@ -159,12 +159,13 @@ function compactQuota(quota: MemberQuotaSnapshot | null | undefined, locale: Loc
     group.name,
     ...orderedBuckets(group.buckets).map(bucket => {
       const reset = exactReset(bucket.resetTime, locale);
-      const countdown = quotaResetCountdown(bucket.resetTime, locale);
+      const countdown = quotaResetCountdown(bucket.resetTime, locale, now);
       return `${quotaWindow(bucket, locale)} ${quotaValue(bucket, locale)}${reset ? ` · ${countdown} (${reset})` : ''}`;
     })
   ].join('\n')).join('\n\n');
   const lowest = fractional.length ? Math.min(...fractional.map(bucket => bucket.remainingFraction!)) : null;
-  return { label, title, tone: quotaTone(lowest) };
+  const nextReset = compact.map(bucket => bucket.resetTime).filter((time): time is string => Boolean(time)).sort()[0];
+  return { label, title, nextReset, tone: quotaTone(lowest) };
 }
 
 export function NodeQuota({ quota }: { quota?: MemberQuotaSnapshot }) {
@@ -180,11 +181,21 @@ export function ComposerQuota({ member, revision }: { member?: MemberRecord | nu
     `/api/v2/members/${encodeURIComponent(member?.id ?? '')}/quota`, supported
   );
   const [refreshing, setRefreshing] = useState(false);
+  const [now, setNow] = useState(Date.now);
   useEffect(() => { void read().catch(() => {}); }, [read, revision]);
   const quota = data?.quota;
-  const compact = compactQuota(quota, locale);
+  const compact = compactQuota(quota, locale, now);
+  const nextReset = compact?.nextReset;
+  useEffect(() => {
+    if (!nextReset) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [nextReset]);
   if (!compact) return null;
   const { label, title, tone } = compact;
+  const countdown = nextReset ? quotaResetCountdown(nextReset, locale, now) : '';
+  const summary = countdown ? `${label} · ${countdown}` : label;
   async function refreshQuota() {
     if (refreshing) return;
     setRefreshing(true);
@@ -195,10 +206,10 @@ export function ComposerQuota({ member, revision }: { member?: MemberRecord | nu
     <>
       <button
         type="button" className="composer-quota" data-testid="composer-quota" data-tone={tone}
-        title={title} aria-label={L(`刷新额度 · ${label}`, `Refresh quota · ${label}`)}
+        title={title} aria-label={L(`刷新额度 · ${summary}`, `Refresh quota · ${summary}`)}
         aria-busy={refreshing} onClick={refreshQuota}
       >
-        {label}
+        {summary}
       </button>
       <div className="composer-quota-menu composer-quota" data-tone={tone}>
         <Menu>

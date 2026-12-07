@@ -113,11 +113,21 @@ export interface MemberQuotaSnapshot {
   message?: string;
 }
 
+export function agySshQuotaArgs(member: MemberRecord): string[] | undefined {
+  const { args, agyQuotaTransport, command } = member.config;
+  if (member.platformId !== 'antigravity' || agyQuotaTransport !== 'ssh-forced-command' ||
+      typeof command !== 'string' || command.split(/[/\\]/).at(-1)?.toLowerCase() !== 'ssh' ||
+      !Array.isArray(args) || !args.every(arg => typeof arg === 'string') ||
+      !/^(?:[\w.-]+@)?\w[\w.:-]*$/.test(args.at(-1) ?? '')) return;
+  return args;
+}
+
 export function isAgyQuotaSupported(member?: MemberRecord | null): boolean {
   if (!member || isExcludedClaudeVps(member)) return false;
   const kind = member.driverKind === 'remote-node' ? member.config.localDriverKind || 'acp-stdio' : member.driverKind;
   const command = typeof member.config.command === 'string' ? member.config.command.trim() : '';
-  return kind === 'acp-stdio' && (!command || command.split(/[/\\]/).at(-1)?.toLowerCase() === 'agy');
+  return kind === 'acp-stdio' && (!command || command.split(/[/\\]/).at(-1)?.toLowerCase() === 'agy' ||
+    Boolean(agySshQuotaArgs(member)));
 }
 
 export function isCodexQuotaSupported(member?: MemberRecord | null): boolean {

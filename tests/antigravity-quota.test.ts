@@ -64,6 +64,11 @@ test('Only an Antigravity ACP member can request quota', () => {
     assert.equal(isAgyQuotaSupported(member({ driverKind })), false);
   }
   assert.equal(isAgyQuotaSupported(member({ config: { command: '/usr/bin/gemini' } })), false);
+  const ssh = { command: '/usr/bin/ssh', args: ['-T', 'profile@127.0.0.1'] };
+  assert.equal(isAgyQuotaSupported(member({ config: ssh })), false);
+  const selected = { ...ssh, agyQuotaTransport: 'ssh-forced-command' };
+  assert.equal(isAgyQuotaSupported(member({ config: selected })), true);
+  assert.equal(isAgyQuotaSupported(member({ config: selected, platformId: 'custom' })), false);
   assert.equal(isAgyQuotaSupported(member({ driverKind: 'remote-node', config: { localDriverKind: 'claude-cli', command: 'agy' } })), false);
   assert.equal(isAgyQuotaSupported(member({ name: 'ClaudeVPS' })), false);
 });
@@ -170,5 +175,51 @@ test('Old nodes and timed-out remote quota requests degrade instead of throwing'
     const quota = await driver.getQuota(target);
     assert.equal(quota?.status, 'unavailable');
     assert.equal(quota?.message, reason);
+  }
+});
+
+test('A configured SSH member reads its own Antigravity quota through the node and fixed command', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-quota-ssh-'));
+  const app = new DuolaWorkApp({ dbPath: path.join(root, 'db'), autoImportAgentHub: false, agentHubDir: root });
+  const ssh = path.join(root, 'ssh');
+  const agy = path.join(root, 'agy');
+  const wrapper = path.resolve('scripts/agy-ssh-command.sh');
+  await fs.writeFile(agy, `#!${process.execPath}
+const args = process.argv.slice(2);
+if (process.cwd() !== ${JSON.stringify(await fs.realpath(root))} || args[0] !== '--app-data-dir=/isolated') process.exit(1);
+if (args.includes('/usage')) process.stdout.write(${JSON.stringify(soleUsage)});
+else if (args.includes('/credits')) process.stdout.write(${JSON.stringify(command('credits', { remaining_credits: 17 }))});
+else if (args.slice(1).join(' ') !== 'acp --include-default-customizations=false') process.exit(2);
+`, { mode: 0o700 });
+  await fs.writeFile(ssh, `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const [batchFlag, batch, timeoutFlag, timeout, tty, host, command] = process.argv.slice(2);
+if (batchFlag !== '-o' || batch !== 'BatchMode=yes' || timeoutFlag !== '-o' ||
+    timeout !== 'ConnectTimeout=5' || tty !== '-T' || host !== 'profile@127.0.0.1') process.exit(1);
+const result = spawnSync('bash', ${JSON.stringify([wrapper, root, agy, '--app-data-dir=/isolated', '--', 'acp', '--include-default-customizations=false'])},
+  { env: { ...process.env, SSH_ORIGINAL_COMMAND: command }, stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`, { mode: 0o700 });
+  let node: DuolaWorkNodeRunner | undefined;
+  try {
+    const config = { command: ssh, args: ['-T', 'profile@127.0.0.1'], agyQuotaTransport: 'ssh-forced-command' };
+    const { url } = await app.listen(0, '127.0.0.1');
+    const { nodeToken } = app.nodeHub.pairNode({ code: app.nodeHub.createPairingCode().code });
+    node = new DuolaWorkNodeRunner({ serverUrl: url, nodeToken, kind: 'cloud', name: 'Isolated quota fixture',
+      members: [{ id: 'quota-ssh', name: 'Isolated Agent', platformId: 'antigravity', localDriverKind: 'acp-stdio', config }] });
+    await node.start();
+    const { quota } = await fetch(url + '/api/v2/members/quota-ssh/quota').then(r => r.json());
+    assert.equal(quota.status, 'ok');
+    assert.equal(quota.memberId, 'quota-ssh');
+    assert.equal(quota.groups[0].buckets[1].remainingFraction, 0.39);
+    assert.equal(quota.remainingCredits, 17);
+    const { spawnSync } = await import('node:child_process');
+    const args = [wrapper, root, agy, '--app-data-dir=/isolated', '--', 'acp', '--include-default-customizations=false'];
+    assert.equal(spawnSync('bash', args, { env: { ...process.env, SSH_ORIGINAL_COMMAND: '' } }).status, 0);
+    assert.equal(spawnSync('bash', args, { env: { ...process.env, SSH_ORIGINAL_COMMAND: 'unexpected' } }).status, 126);
+  } finally {
+    await node?.close();
+    await app.close();
+    await fs.rm(root, { force: true, recursive: true });
   }
 });

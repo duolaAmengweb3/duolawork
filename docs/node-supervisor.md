@@ -22,3 +22,13 @@ RestartSec=2
 下载校验后，节点等所有已开始的回合完成再换进程。候选版本在 30 秒观察窗内完成协议握手并保持存活，随后写入配置旁 `node-upgrades/current.json`。超时、握手失败或候选进程退出时，监督器从上一版入口重拉，并在重新连接时回报「已回滚」。
 
 如需撤销首次接入监督器，移除本次添加的 systemd drop-in，重新加载并启动原入口。若此前已有其他 drop-in，只删除本次更改。保留节点配置及 outbox。
+
+## 通过 SSH 接入的 Antigravity 账号
+
+执行节点用 SSH 调用另一个系统账号中的 Antigravity 时，可启用该账号的额度查询。将 `scripts/agy-ssh-command.sh` 安装为由管理员维护的固定命令，保留专用 SSH 公钥原有的限制选项。固定命令的参数依次为工作目录、`agy` 路径、共用的账号配置参数、`--` 和原来的 ACP 参数。
+
+```text
+command="/usr/local/libexec/duolawork/agy-ssh-command /path/to/workspace /usr/local/bin/agy -- acp"
+```
+
+在节点中为对应成员的 `config` 设置 `"agyQuotaTransport": "ssh-forced-command"`。保留 `command` 和 `args` 中现有的 SSH 路由，`args` 以 SSH 目的地结尾。重新加载节点配置后，分别验收 ACP 握手和该成员 `/api/v2/members/<memberId>/quota?refresh=1` 返回的额度。对话、用量和积分查询应使用同一系统账号及同一份账号配置。

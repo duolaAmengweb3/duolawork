@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isPathInWorkspace } from '../workspace-policy.js';
-import { isAgyQuotaSupported, type DispatchAttemptRecord, type MemberRecord, type PermissionMode, type ProviderUsageMetrics } from '../../shared/types.js';
+import { agySshQuotaArgs, isAgyQuotaSupported, type DispatchAttemptRecord, type MemberRecord, type PermissionMode, type ProviderUsageMetrics } from '../../shared/types.js';
 import { agyProfileArgs, readAgyQuota } from './agy-quota.js';
 export { isAgyQuotaSupported };
 export { parseAgyUsageQuotaOutput } from './agy-quota.js';
@@ -221,7 +221,9 @@ export class AcpStdioDriver implements AgentDriver {
 
   public async getQuota(member: MemberRecord) {
     if (member.driverKind !== this.kind || !isAgyQuotaSupported(member)) return null;
-    return readAgyQuota(this.resolveBinary(member), member.id, member.config.args);
+    const ssh = agySshQuotaArgs(member);
+    const bin = ssh ? String(member.config.command) : this.resolveBinary(member);
+    return readAgyQuota(bin, member.id, member.config.args, ssh);
   }
 
   public async listModels(member: MemberRecord, selectedModel?: string) {

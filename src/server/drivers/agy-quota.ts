@@ -98,10 +98,10 @@ export function agyProfileArgs(configured: unknown): string[] {
   return selected;
 }
 
-function readAgyCommand(bin: string, profile: string[], command: '/usage' | '/credits', signal?: AbortSignal) {
+function readAgyCommand(bin: string, args: string[], signal?: AbortSignal) {
   return new Promise<{ stdout: string; stderr: string }>((resolve) => {
     const separateGroup = process.platform !== 'win32';
-    const child = spawn(bin, [...profile, '--print', command, '--output-format', 'json', '--print-timeout', '15s'], {
+    const child = spawn(bin, args, {
       cwd: os.tmpdir(), env: resolveLocalProxyEnv(), stdio: ['ignore', 'pipe', 'pipe'], detached: separateGroup
     });
     let stdout = '';
@@ -139,12 +139,15 @@ function readAgyCommand(bin: string, profile: string[], command: '/usage' | '/cr
   });
 }
 
-export async function readAgyQuota(bin: string, memberId: string, args: unknown): Promise<MemberQuotaSnapshot> {
+export async function readAgyQuota(bin: string, memberId: string, args: unknown, sshArgs?: string[]): Promise<MemberQuotaSnapshot> {
   const profile = agyProfileArgs(args);
+  const commandArgs = (name: 'usage' | 'credits') => sshArgs
+    ? ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', ...sshArgs, `duolawork-agy-quota-${name}`]
+    : [...profile, '--print', '/' + name, '--output-format', 'json', '--print-timeout', '15s'];
   const creditsController = new AbortController();
-  const credits = readAgyCommand(bin, profile, '/credits', creditsController.signal).catch(() => undefined);
+  const credits = readAgyCommand(bin, commandArgs('credits'), creditsController.signal).catch(() => undefined);
   try {
-    const usage = await readAgyCommand(bin, profile, '/usage');
+    const usage = await readAgyCommand(bin, commandArgs('usage'));
     const meta = { memberId, usageError: usage.stderr };
     const primary = parseAgyUsageQuotaOutput(usage.stdout, '', meta);
     if (primary.status !== 'ok') return primary;

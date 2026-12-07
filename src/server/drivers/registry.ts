@@ -5,6 +5,7 @@ import { ScopedTurnMcp } from './scoped-turn-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DuolaWorkDatabase } from '../db.js';
 import {
+  agySshQuotaArgs,
   isCodexQuotaSupported,
   isMemberQuotaSupported,
   isExcludedClaudeVps,
@@ -117,7 +118,7 @@ export class DriverRegistry {
       return quotaSnapshot(member.id, 'unavailable', 'node_offline', provider);
     }
     const key = JSON.stringify([provider, member.driverKind, member.nodeId ?? member.config.nodeId, member.config.command,
-      provider === 'antigravity' ? agyProfileArgs(member.config.args) : null]);
+      provider === 'antigravity' ? agySshQuotaArgs(member) ?? agyProfileArgs(member.config.args) : null]);
     const pending = this.quotaRequests.get(member.id);
     if (pending?.key === key) return pending.promise;
     const cached = this.quotas.get(member.id);

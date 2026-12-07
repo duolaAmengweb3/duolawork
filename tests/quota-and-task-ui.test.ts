@@ -92,7 +92,7 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     const tabs = panel.locator('.space-tabs');
     const rows = panel.getByTestId('space-task-list').locator('.task-row');
     const composer = page.getByTestId('composer-quota');
-    await composer.getByText('5h 67% · 周 19%', { exact: true }).waitFor();
+    await composer.getByText(/^5h 67% · 周 19% · \d+分钟后重置$/).waitFor();
     const leftControls = page.locator('.composer-toolbar-left');
     assert.equal(await leftControls.getByTestId('composer-quota').count(), 1);
     const agentBounds = (await leftControls.getByRole('button', { name: 'Agent 设置' }).boundingBox())!;
@@ -115,7 +115,8 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     await settings.getByRole('button', { name: '切换成员' }).click();
     await settings.getByRole('button', { name: 'Codex', exact: true }).click();
     await settings.getByRole('button', { name: '关闭 Agent 设置' }).click();
-    await composer.getByText('5h 71% · 周 35%', { exact: true }).waitFor();
+    const codexWithCountdown = composer.getByText(/^5h 71% · 周 35% · 1小时\d+分钟后重置$/);
+    await codexWithCountdown.waitFor();
     assert.match(await composer.getAttribute('title') ?? '', /Codex Extra\n15 小时 88%/);
     assert.match(await composer.getAttribute('title') ?? '', /后重置/);
     const refreshCodex = page.waitForRequest(request => request.url().endsWith('/members/codex-visual/quota?refresh=1'));
@@ -261,7 +262,7 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
 
     await page.goto(url);
     await page.locator('.composer-settings-trigger').filter({ hasText: longModel }).waitFor();
-    await composer.getByText('5h 71% · 周 35%', { exact: true }).waitFor();
+    await codexWithCountdown.waitFor();
     await page.setViewportSize({ width: 1080, height: 900 });
     await widthHandle.press('End');
     const tools = page.getByRole('button', { name: '对话工具', exact: true });

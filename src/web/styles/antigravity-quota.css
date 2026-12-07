@@ -123,6 +123,7 @@
 }
 
 .node-quota { max-width: 100%; }
+.composer-toolbar button.composer-quota { max-width: 184px; }
 
 .composer-recipient .composer-quota:hover,
 .composer-toolbar .composer-quota:hover {
