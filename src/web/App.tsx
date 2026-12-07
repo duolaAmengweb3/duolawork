@@ -1,5 +1,5 @@
 import { ProjectThreads } from './ProjectThreads.js';
-import { MateTabBar, dotClassForStatus, type WingDeliverableItem } from './MateTabBar.js';
+import { MateTabBar, type WingDeliverableItem } from './MateTabBar.js';
 import type { ProjectRecord, SettingsTab, MemberQuotaSnapshot, ThreadLiveStatus, ThreadTodoRecord } from '../shared/types.js';
 import { mobileRuntime, useWorkbenchMedia } from './lib/mobile-runtime.js';
 import { MobileSheet } from './lib/mobile-sheet.js';
@@ -861,7 +861,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       const mates = matesByMain.get(t.id) ?? [];
       const mainLive: ThreadLiveStatus = t.liveStatus ?? 'idle';
       const waitingMate = mates.find(m => mateStatusOf(m) === 'waiting_approval');
-      const runningMate = mates.find(m => ['running', 'queued'].includes(mateStatusOf(m)));
+      const runningMate = mates.find(m => mateStatusOf(m) === 'running') ?? mates.find(m => mateStatusOf(m) === 'queued');
       const watchingMate = mates.find(m => mateStatusOf(m) === 'watching');
       const isRunning = mainLive === 'running' || mainLive === 'queued' || Boolean(runningMate);
       const isWaiting = mainLive === 'waiting_approval' || Boolean(waitingMate);
@@ -3876,6 +3876,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               const mainLive = summary?.mainLive ?? 'idle';
               const waitingMate = summary?.waitingMate;
               const runningMate = summary?.runningMate;
+              const mateQueued = (runningMate?.activity ?? runningMate?.thread.liveStatus) === 'queued';
               const hasExtraMates = mates.length > 1 || mates.some(m => !m.isDefault);
               const metaTitle = [ownerName, t.shortId, t.branchName].filter(Boolean).join(' · ');
               return (
@@ -3918,7 +3919,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   ) : runningMate ? (
                     <button
                       type="button"
-                      className="channel-mate-jump sidebar-chip is-run is-clickable"
+                      className={`channel-mate-jump sidebar-chip ${mateQueued ? 'is-muted' : 'is-run'} is-clickable`}
                       title={L(`直达 ${runningMate.thread.title}`, `Jump to ${runningMate.thread.title}`)}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -3926,7 +3927,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       }}
                     >
                       <i aria-hidden="true" />
-                      <span>{L('Mate 运行', 'Mate running')}</span>
+                      <span>{mateQueued ? L('Mate 排队', 'Mate queued') : L('Mate 运行', 'Mate running')}</span>
                     </button>
                   ) : hasExtraMates ? (
                     <span className="channel-trailing is-passive">

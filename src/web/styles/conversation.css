@@ -2532,6 +2532,13 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
   background: color-mix(in srgb, var(--info, #3b82f6) 14%, transparent);
   color: var(--info, #2563eb);
 }
+.sidebar-chip.is-watch {
+  color: #7043bf;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.dark .sidebar-chip.is-watch {
+  color: #c4b5fd;
+}
 .sidebar-chip.is-muted {
   background: var(--secondary, #e9edf4);
   color: var(--muted-foreground, #6f7d94);
@@ -2620,21 +2627,6 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
   background: color-mix(in srgb, var(--foreground) 7%, transparent);
   color: var(--muted-foreground);
   line-height: 15px;
-}
-.mate-tab-badge {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 0 5px;
-  border-radius: 999px;
-  line-height: 15px;
-}
-.mate-tab-badge.is-wait {
-  background: var(--warning-surface, rgba(217, 119, 6, 0.14));
-  color: var(--warning-foreground, #b45309);
-}
-.mate-tab-badge.is-run {
-  background: color-mix(in srgb, var(--info, #3b82f6) 15%, transparent);
-  color: var(--info, #2563eb);
 }
 .mate-tab-edit {
   width: 20px;
@@ -2785,9 +2777,11 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
   border: 1.5px solid var(--popover);
   background: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
 }
-.mate-corner-dot.is-main,
-.mate-corner-dot.is-watch {
+.mate-corner-dot.is-main {
   background: var(--success, #10b981);
+}
+.mate-corner-dot.is-watch {
+  background: #8b5cf6;
 }
 .mate-corner-dot.is-run {
   background: var(--info, #3b82f6);
@@ -2827,8 +2821,15 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
   flex: none;
 }
 .mate-wing-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   font-size: 10.5px;
   color: var(--muted-foreground);
+}
+.mate-wing-owner {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

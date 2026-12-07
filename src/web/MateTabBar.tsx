@@ -13,20 +13,6 @@ export interface WingDeliverableItem {
   meta?: string;
 }
 
-export function dotClassForStatus(status: ThreadLiveStatus | undefined): string {
-  switch (status) {
-    case 'waiting_approval':
-      return 'is-wait';
-    case 'running':
-    case 'queued':
-      return 'is-run';
-    case 'watching':
-      return 'is-watch';
-    default:
-      return 'is-idle';
-  }
-}
-
 function cornerDotClass(status: ThreadLiveStatus | undefined, isMain: boolean): string {
   switch (status) {
     case 'waiting_approval':
@@ -189,13 +175,34 @@ export function MateTabBar({
   const mainActive = activeThreadId === mainThread.id;
   const mainMember = memberById.get(mainThread.activeOwnerMemberId);
 
-  const renderStatusText = (status: ThreadLiveStatus | undefined, ownerId: string, isMain: boolean) => {
+  const statusBadges: Partial<Record<ThreadLiveStatus, { tone: string; label: string }>> = {
+    running: { tone: 'is-run', label: L('运行中', 'Running') },
+    queued: { tone: 'is-muted', label: L('排队中', 'Queued') },
+    waiting_approval: { tone: 'is-wait', label: L('待确认', 'Approval needed') },
+    watching: { tone: 'is-watch', label: L('巡检中', 'Watching') }
+  };
+
+  const renderStatusBadge = (status: ThreadLiveStatus) => {
+    const badge = statusBadges[status];
+    return badge && (
+      <span className={`sidebar-chip ${badge.tone}`} data-live-status={status}>
+        <i aria-hidden="true" />
+        {badge.label}
+      </span>
+    );
+  };
+
+  const renderWingStatus = (status: ThreadLiveStatus, ownerId: string, isMain: boolean) => {
     const ownerName = memberById.get(ownerId)?.name || ownerId;
-    if (status === 'waiting_approval') return L(`${ownerName} · 待确认`, `${ownerName} · Approval`);
-    if (status === 'running') return L(`${ownerName} · 执行中`, `${ownerName} · Running`);
-    if (status === 'queued') return L(`${ownerName} · 排队中`, `${ownerName} · Queued`);
-    if (status === 'watching') return L(`${ownerName} · 巡检中`, `${ownerName} · Watching`);
-    return isMain ? `${ownerName} · ${L('决策', 'Primary')}` : `${ownerName} · ${L('空闲', 'Idle')}`;
+    const badge = renderStatusBadge(status);
+    return (
+      <span className="mate-wing-sub">
+        <span className="mate-wing-owner" title={ownerName}>
+          {badge ? ownerName : ownerName + ' · ' + (isMain ? L('决策', 'Primary') : L('空闲', 'Idle'))}
+        </span>
+        {badge}
+      </span>
+    );
   };
 
   const renderPopover = () =>
@@ -304,7 +311,7 @@ export function MateTabBar({
                     <span className="mate-wing-name">{L('主对话', 'Main')}</span>
                     {mainThread.shortId && <code className="mate-wing-id">{mainThread.shortId}</code>}
                   </span>
-                  <span className="mate-wing-sub">{renderStatusText(mainStatus, mainThread.activeOwnerMemberId, true)}</span>
+                  {renderWingStatus(mainStatus, mainThread.activeOwnerMemberId, true)}
                 </span>
               </button>
             </div>
@@ -322,17 +329,7 @@ export function MateTabBar({
                     className="mate-wing-btn"
                     aria-label={mate.thread.title}
                     aria-current={selected ? 'true' : undefined}
-                    aria-description={
-                      status === 'waiting_approval'
-                        ? L('待确认', 'Waiting for approval')
-                        : status === 'running'
-                          ? L('执行中', 'Running')
-                          : status === 'queued'
-                            ? L('排队中', 'Queued')
-                            : status === 'watching'
-                              ? L('已设唤醒', 'Watching')
-                              : undefined
-                    }
+                    aria-description={statusBadges[status]?.label}
                     title={`${mate.thread.title}${shortId ? ` (${shortId})` : ''} · ${L('双击编辑名称与 ID', 'Double-click to rename or change ID')}`}
                     onClick={() => onSelect(mate.thread.id)}
                     onDoubleClick={() => openEdit(mate.thread)}
@@ -350,7 +347,7 @@ export function MateTabBar({
                         <span className="mate-wing-name">{mate.thread.title}</span>
                         {showIdBadge && <code className="mate-wing-id">{shortId}</code>}
                       </span>
-                      <span className="mate-wing-sub">{renderStatusText(status, mate.thread.activeOwnerMemberId, false)}</span>
+                      {renderWingStatus(status, mate.thread.activeOwnerMemberId, false)}
                     </span>
                   </button>
                   <button
@@ -408,14 +405,9 @@ export function MateTabBar({
           title={`${mainThread.title}${mainThread.shortId ? ` · ${mainThread.shortId}` : ''}`}
           onClick={() => onSelect(mainThread.id)}
         >
-          <span className={`thread-status-dot ${dotClassForStatus(mainStatus)}`} aria-hidden="true" />
+          {!statusBadges[mainStatus] && <span className="thread-status-dot is-idle" aria-hidden="true" />}
           <span className="mate-tab-name">{L('主对话', 'Main')}</span>
-          {mainStatus === 'waiting_approval' && (
-            <span className="mate-tab-badge is-wait">{L('待确认', 'Approval')}</span>
-          )}
-          {(mainStatus === 'running' || mainStatus === 'queued') && (
-            <span className="mate-tab-badge is-run">{L('运行中', 'Running')}</span>
-          )}
+          {renderStatusBadge(mainStatus)}
         </button>
 
         {sortedMates.map(mate => {
@@ -430,30 +422,15 @@ export function MateTabBar({
                 className="mate-tab-btn"
                 aria-label={mate.thread.title}
                 aria-current={selected ? 'true' : undefined}
-                aria-description={
-                  status === 'waiting_approval'
-                    ? L('待确认', 'Waiting for approval')
-                    : status === 'running'
-                      ? L('执行中', 'Running')
-                      : status === 'queued'
-                        ? L('排队中', 'Queued')
-                        : status === 'watching'
-                          ? L('已设唤醒', 'Watching')
-                          : undefined
-                }
+                aria-description={statusBadges[status]?.label}
                 title={`${mate.thread.title}${shortId ? ` (${shortId})` : ''} · ${L('双击编辑名称与 ID', 'Double-click to rename or change ID')}`}
                 onClick={() => onSelect(mate.thread.id)}
                 onDoubleClick={() => openEdit(mate.thread)}
               >
-                <span className={`thread-status-dot ${dotClassForStatus(status)}`} aria-hidden="true" />
+                {!statusBadges[status] && <span className="thread-status-dot is-idle" aria-hidden="true" />}
                 <span className="mate-tab-name">{mate.thread.title}</span>
                 {showIdBadge && <code className="mate-tab-id">{shortId}</code>}
-                {status === 'waiting_approval' && (
-                  <span className="mate-tab-badge is-wait">{L('待确认', 'Approval')}</span>
-                )}
-                {(status === 'running' || status === 'queued') && (
-                  <span className="mate-tab-badge is-run">{L('运行中', 'Running')}</span>
-                )}
+                {renderStatusBadge(status)}
               </button>
               <button
                 type="button"

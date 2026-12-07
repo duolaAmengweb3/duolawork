@@ -370,6 +370,32 @@ test('Relay attribution distinguishes Mate messages from user bubbles, shows liv
     // Start live turn on Mate (M16) in background while still viewing T16, then switch to M16 tab -> must immediately show live streamed commentary!
     const mateTurnPromise = app.threads.sendUserMessage({ threadId: mateThread.id, body: '开始排查 Compresso' });
     await mateFirstChunkDone;
+    const listBadge = page.locator('.channel-mate-jump').filter({ hasText: 'Mate 运行' });
+    await listBadge.waitFor();
+    const compactBadge = page.locator('.mate-tabbar .mate-tab-btn').filter({ hasText: 'M16' })
+      .locator('[data-live-status="running"]');
+    await compactBadge.getByText('运行中', { exact: true }).waitFor();
+    assert.ok(await compactBadge.evaluate(el => el.classList.contains('sidebar-chip') && el.classList.contains('is-run')));
+
+    await page.setViewportSize({ width: 1680, height: 900 });
+    await page.getByRole('button', { name: '隐藏协作空间' }).click();
+    const wing = page.locator('.mate-wing-card');
+    const wingBadge = wing.getByRole('button', { name: 'Mate（默认）', exact: true })
+      .locator('[data-live-status="running"]');
+    await wingBadge.getByText('运行中', { exact: true }).waitFor();
+    for (const dark of [false, true]) {
+      if (dark) await page.locator('.comm-theme-toggle').click();
+      await page.waitForFunction(() => {
+        const card = getComputedStyle(document.querySelector('.mate-wing-card [data-live-status="running"]')!);
+        const list = getComputedStyle(document.querySelector('.channel-mate-jump.is-run')!);
+        return card.color === list.color && card.backgroundColor === list.backgroundColor;
+      });
+      const captureDir = process.env.DUOLAWORK_MATE_CAPTURES;
+      if (captureDir) await wing.screenshot({path: path.join(captureDir, `mate-status-${dark ? 'dark' : 'light'}.png`)});
+    }
+    await page.locator('.comm-theme-toggle').click();
+    await page.getByRole('button', { name: '展开协作空间' }).click();
+    await page.setViewportSize({ width: 1360, height: 900 });
     await page.locator('.mate-tabbar .mate-tab-btn', { hasText: 'M16' }).click();
     await page.getByRole('heading', { name: 'Mate（默认）', exact: true, level: 1 }).waitFor();
     await page.locator('.chat-message:not(.owner-message)').filter({ hasText: '正在排查 Compresso 批量删除逻辑…' }).waitFor();
