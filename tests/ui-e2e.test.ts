@@ -1031,11 +1031,17 @@ test('chat shows one animated status for the current turn, restores live phases 
     const page = await browser.newPage({ reducedMotion: 'no-preference' });
     await page.goto(url);
     await page.locator('.channel-open-btn').filter({hasText:thread.title}).click();
+    assert.equal(await page.evaluate(() =>
+      performance.getEntriesByType('resource').some(resource => /\/TurnActivityOrb-/.test(resource.name))
+    ), false);
     const turn = app.threads.sendUserMessage({threadId: thread.id, body: '测试状态'});
     await ready;
     const status = page.getByRole('status').and(page.locator('.turn-activity'));
     const shows = (label: string) => status.filter({ hasText: label }).waitFor();
     await shows('正在处理');
+    const indicator = status.locator('.turn-activity-indicator');
+    const orb = indicator.locator('canvas');
+    await orb.waitFor();
     assert.equal(await page.getByText('正在处理', {exact: true}).count(), 1);
     const message = page.locator('.chat-message').filter({ has: status });
     const checkActivityAlignment = () => message.evaluate(el => [
@@ -1052,14 +1058,19 @@ test('chat shows one animated status for the current turn, restores live phases 
       if (captures) await message.screenshot({path: path.join(captures, `processing-${width}.png`)});
     }
     await page.setViewportSize({ width: 1280, height: 900 });
-    const indicator = status.locator('.turn-activity-indicator');
     assert.equal(await indicator.getAttribute('aria-hidden'), 'true');
     assert.ok(await indicator.evaluate(el =>
       el.getBoundingClientRect().right < el.nextElementSibling!.getBoundingClientRect().left
     ));
-    assert.equal(await indicator.evaluate(el => el.getAnimations({ subtree: true })[0]?.playState), 'running');
+    const changesOverTime = () => orb.evaluate(async (canvas: HTMLCanvasElement) => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const before = canvas.toDataURL();
+      await new Promise(resolve => setTimeout(resolve, 220));
+      return canvas.toDataURL() !== before;
+    });
+    assert.equal(await changesOverTime(), true);
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    assert.equal(await indicator.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+    assert.equal(await changesOverTime(), false);
     emit({kind:'activity', phase:'thinking'});
     await shows('正在思考');
     const other = app.threads.createThread({ title: '另一个置顶对话', activeOwnerMemberId: member.id });

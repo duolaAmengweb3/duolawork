@@ -137,6 +137,7 @@ const DelegationPanel=React.lazy(()=>import('./DelegationPanel.js'));
 const ThreadProjectBar = React.lazy(() => import('./ThreadProjectBar.js'));
 import type {PullRequestTarget} from './ThreadProjectBar.js';
 const ConversationControls = React.lazy(() => import('./ConversationControls.js'));
+const TurnActivityOrb = React.lazy(() => import('./TurnActivityOrb.js').catch(() => ({ default: () => null })));
 
 interface TaskWithLatestRun extends TaskRecord {
   executionThreadId: string;
@@ -4900,7 +4901,11 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                 )}
                                 {running ? (
                                   <span className="turn-activity" role="status">
-                                    <span className="turn-activity-indicator" aria-hidden="true" />
+                                    <span className="turn-activity-indicator" aria-hidden="true">
+                                      <React.Suspense fallback={null}>
+                                        <TurnActivityOrb dark={dark} paused={streamDisconnected} />
+                                      </React.Suspense>
+                                    </span>
                                     <span className="turn-activity-label" title={statusText}>{statusText}</span>
                                   </span>
                                 ) : (

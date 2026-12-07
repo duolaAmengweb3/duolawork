@@ -311,6 +311,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await page.getByRole('button', { name: '发送消息', exact: true }).click();
     const processing = page.locator('.turn-activity').getByText('正在处理', { exact: true });
     await processing.waitFor();
+    await page.locator('.turn-activity-indicator canvas').waitFor();
     const centers = await page.locator('.chat-message').filter({ has: processing }).evaluate(el =>
       ['.agent-avatar', 'header strong', '.turn-activity-label', '.turn-activity-indicator'].map(selector => {
         const box = el.querySelector(selector)!.getBoundingClientRect();

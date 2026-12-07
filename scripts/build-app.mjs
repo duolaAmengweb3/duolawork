@@ -120,7 +120,14 @@ if (fs.existsSync(distWebAssetsDir)) {
     if (file.endsWith('.js')) {
       const gz = zlib.gzipSync(fs.readFileSync(path.join(distWebAssetsDir, file)));
       totalJsGzipBytes += gz.length;
-      if(/^(xterm|terminal-vendor)-/.test(file)){if(builtHtml.includes(file))throw new Error('xterm must load only on demand');}else coreJsGzipBytes+=gz.length;
+      if (/^(xterm|terminal-vendor|TurnActivityOrb)-/.test(file)) {
+        if (builtHtml.includes(file)) throw new Error(file + ' must load only on demand');
+        if (file.startsWith('TurnActivityOrb-') && gz.length > 14 * 1024) {
+          throw new Error('Turn activity animation exceeds 14 KiB');
+        }
+      } else {
+        coreJsGzipBytes += gz.length;
+      }
       if(file===entryName&&gz.length>=160*1024)throw new Error('Entry JavaScript exceeds 160 KiB');
     }
   }
