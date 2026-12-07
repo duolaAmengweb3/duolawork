@@ -5002,7 +5002,10 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                             {m.htmlRenders?.map(render=><React.Suspense key={render.id} fallback={null}><HtmlRenderFrame render={render}/></React.Suspense>)}
                             {displayBody && (
                               <div className={isRelay ? `message-markdown relay-body-card${isLongRelay && !relayExpanded ? ' is-clamped' : ''}` : 'message-markdown'}>
-                                {m.plan ? <React.Suspense fallback={null}><PlanCard key={m.id} message={m} thread={activeThread} running={hasRunningTurn} onApproved={()=>void loadThread(activeThread.id,true)}/></React.Suspense> : <MarkdownView text={displayBody} imageActions={chatImageActions} spaceResolver={chatSpaceResolver} />}
+                                {m.plan ? <React.Suspense fallback={null}><PlanCard key={m.id} message={m} thread={activeThread} running={hasRunningTurn} onApproved={()=>void loadThread(activeThread.id,true)}/></React.Suspense> : (
+                                  <MarkdownView text={displayBody} className={isUser && !isRelay ? undefined : 'dw-chat-prose'}
+                                    imageActions={chatImageActions} spaceResolver={chatSpaceResolver} />
+                                )}
                                 {isLongRelay && (
                                   <button
                                     type="button"

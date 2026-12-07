@@ -8,6 +8,7 @@ import { chromium } from 'playwright';
 import type { HandoffNoticeMeta } from '../src/shared/types.js';
 import type { TurnStreamEvent } from '../src/server/drivers/types.js';
 import { DuolaWorkApp } from '../src/server/app.js';
+import { assertChatProse, chatProseSample } from './fixtures/chat-prose.js';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const evidenceDir = path.join(projectRoot, 'evidence', 'v2-final');
@@ -242,7 +243,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
   app.registry.mockDriver.handlers.set('mem_codex', async (inp) => ({
     text:
       inp.scopeKey.startsWith('thread:') || inp.scopeKey.startsWith('thread_owner:')
-        ? '已整理完成：连接器采用 **DuolaBase MCP** 统一托管与 OAuth 鉴权。\n\n- 工具按需动态发现\n- 密钥保留在 Vault 中不落地\n\n详细说明见右侧《连接器改造说明.md》。'
+        ? '已整理完成：连接器采用 **DuolaBase MCP** 统一托管与 OAuth 鉴权。\n\n' + chatProseSample
         : `Codex 完成步骤产物 (${inp.scopeKey})`
   }));
 
@@ -541,6 +542,8 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.waitForSelector('text=上下文已交接');
     await page.waitForSelector('text=本次实际传递上下文快照');
     await page.waitForSelector('text=已整理完成');
+    const formattedReply = page.locator('.dw-chat-prose').filter({ hasText: '分段续写容易漂移' }).last();
+    await assertChatProse(formattedReply, 15, 25);
     await page.waitForTimeout(200);
     await page.screenshot({ path: path.join(evidenceDir, 'workbench-handoff-inspector.png') });
 
@@ -549,6 +552,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     await page.waitForTimeout(250);
     const scheme = await page.evaluate(() => document.documentElement.style.colorScheme);
     assert.equal(scheme, 'dark', 'Dark mode sets root colorScheme=dark');
+    await assertChatProse(formattedReply, 15, 25);
     await page.screenshot({ path: path.join(evidenceDir, 'workbench-dark.png') });
 
     // Previously saved diagnostics may claim an unrelated sender. Check persisted rows as the UI sees them.

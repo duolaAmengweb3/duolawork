@@ -678,6 +678,75 @@ function renderInline(
   return out.length > 0 ? out : [text];
 }
 
+const listMarker = /^([ \t]*)(?:[-*+•▪]|(\d+)\.)[ \t]+(.*)$/;
+
+type MarkdownList = {
+  indent: number;
+  start?: number;
+  items: Array<{ text: string; checked?: boolean; lists: MarkdownList[] }>;
+};
+
+function readMarkdownLists(lines: string[], index: number) {
+  const lists: MarkdownList[] = [];
+  const levels: MarkdownList[] = [];
+  while (index < lines.length) {
+    const marker = lines[index].match(listMarker);
+    if (!marker) {
+      if (!lines[index].trim() && listMarker.test(lines[index + 1] ?? '')) {
+        index++;
+        continue;
+      }
+      break;
+    }
+
+    const indent = marker[1].replaceAll('\t', '    ').length;
+    const ordered = marker[2] !== undefined;
+    while (levels.length && indent < levels.at(-1)!.indent) levels.pop();
+    let list = levels.at(-1);
+    const nest = list && indent > list.indent && levels.length < 4;
+    if (!list || nest || ordered !== (list.start !== undefined)) {
+      const listIndent = !nest && list ? levels.pop()!.indent : indent;
+      const siblings = levels.at(-1)?.items.at(-1)?.lists ?? lists;
+      const number = Number(marker[2]);
+      list = { indent: listIndent, start: ordered ? (Number.isSafeInteger(number) ? number : 1) : undefined, items: [] };
+      siblings.push(list);
+      levels.push(list);
+    }
+
+    const task = !ordered ? marker[3].match(/^\[([ xX])\]\s+(.*)$/) : null;
+    list.items.push({
+      text: task ? task[2] : marker[3],
+      checked: task ? task[1].toLowerCase() === 'x' : undefined,
+      lists: []
+    });
+    index++;
+  }
+  return { lists, next: index };
+}
+
+function renderMarkdownList(list: MarkdownList, key: string, renderText: (text: string, key: string) => React.ReactNode): React.JSX.Element {
+  const items = list.items.map((item, index) => {
+    const itemKey = `${key}-${index}`;
+    const label = renderText(item.text, itemKey);
+    return (
+      <li key={itemKey} className={item.checked === undefined ? undefined : `dw-md-check-item${item.checked ? ' is-checked' : ''}`}>
+        {item.checked === undefined ? label : (
+          <span className="dw-md-check-label">
+            <span className={`dw-md-check-box${item.checked ? ' is-checked' : ''}`} aria-hidden="true">
+              {item.checked && <Check size={10} />}
+            </span>
+            <span>{label}</span>
+          </span>
+        )}
+        {item.lists.map((child, childIndex) => renderMarkdownList(child, `${itemKey}-${childIndex}`, renderText))}
+      </li>
+    );
+  });
+  return list.start !== undefined
+    ? <ol key={key} start={list.start === 1 ? undefined : list.start}>{items}</ol>
+    : <ul key={key} className={list.items.some(item => item.checked !== undefined) ? 'dw-md-checklist' : undefined}>{items}</ul>;
+}
+
 export function MarkdownView({
   text,
   className = '',
@@ -868,68 +937,13 @@ export function MarkdownView({
       continue;
     }
 
-    // Unordered list & Task checklists (with indentation & Chinese bullet • / · support)
-    if (/^\s*(?:[-*+•▪]\s+)/.test(line)) {
-      const items: Array<{ indent: number; text: string; checked: boolean | null }> = [];
-      let hasTaskCheck = false;
-      while (i < lines.length && /^\s*(?:[-*+•▪]\s+)/.test(lines[i])) {
-        const indentMatch = lines[i].match(/^(\s*)/);
-        const indent = Math.min(3, Math.floor((indentMatch?.[1]?.length ?? 0) / 2));
-        const stripped = lines[i].replace(/^\s*[-*+•▪]\s+/, '');
-        const checkMatch = stripped.match(/^\[([ xX])\]\s+(.*)$/);
-        if (checkMatch) {
-          hasTaskCheck = true;
-          items.push({ indent, text: checkMatch[2], checked: checkMatch[1].toLowerCase() === 'x' });
-        } else {
-          items.push({ indent, text: stripped, checked: null });
-        }
-        i += 1;
+    if (listMarker.test(line)) {
+      const { lists, next } = readMarkdownLists(lines, i);
+      for (const list of lists) {
+        blocks.push(renderMarkdownList(list, `blk-${key++}`,
+          (item, itemKey) => renderInline(item, itemKey, imageActions, spaceResolver)));
       }
-      const ulKey = key++;
-      blocks.push(
-        <ul key={`blk-${ulKey}`} className={hasTaskCheck ? 'dw-md-checklist' : undefined}>
-          {items.map((it, idx) =>
-            it.checked !== null ? (
-              <li
-                key={idx}
-                className={`dw-md-check-item ${it.checked ? 'is-checked' : ''}`}
-                style={it.indent > 0 ? { marginLeft: it.indent * 18 } : undefined}
-              >
-                <span className={`dw-md-check-box ${it.checked ? 'is-checked' : ''}`} aria-hidden="true">
-                  {it.checked && <Check size={10} />}
-                </span>
-                <span>{renderInline(it.text, `ul-${ulKey}-${idx}`, imageActions, spaceResolver)}</span>
-              </li>
-            ) : (
-              <li key={idx} style={it.indent > 0 ? { marginLeft: it.indent * 18 } : undefined}>
-                {renderInline(it.text, `ul-${ulKey}-${idx}`, imageActions, spaceResolver)}
-              </li>
-            )
-          )}
-        </ul>
-      );
-      continue;
-    }
-
-    // Ordered list (with indentation support)
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const items: Array<{ indent: number; text: string }> = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        const indentMatch = lines[i].match(/^(\s*)/);
-        const indent = Math.min(3, Math.floor((indentMatch?.[1]?.length ?? 0) / 2));
-        items.push({ indent, text: lines[i].replace(/^\s*\d+\.\s+/, '') });
-        i += 1;
-      }
-      const olKey = key++;
-      blocks.push(
-        <ol key={`blk-${olKey}`}>
-          {items.map((it, idx) => (
-            <li key={idx} style={it.indent > 0 ? { marginLeft: it.indent * 18 } : undefined}>
-              {renderInline(it.text, `ol-${olKey}-${idx}`, imageActions, spaceResolver)}
-            </li>
-          ))}
-        </ol>
-      );
+      i = next;
       continue;
     }
 
@@ -950,8 +964,7 @@ export function MarkdownView({
       !/^\s*(?:---+|===+|\*\*\*+)\s*$/.test(lines[i]) &&
       !/^(#{1,6})\s+/.test(lines[i]) &&
       !lines[i].trimStart().startsWith('>') &&
-      !/^\s*[-*+•▪]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i])
+      !listMarker.test(lines[i])
     ) {
       pLines.push(lines[i]);
       i += 1;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertChatProse, chatProseSample } from '../../tests/fixtures/chat-prose.js';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -66,7 +67,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     const marker = await fs.readFile(path.join(input.cwd, 'workspace-marker.txt'), 'utf8');
     await fs.writeFile(path.join(input.cwd, 'workspace-result.txt'), marker);
     await mobileReplyGate;
-    return { text: '移动端实时回传通过\n\n![回执图片](' + assetUrl + ')' };
+    return { text: '移动端实时回传通过\n\n' + chatProseSample + '\n\n![回执图片](' + assetUrl + ')' };
   });
 
   let finishSubtask!: () => void;
@@ -334,6 +335,8 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     });
     assert.match((await image.getAttribute('src'))!, /^blob:/);
     assert.ok(mediaAuthorization);
+    const formattedReply = page.locator('.dw-chat-prose').filter({ hasText: '分段续写容易漂移' });
+    await assertChatProse(formattedReply, 16, 26);
     await capture('mobile-chat-media');
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
@@ -346,6 +349,9 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
       return (r + g + b) / 3;
     });
     assert.ok(darkNavLuma > 180, `Expected bright header icon color in dark mode, got luma=${darkNavLuma}`);
+    await page.setViewportSize({ width: 320, height: 844 });
+    await assertChatProse(formattedReply, 16, 26);
+    await page.setViewportSize({ width: 390, height: 844 });
     await capture('mobile-chat-dark');
     await page.emulateMedia({ colorScheme: 'light' });
     await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));

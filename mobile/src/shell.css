@@ -575,7 +575,7 @@ body {
   color: var(--foreground);
 }
 
-.native-content .message-markdown :is(h1, h2, h3) {
+.native-content .message-markdown :is(h1, h2, h3):not(:where(.dw-chat-prose > *)) {
   line-height: 1.35;
   margin-top: 1em;
   color: var(--foreground);
