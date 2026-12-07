@@ -302,6 +302,7 @@
   display: flex;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   flex-direction: column;
   position: relative;
   background: var(--background);
@@ -491,6 +492,7 @@
 .comm-stage.has-twin-wings {
   display: grid;
   grid-template-columns: minmax(184px, 196px) minmax(0, 1fr) minmax(244px, 280px);
+  grid-template-rows: minmax(0, 1fr);
   gap: 14px;
   padding: 14px 18px 0;
   align-items: stretch;
@@ -507,6 +509,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   flex: 1;
   background: var(--background);
 }
@@ -531,9 +534,56 @@
 }
 .messages-scroll {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
   padding: 20px 30px 14px;
+}
+.scroll-bottom-anchor {
+  position: relative;
+  height: 0;
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 15;
+}
+.scroll-bottom-btn {
+  position: absolute;
+  bottom: 8px;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  cursor: pointer;
+  transition: transform 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.scroll-bottom-btn:hover {
+  background: var(--card);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+}
+.scroll-bottom-btn:active {
+  transform: translateY(0);
+}
+.dark .scroll-bottom-btn {
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.36);
+}
+.dark .scroll-bottom-btn:hover {
+  background: var(--card);
 }
 .chat-message {
   display: flex;

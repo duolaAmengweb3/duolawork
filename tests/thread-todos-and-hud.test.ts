@@ -469,10 +469,64 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
     await memberMenu.getByRole('option', { name: 'Gemini' }).click();
     await page.locator('.composer-member-picker-btn', { hasText: 'Gemini' }).waitFor();
 
-    // HUD collapse -> capsule -> expand -> open Space -> compact fallback screenshot
+    // HUD collapse -> capsule -> expand -> Twin Wings tall-thread wheel scroll containment -> open Space -> compact fallback screenshot
     await rightHud.getByRole('button', { name: '收起会话状态' }).click();
     await page.locator('.comm-wing-right .hud-capsule').click();
     await page.locator('.comm-wing-right .hud-board').waitFor();
+
+    // Regression: Twin Wings CSS grid row must constrain center column & allow wheel scrolling without pushing composer off-screen
+    await page.evaluate(() => {
+      const container = document.querySelector('.messages-scroll');
+      if (!container) return;
+      const probe = document.createElement('div');
+      probe.setAttribute('data-scroll-probe', 'true');
+      probe.style.height = '2600px';
+      container.appendChild(probe);
+      container.scrollTop = container.scrollHeight;
+    });
+    const scrollGeometry = await page.evaluate(() => {
+      const scrollEl = document.querySelector('.messages-scroll') as HTMLElement;
+      const colRect = document.querySelector('.conversation-column')!.getBoundingClientRect();
+      const composerRect = document.querySelector('.chat-composer')!.getBoundingClientRect();
+      const wingRect = document.querySelector('.comm-wing-right')!.getBoundingClientRect();
+      return {
+        colHeight: colRect.height,
+        composerBottom: composerRect.bottom,
+        wingBottom: wingRect.bottom,
+        clientHeight: scrollEl.clientHeight,
+        scrollHeight: scrollEl.scrollHeight,
+        scrollTopBefore: scrollEl.scrollTop
+      };
+    });
+    assert.ok(scrollGeometry.colHeight <= 900, `Twin-wings column must fit viewport (got ${scrollGeometry.colHeight})`);
+    assert.ok(scrollGeometry.composerBottom <= 900, `Composer must remain inside viewport (bottom=${scrollGeometry.composerBottom})`);
+    assert.ok(scrollGeometry.wingBottom <= 900, `Right wing must stay within viewport (bottom=${scrollGeometry.wingBottom})`);
+    assert.ok(scrollGeometry.scrollHeight > scrollGeometry.clientHeight + 300, 'Expected overflow in .messages-scroll');
+    assert.equal(await page.getByRole('button', { name: '滚动到底部' }).count(), 0, 'Scroll-to-bottom pill must be hidden at bottom');
+    const scrollBox = await page.locator('.messages-scroll').boundingBox();
+    assert.ok(scrollBox);
+    await page.mouse.move(scrollBox.x + scrollBox.width / 2, scrollBox.y + 160);
+    await page.mouse.wheel(0, -500);
+    await page.waitForTimeout(150);
+    const scrollTopAfterWheel = await page.evaluate(() => (document.querySelector('.messages-scroll') as HTMLElement).scrollTop);
+    assert.ok(
+      scrollTopAfterWheel < scrollGeometry.scrollTopBefore - 100,
+      `Mouse wheel must scroll Twin-Wings messages (before=${scrollGeometry.scrollTopBefore}, after=${scrollTopAfterWheel})`
+    );
+    const scrollBtn = page.getByRole('button', { name: '滚动到底部' });
+    await scrollBtn.waitFor();
+    const btnBox = await scrollBtn.boundingBox();
+    const composerBox = await page.locator('.chat-composer').boundingBox();
+    assert.ok(btnBox && composerBox && btnBox.y + btnBox.height <= composerBox.y + 4, 'Scroll-to-bottom pill must float above composer');
+    await scrollBtn.click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.messages-scroll') as HTMLElement | null;
+      return Boolean(el && el.scrollHeight - el.scrollTop - el.clientHeight <= 20);
+    });
+    await scrollBtn.waitFor({ state: 'detached' });
+    await page.evaluate(() => {
+      document.querySelector('.messages-scroll [data-scroll-probe]')?.remove();
+    });
 
     await page.getByRole('button', { name: '展开协作空间' }).click();
     await page.locator('.mate-tabbar.is-compact').waitFor();

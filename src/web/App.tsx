@@ -496,6 +496,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [hudPopoverOpen, setHudPopoverOpen] = useState<boolean>(false);
   const [hudFocusToken, setHudFocusToken] = useState<number>(0);
   const [mobileHudOpen, setMobileHudOpen] = useState<boolean>(false);
+  const [showScrollToBottom, setShowScrollToBottom] = useState<boolean>(false);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const pendingScrollMsgRef = useRef<{ threadId: string; messageId: string } | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1119,10 +1120,20 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     return deliveries;
   }, [visibleMessages]);
 
+  const updateScrollToBottomState = useCallback(() => {
+    const el = messagesScrollRef.current;
+    if (!el) {
+      setShowScrollToBottom(false);
+      return;
+    }
+    setShowScrollToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 120);
+  }, []);
+
   useEffect(() => {
     if (viewMode !== 'thread' || !messagesScrollRef.current) return;
     const el = messagesScrollRef.current;
     el.scrollTop = el.scrollHeight;
+    setShowScrollToBottom(false);
   }, [viewMode, activeThreadId, visibleMessages.length]);
 
   useEffect(() => {
@@ -1131,8 +1142,20 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
     if (nearBottom) {
       el.scrollTop = el.scrollHeight;
+      setShowScrollToBottom(false);
+    } else {
+      setShowScrollToBottom(true);
     }
   }, [viewMode, streamingDeltas]);
+
+  useEffect(() => {
+    if (viewMode !== 'thread') {
+      setShowScrollToBottom(false);
+      return;
+    }
+    const raf = requestAnimationFrame(() => updateScrollToBottomState());
+    return () => cancelAnimationFrame(raf);
+  }, [viewMode, activeThreadId, spaceOpen, commBodyWidth, updateScrollToBottomState]);
 
   const loadArtifactDetail = useCallback(async (artifactId: string, refresh = false) => {
     const selected = selectionRef.current;
@@ -4524,7 +4547,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   </div>
                 )}
 
-                <div ref={messagesScrollRef} className="messages-scroll">
+                <div ref={messagesScrollRef} className="messages-scroll" onScroll={updateScrollToBottomState}>
                   {mateInbox?.threadId === activeThread.id && mateInbox.flows.some(flow => ['queued', 'stopping', 'delivered', 'slot_queued'].includes(flow.status)) && (
                     <p className="workmate-inbox" role="status">{L('有协作消息正在排队或等待执行', 'A handoff is waiting to run')}</p>
                   )}
@@ -5092,6 +5115,23 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 {controlsEnabled && Boolean(waitingForTurn || activeQueue?.items.length || activeApprovals?.approvals.length) &&
                   <React.Suspense fallback={null}><ConversationControls key={activeThread.id} threadId={activeThread.id} queue={activeQueue}
                     approvals={activeApprovals?.approvals ?? []} onRefresh={refreshConversationControls} /></React.Suspense>}
+                {showScrollToBottom && (
+                  <div className="scroll-bottom-anchor">
+                    <button
+                      type="button"
+                      className="scroll-bottom-btn"
+                      aria-label={L('滚动到底部', 'Scroll to bottom')}
+                      onClick={() => {
+                        const el = messagesScrollRef.current;
+                        if (!el) return;
+                        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                      }}
+                    >
+                      <ChevronDown size={14} aria-hidden="true" />
+                      <span>{L('滚动到底部', 'Scroll to bottom')}</span>
+                    </button>
+                  </div>
+                )}
                 <form className="chat-composer" onSubmit={handleSendMessage}>
                   {pendingNewThread && activeThread.id === pendingNewThread.tempId && (
                     <div
