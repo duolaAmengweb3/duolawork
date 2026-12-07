@@ -56,6 +56,7 @@ export function MateTabBar({
   creatingMate,
   allExistingShortIds,
   deliverables = [],
+  deliverablesTotalCount,
   onSelect,
   onCreateMate,
   onUpdateMate,
@@ -69,6 +70,7 @@ export function MateTabBar({
   creatingMate: boolean;
   allExistingShortIds: Set<string>;
   deliverables?: WingDeliverableItem[];
+  deliverablesTotalCount?: number;
   onSelect: (threadId: string) => void;
   onCreateMate: (input: { title?: string; shortId?: string }) => Promise<void>;
   onUpdateMate: (threadId: string, patch: { title?: string; shortId?: string }) => Promise<void>;
@@ -368,10 +370,10 @@ export function MateTabBar({
         </section>
 
         {deliverables.length > 0 && (
-          <section className="mate-deliverables-card" aria-label={L('本轮产物', 'Session deliverables')}>
+          <section className="mate-deliverables-card" aria-label={L('会话资料', 'Session materials')}>
             <header className="mate-wing-head">
-              <strong>{L('本轮产物', 'Deliverables')}</strong>
-              <span className="mate-wing-count tabular-nums">{deliverables.length}</span>
+              <strong>{L('会话资料', 'Materials')}</strong>
+              <span className="mate-wing-count tabular-nums">{deliverablesTotalCount ?? deliverables.length}</span>
             </header>
             <div className="mate-deliverables-list">
               {deliverables.slice(0, 4).map(item => {

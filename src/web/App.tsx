@@ -4331,6 +4331,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       creatingMate={Boolean(creatingMateFor)}
                       allExistingShortIds={allExistingShortIds}
                       deliverables={wingDeliverables}
+                      deliverablesTotalCount={spaceItems.length}
                       onSelect={(id) => handleSelectExistingThread(id, mainThread.id)}
                       onCreateMate={(input) => handleCreateMate(mainThread.id, input)}
                       onUpdateMate={handleUpdateMate}

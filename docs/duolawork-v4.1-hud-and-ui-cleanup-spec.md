@@ -126,7 +126,7 @@ export interface ThreadTodoRecord {
 1. **中间对话与输入区居中限宽**：
    - 将中间消息时间线与底部输入框统一限制在居中可读宽度（`max-width: 740–760px`），解决宽屏下视线跨度过长及用户气泡紧贴右边缘的问题，并在左右两侧自然留出呼吸空间。
 2. **宽屏默认「双翼对称浮卡」常驻态**（主区可用宽度 `>= 1200px` 且未打开右侧「协作空间」时）：
-   - **左翼（`184–200px` 宽）**：雕塑感浮卡组（`对话与 Mate` 浮卡 + 可选 `本轮产物` 微卡），彻底告别竖线干线与裸圆点；
+   - **左翼（`184–200px` 宽）**：雕塑感浮卡组（`对话与 Mate` 浮卡 + 可选 `会话资料` 微卡），彻底告别竖线干线与裸圆点；
    - **右翼（`224–300px` 宽）**：只要主区空间足够（宽屏双翼模式下），右侧「会话状态」浮卡默认保持常驻展开（即使当前会话暂无唤醒、任务或待办也同样展开，方便直接安排唤醒、指派任务或随手记待办），与居中对话流零重叠、绝不遮挡消息；右上角提供 1 键 `⌃ 收起` 进入专注模式（空态收起为 `+ 待办 / 状态`，有活跃项时收起为极简胶囊）。
 3. **专注模式 / 窄屏 / 打开「协作空间」自适应折叠态**：
    - 当用户点击 `⌃ 收起`、窗口变窄（主区可用宽度 `< 1200px`）、或手动展开右侧「协作空间」时，右翼看板自动退回右上角紧凑毛玻璃胶囊（高度 `30px`、`border-radius: 999px`、仅显示非 0 项与实时呼吸倒计时 `tabular-nums`）；点击胶囊可悬浮展开，点聊天空白区自动收起。
@@ -179,7 +179,7 @@ export interface ThreadTodoRecord {
   - 取消 `.comm-header` 顶到边的粗 `1px` 底线，在单行顶栏下方仅保留一条水平内收 `16–18px`、极低不透明度的呼吸线；
 - **侧栏底部边框 / 搜索框描边**：去硬描边，改为柔和无框填充面。
 
-### 3.3 顶栏压成严格单行 + 左翼「对话与 Mate / 本轮产物」双浮卡布局（[src/web/App.tsx](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/App.tsx#L3900-L4048)、[src/web/ThreadProjectBar.tsx](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/ThreadProjectBar.tsx)、[src/web/MateTabBar.tsx](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/MateTabBar.tsx)）
+### 3.3 顶栏压成严格单行 + 左翼「对话与 Mate / 会话资料」双浮卡布局（[src/web/App.tsx](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/App.tsx#L3900-L4048)、[src/web/ThreadProjectBar.tsx](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/ThreadProjectBar.tsx)、[src/web/MateTabBar.tsx](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/MateTabBar.tsx)）
 
 **为什么旧版顶栏看着分三行，以及桌面全貌怎么摆？**
 当前 [src/web/App.tsx](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/App.tsx#L3922-L3978) 在 `.comm-header` 内垂直堆了 `<h1>` 标题行 + `<p>` 元信息行 + `ThreadProjectBar` 换行盒，上方还横着 `.mate-tabbar-shell`。
@@ -195,14 +195,14 @@ export interface ThreadTodoRecord {
 │      执行中 · 35 项 │                                        │ [◌ 五项反馈修复与验收]    │
 │ [A●] 真机验收    M17 │                                        │ 待办 2 [+ 记一条待办…]    │
 └─────────────────────┘                                        └──────────────────────────┘
-┌ 本轮产物           2 ┐     [ 居中极简输入框 ]
+┌ 会话资料           2 ┐     [ 居中极简输入框 ]
 │  回复全文与发送记录  │
 │  soledex-build.log  │
 └─────────────────────┘
 ```
 - **左翼双浮卡（`184–200px` 宽，与右翼「会话状态」浮卡同款 `14px` 圆角、通透面层与轻阴影，零连接线条与刻度线）**：
   1. **「对话与 Mate」浮卡**：顶部标题 `对话与 Mate` + 右上角 `+`（新建 Mate）；每项采用真实 **Agent 圆角方头像（`24px`，按平台区分 Codex / Claude / Gemini 视觉）+ 头像右下角状态角标点**（主对话绿点、运行中呼吸蓝点、待审批琥珀点、空闲灰点）+ 名称 & 短 ID（`T16` / `M16`）+ 一行微状态（如 `执行中 · 35 项` / `空闲`）；当前选中项以柔和填充卡凸显，悬停出现编辑名称/自定义短 ID 图标；
-  2. **「本轮产物」微卡**（仅当当前会话存在真实产出文档/日志/链接时自动出现，空时不占空间）：紧凑列出本会话最新产物，点击直接打开右侧协作空间并聚焦该产物。
+  2. **「会话资料」微卡**（仅当当前对话组协作空间存在未删除资料时自动出现，空时不占空间）：紧凑列出当前对话组共享协作空间内按置顶与更新时间排序的最近 4 条文档/文件/链接（右上角显示实际资料总数），点击直接打开右侧协作空间并聚焦该资料。
 - **单行顶栏细节**：
   - 成员头像缩至 `22–24px`，右下角 `7px` 绿点直接表达在线状态（删掉 `在线` 文字）；
   - 标题支持直接点击重命名（隐藏默认 `✏️`）；
@@ -247,7 +247,7 @@ export interface ThreadTodoRecord {
    - [src/server/thread-tools.ts](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/server/thread-tools.ts) & [src/server/threads.ts](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/server/threads.ts)：接入 `thread_todo_list`、`thread_todo_manage` 与 1 行能力说明。
 2. **Phase 2 · 右翼常驻状态看板 & 左翼 Mate/产物浮卡（桌面 + 手机端）**
    - 新增 `src/web/ThreadStatusHud.tsx`：实现一页状态看板（唤醒 + 任务 + 待办）、宽屏默认常驻右侧留白区、专注收起胶囊、静默空态、协作空间展开时自动折叠以及移动端底部抽屉复用。
-   - 重构 [src/web/MateTabBar.tsx](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/MateTabBar.tsx)：支持宽屏左翼**对称浮卡**模式（真实平台圆角方头像 + 右下状态角标 + 实时微进度 + 悬停编辑 + `+` 新建 Mate + 可选 `本轮产物` 微卡，无线条/刻度）与窄屏/协作空间展开时的紧凑胶囊回退模式。
+   - 重构 [src/web/MateTabBar.tsx](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/MateTabBar.tsx)：支持宽屏左翼**对称浮卡**模式（真实平台圆角方头像 + 右下状态角标 + 实时微进度 + 悬停编辑 + `+` 新建 Mate + 可选 `会话资料` 微卡，无线条/刻度）与窄屏/协作空间展开时的紧凑胶囊回退模式。
    - [src/web/App.tsx](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/App.tsx)：挂载居中阅读流容器、左右双轨、消息 `+ 记为待办`、`来自 xx:xx ↗` 跨 Mate 定位高亮、`引用` chip 回填，移除旧顶栏 `指派任务` / `唤醒` 按钮与 `WorkMateControls` / `ActiveWatchStrip`。
    - [src/web/styles/conversation.css](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/src/web/styles/conversation.css) & [mobile/src/shell.css](file:///Users/duola/Desktop/Xduola/32%E5%8F%B7-Agent-Hub/mobile/src/shell.css)：明暗双主题、宽窄自适应断点与 390px 手机适配样式。
 3. **Phase 3 · 全局极简视觉与结构重构**
@@ -266,7 +266,7 @@ export interface ThreadTodoRecord {
 ### 4.2 上线前「8 条防偏验收铁律」
 1. 展开状态看板绝无任何 Tab 栏，一屏同时看清「唤醒 + 任务 + 待办」；
 2. 待办条目绝无「转任务」和场景限定动词（仅保留勾选、来源跳转、`引用`、删除）；
-3. 顶部会话栏仅占 1 行（标题 + 短 ID + 末端目录名 + 分支全在同一行）；宽屏默认采用「双翼对称浮卡」：左翼「对话与 Mate（+ 可选本轮产物）」浮卡与右翼「会话状态」浮卡对称漂浮于左右留白，零连接线条与刻度线，中间对话流居中限宽、互不遮挡；
+3. 顶部会话栏仅占 1 行（标题 + 短 ID + 末端目录名 + 分支全在同一行）；宽屏默认采用「双翼对称浮卡」：左翼「对话与 Mate（+ 可选会话资料）」浮卡与右翼「会话状态」浮卡对称漂浮于左右留白，零连接线条与刻度线，中间对话流居中限宽、互不遮挡；
 4. 整个右侧主区（顶栏 + 左右双翼浮卡区 + 聊天区 + 输入区外底）在明/暗两种主题下呈同一背景色阶，与左侧项目边栏构成清晰 2 色阶；
 5. 左侧边栏分组之间无横线、分组下无竖线、筛选 0 计数与空分组 0 均已隐藏；
 6. 输入框下方只保留 1 个成员选择器，不再平铺 7 成员卡片墙；所有冗余提示句（副标题、承接提示、粘贴提示、Enter 提示、底栏同步废话）均已移除；

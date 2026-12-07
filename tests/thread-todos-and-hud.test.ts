@@ -398,11 +398,11 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
     assert.notEqual(checks.sidebarBg, checks.mainBg, '2-tone palette: sidebar and main workspace must differ');
     assert.equal(checks.headerBg, checks.mainBg, '2-tone palette: header must match main workspace');
 
-    // Verify Left Wing sculpted cards (`对话与 Mate` + `本轮产物`) & Right Wing one-page HUD (`唤醒`, `任务`, `待办`)
+    // Verify Left Wing sculpted cards (`对话与 Mate` + `会话资料`) & Right Wing one-page HUD (`唤醒`, `任务`, `待办`)
     const leftWing = page.locator('.comm-wing-left');
     await leftWing.getByText('对话与 Mate').waitFor();
     await leftWing.getByText('真机验收').waitFor();
-    await leftWing.getByText('本轮产物').waitFor();
+    await leftWing.getByText('会话资料').waitFor();
     await leftWing.getByText('回复全文与发送记录.md').waitFor();
 
     const rightHud = page.locator('.comm-wing-right .hud-board');
