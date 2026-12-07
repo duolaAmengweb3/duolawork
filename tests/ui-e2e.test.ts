@@ -1039,7 +1039,7 @@ test('chat shows one animated status for the current turn, restores live phases 
     assert.equal(await page.getByText('正在处理', {exact: true}).count(), 1);
     const message = page.locator('.chat-message').filter({ has: status });
     const checkActivityAlignment = () => message.evaluate(el => [
-      '.agent-avatar', 'header strong', '.turn-activity-label', '.turn-activity-dots'
+      '.agent-avatar', 'header strong', '.turn-activity-label', '.turn-activity-indicator'
     ].map(selector => {
       const box = el.querySelector(selector)!.getBoundingClientRect();
       return box.y + box.height / 2;
@@ -1052,10 +1052,14 @@ test('chat shows one animated status for the current turn, restores live phases 
       if (captures) await message.screenshot({path: path.join(captures, `processing-${width}.png`)});
     }
     await page.setViewportSize({ width: 1280, height: 900 });
-    const dot = status.locator('i').first();
-    assert.equal(await dot.evaluate(el => el.getAnimations()[0]?.playState), 'running');
+    const indicator = status.locator('.turn-activity-indicator');
+    assert.equal(await indicator.getAttribute('aria-hidden'), 'true');
+    assert.ok(await indicator.evaluate(el =>
+      el.getBoundingClientRect().right < el.nextElementSibling!.getBoundingClientRect().left
+    ));
+    assert.equal(await indicator.evaluate(el => el.getAnimations({ subtree: true })[0]?.playState), 'running');
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    assert.equal(await dot.evaluate(el => el.getAnimations().length), 0);
+    assert.equal(await indicator.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
     emit({kind:'activity', phase:'thinking'});
     await shows('正在思考');
     const other = app.threads.createThread({ title: '另一个置顶对话', activeOwnerMemberId: member.id });

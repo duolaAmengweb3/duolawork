@@ -312,7 +312,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     const processing = page.locator('.turn-activity').getByText('正在处理', { exact: true });
     await processing.waitFor();
     const centers = await page.locator('.chat-message').filter({ has: processing }).evaluate(el =>
-      ['.agent-avatar', 'header strong', '.turn-activity-label', '.turn-activity-dots'].map(selector => {
+      ['.agent-avatar', 'header strong', '.turn-activity-label', '.turn-activity-indicator'].map(selector => {
         const box = el.querySelector(selector)!.getBoundingClientRect();
         return box.y + box.height / 2;
       }));

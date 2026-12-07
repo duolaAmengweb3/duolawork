@@ -4900,8 +4900,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                 )}
                                 {running ? (
                                   <span className="turn-activity" role="status">
+                                    <span className="turn-activity-indicator" aria-hidden="true" />
                                     <span className="turn-activity-label" title={statusText}>{statusText}</span>
-                                    <span className="turn-activity-dots" aria-hidden="true"><i /><i /><i /></span>
                                   </span>
                                 ) : (
                                   <time>{m.turnStatus === 'canceled' ? L('已停止', 'Stopped') : new Date(m.createdAt).toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', {
