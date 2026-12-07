@@ -257,7 +257,6 @@ export function ThreadStatusHud({
   const [doneExpanded, setDoneExpanded] = useState(false);
   const [todoDraft, setTodoDraft] = useState('');
   const [todoSubmitting, setTodoSubmitting] = useState(false);
-  const [emptyExpanded, setEmptyExpanded] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -278,7 +277,6 @@ export function ThreadStatusHud({
   }, [base, onWatchesChange]);
 
   useEffect(() => {
-    setEmptyExpanded(false);
     setEditing(null);
     setError('');
   }, [activeThreadId, mainThreadId]);
@@ -319,9 +317,9 @@ export function ThreadStatusHud({
 
   useEffect(() => {
     if (focusInputToken <= 0) return;
-    setEmptyExpanded(true);
+    if (mode === 'wing') onToggleCollapsed(false);
     setTimeout(() => todoInputRef.current?.focus(), 30);
-  }, [focusInputToken]);
+  }, [focusInputToken, mode, onToggleCollapsed]);
 
   useEffect(() => {
     if (mode !== 'capsule' || !popoverOpen) return;
@@ -481,7 +479,6 @@ export function ThreadStatusHud({
           onClick={() => {
             if (mode === 'wing') {
               onToggleCollapsed(false);
-              setEmptyExpanded(true);
               setTimeout(() => todoInputRef.current?.focus(), 30);
             } else {
               onPopoverOpenChange(!popoverOpen);
@@ -534,10 +531,7 @@ export function ThreadStatusHud({
                 className="hud-icon-btn"
                 aria-label={L('收起会话状态', 'Collapse session status')}
                 title={L('收起成胶囊', 'Collapse to capsule')}
-                onClick={() => {
-                  if (totalActive === 0 && doneTodos.length === 0) setEmptyExpanded(false);
-                  else onToggleCollapsed(true);
-                }}
+                onClick={() => onToggleCollapsed(true)}
               >
                 <ChevronUp size={14} />
               </button>
@@ -1042,9 +1036,6 @@ export function ThreadStatusHud({
   }
 
   if (mode === 'wing') {
-    if (totalActive === 0 && doneTodos.length === 0 && !emptyExpanded) {
-      return <div className="hud-wing-wrap">{renderCapsuleTrigger()}</div>;
-    }
     if (collapsed) {
       return <div className="hud-wing-wrap">{renderCapsuleTrigger()}</div>;
     }

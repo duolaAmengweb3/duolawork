@@ -283,6 +283,10 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
     workspacePath: workspaceDir,
     shortId: 'T16'
   });
+  server.threads.createThread({
+    title: '空会话',
+    activeOwnerMemberId: 'codex-1'
+  });
   const mateThread = server.workmates.create(mainThread.id, {
     title: '真机验收',
     memberId: 'claude-1',
@@ -527,6 +531,18 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
     await page.evaluate(() => {
       document.querySelector('.messages-scroll [data-scroll-probe]')?.remove();
     });
+
+    // Empty thread in wide Twin Wings mode keeps right floating HUD expanded by default; manual collapse/expand still toggles cleanly
+    await page.locator('.channel-open-btn', { hasText: '空会话' }).click();
+    await page.getByRole('heading', { name: '空会话', exact: true, level: 1 }).waitFor();
+    await page.locator('.comm-wing-right .hud-board').waitFor();
+    assert.equal(await page.locator('.comm-wing-right .hud-empty-trigger').count(), 0);
+    await page.locator('.comm-wing-right .hud-board').getByRole('button', { name: '收起会话状态' }).click();
+    await page.locator('.comm-wing-right .hud-empty-trigger').waitFor();
+    await page.locator('.comm-wing-right .hud-empty-trigger').click();
+    await page.locator('.comm-wing-right .hud-board').waitFor();
+    await page.locator('.channel-open-btn', { hasText: 'Appstore' }).click();
+    await page.getByRole('heading', { name: 'Appstore', exact: true, level: 1 }).waitFor();
 
     await page.getByRole('button', { name: '展开协作空间' }).click();
     await page.locator('.mate-tabbar.is-compact').waitFor();
