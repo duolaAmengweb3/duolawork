@@ -460,13 +460,13 @@ test('A remote ACP session reuses its MCP endpoint and emits only changed prompt
   let runner: DuolaWorkNodeRunner | undefined;
   try {
     const { url } = await app.listen(0, '127.0.0.1');
-    const { nodeToken } = app.nodeHub.pairNode({ code: app.nodeHub.createPairingCode().code });
+    const { nodeToken, node } = app.nodeHub.pairNode({ code: app.nodeHub.createPairingCode().code });
     const id = 'member_acp_with_long_fixture_identifier';
     runner = new DuolaWorkNodeRunner({ serverUrl: url, nodeToken, name: 'test executor', kind: 'local',
       members: [{ id, name: 'Fixture Gemini', platformId: 'antigravity', localDriverKind: 'acp-stdio',
         config: { command: program, args: ['--accept-mcp'] } }] });
     await runner.start();
-    const thread = app.threads.createThread({ title: 'original chat', activeOwnerMemberId: id, workspacePath: root });
+    const thread = app.threads.createThread({ title: 'original chat', activeOwnerMemberId: id, workspacePath: root, workspaceNodeId: node.id });
     app.workmates.create(thread.id, { isDefault: true });
     const send = async (body: string) => {
       const { agentMessage } = await app.threads.sendUserMessage({ threadId: thread.id, body });

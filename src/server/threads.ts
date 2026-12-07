@@ -37,8 +37,10 @@ import { DEVELOPMENT_TOOLS, DEVELOPMENT_TOOL_NAMES, type DevelopmentTools } from
 import { SUBMIT_PLAN_TOOL, PLAN_INSTRUCTIONS, normalizePlan, parsePlanReply, planMarkdown } from './plans.js';
 import { getWorkMateStage, stageWorkMateWorkspace, stageWorkMateWorkspaceAsync, workMateFilesNote, readWorkMateFile, writeWorkMateFile } from './workmate-workspace.js';
 import {
+  canSelectWorkspaceDirectory,
   isExcludedClaudeVps,
   isPermissionMode,
+  memberExecutionNodeId,
   resolveEffectiveDriverKind,
   supportsMemberPermissionMode,
   type ClarificationCardData,
@@ -193,7 +195,7 @@ export class ThreadEngine {
   >();
   public actionHandler?: StructuredActionHandler;
   public workMateContext?: (threadId: string) => string;
-  public workMateWorkspace?: (threadId: string) => string | null;
+  public workMateWorkspace?: (threadId: string) => Pick<ThreadRecord, 'workspacePath' | 'workspaceNodeId'> | undefined;
   public stageWorkMatePath?: (threadId: string, opts?: { force?: boolean }) => string | null;
 
   constructor(
@@ -1174,6 +1176,8 @@ export class ThreadEngine {
     if (!cleanBody) throw new Error('消息内容不能为空');
     const observing = input.workMate === 'observe';
     const revising = input.workMate === 'rework';
+    const workspace = observing || revising ? undefined
+      : thread.workspacePath ? thread : this.workMateWorkspace?.(thread.id);
 
     let reusedUserMsg: ThreadMessageRecord | null = null;
     let reusedAgentMsg: ThreadMessageRecord | null = null;
@@ -1250,19 +1254,35 @@ export class ThreadEngine {
           }
         }
         if (curUser && curAgent) {
-          const now = new Date().toISOString();
-          this.db.sqlite
-            .prepare(
-              `UPDATE v2_thread_messages
-               SET body = '', turn_status = 'running', author_id = ?, target_member_id = ?, updated_at = ?
-               WHERE id = ?`
-            )
-            .run(targetMember.id, targetMember.id, now, curAgent.id);
           reusedUserMsg = curUser;
-          reusedAgentMsg = this.getMessage(curAgent.id)!;
+          reusedAgentMsg = curAgent;
           if (!recoverUndispatched) retryAttemptKeySuffix = `:retry:${Date.now()}`;
         }
       }
+    }
+
+    if (workspace?.workspacePath && canSelectWorkspaceDirectory(targetMember)) {
+      const workspaceNodeId = workspace.workspaceNodeId ?? null;
+      const nodeId = memberExecutionNodeId(targetMember);
+      if (targetMember.driverKind === 'remote-node') {
+        if (!nodeId || workspaceNodeId !== nodeId) {
+          throw threadControlError(409, `当前工作目录不在「${targetMember.name}」的执行电脑上。请通过会话顶部选择该电脑上的项目目录，或切回工作目录所属的 Agent。`);
+        }
+      } else if (workspaceNodeId) {
+        const node = this.db.sqlite.prepare('SELECT kind FROM v2_nodes WHERE id = ?').get(workspaceNodeId);
+        // Desktop versions could tag a directory selected on this Mac with the companion node ID.
+        if (node?.kind !== 'local' || !fs.existsSync(workspace.workspacePath)) {
+          throw threadControlError(409, '当前工作目录在另一台电脑上。请通过会话顶部选择本机项目目录，或切回工作目录所属的 Agent。');
+        }
+      }
+    }
+
+    if (reusedAgentMsg) {
+      this.db.sqlite.prepare(
+        `UPDATE v2_thread_messages SET body = '', turn_status = 'running', author_id = ?, target_member_id = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(targetMember.id, targetMember.id, new Date().toISOString(), reusedAgentMsg.id);
+      reusedAgentMsg = this.getMessage(reusedAgentMsg.id)!;
     }
 
     const allExistingMessages = this.listMessages(thread.id);
@@ -1403,6 +1423,13 @@ export class ThreadEngine {
       const protocolVersion = this.getProtocolVersion();
       const cursor = this.handoff.getCursor(thread.id, targetMember.id);
       const existingBridgeMeta = cursor?.bridgeMeta ?? null;
+      const workspacePath = workspace?.workspacePath ?? null;
+      const workspaceNodeId = workspace?.workspaceNodeId ?? null;
+      const workspaceChanged =
+        ((thread.worktreePath || existingBridgeMeta?.duolaworkWorkspace !== undefined) &&
+          existingBridgeMeta?.duolaworkWorkspace !== workspacePath) ||
+        (existingBridgeMeta?.duolaworkWorkspaceNodeId !== undefined &&
+          existingBridgeMeta.duolaworkWorkspaceNodeId !== workspaceNodeId);
       const needsProtocolSync = !cursor || cursor.contextEpoch !== protocolVersion;
 
       const stateBlocks = {
@@ -1511,9 +1538,7 @@ export class ThreadEngine {
         toolPolicy: observing || revising || readOnly ? 'none' : 'duolabase_full'
       });
 
-      const cwd =
-        (!observing && !revising && (thread.workspacePath || this.workMateWorkspace?.(thread.id))) ||
-        path.join(os.tmpdir(), 'duolawork-v2-workspaces', thread.id);
+      const cwd = workspacePath || path.join(os.tmpdir(), 'duolawork-v2-workspaces', thread.id);
 
       const interactive = !input.isTaskReceipt && !input.workMate;
       const userCanEnterSecret = interactive && !readOnly &&
@@ -1602,9 +1627,7 @@ export class ThreadEngine {
         member: targetMember,
         scopeKey: `thread:${thread.id}:${targetMember.id}`,
         cwd: staging?.cwd ?? cwd,
-        existingNativeSessionId: observing || revising || staging ||
-          (thread.worktreePath && existingBridgeMeta?.duolaworkWorkspace !== thread.workspacePath) ||
-          (existingBridgeMeta?.duolaworkWorkspace !== undefined && existingBridgeMeta.duolaworkWorkspace !== thread.workspacePath)
+        existingNativeSessionId: observing || revising || staging || workspaceChanged
           ? null : cursor?.nativeSessionId ?? null,
         existingBridgeMeta: observing || revising || staging ? null : existingBridgeMeta,
         readOnly: observing || readOnly,
@@ -1821,7 +1844,8 @@ export class ThreadEngine {
           targetMember.id,
           placeholderAgentMsg.seq,
           result.nativeSessionId,
-          { ...(result.bridgeMeta ?? existingBridgeMeta), duolaworkPromptState: stateSignatures, duolaworkWorkspace: thread.workspacePath },
+          { ...(result.bridgeMeta ?? existingBridgeMeta), duolaworkPromptState: stateSignatures,
+            duolaworkWorkspace: workspacePath, duolaworkWorkspaceNodeId: workspaceNodeId },
           deliveredRevisionsPatch,
           protocolVersion
         );

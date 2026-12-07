@@ -61,7 +61,8 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_MATE_TITLE,
-  isLocalCodingMember,
+  canSelectWorkspaceDirectory,
+  memberExecutionNodeId,
   type ArtifactRecord,
   type ArtifactVersionRecord,
   type ClarificationCardData,
@@ -768,7 +769,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       } satisfies ThreadRecord;
     }
     if (!activeMate) return mainThread ?? null;
-    return { ...activeMate.thread, workspacePath: activeMate.thread.workspacePath ?? mainThread?.workspacePath ?? null, workspaceNodeId: activeMate.thread.workspaceNodeId ?? mainThread?.workspaceNodeId };
+    if (activeMate.thread.workspacePath || !mainThread) return activeMate.thread;
+    return { ...activeMate.thread, workspacePath: mainThread.workspacePath, workspaceNodeId: mainThread.workspaceNodeId };
   }, [activeThreadId, activeMate, mainThread, pendingNewThread]);
 
   const delegationThreadId = viewMode === 'thread' && activeThread && !isPendingThreadId(activeThread.id)
@@ -2609,9 +2611,12 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     setResumingMessage(message.id);
     try {
       const res = await fetch(`/api/v2/threads/${encodeURIComponent(message.threadId)}/messages/${encodeURIComponent(message.id)}/continue`, { method: 'POST', signal: AbortSignal.timeout(30_000) });
-      if (!res.ok) throw new Error();
-      const result = await res.json();
+      const result = await res.json().catch(() => ({}));
       if (activeThreadIdRef.current !== message.threadId) return;
+      if (!res.ok) {
+        showChatNotice(result.message || result.error || L('暂时无法继续处理，请重试。', 'Could not resume. Try again.'));
+        return;
+      }
       await loadThread(message.threadId);
       const notices: Record<string, string> = {
         completed: L('已找回原回复', 'Recovered original reply'),
@@ -2675,13 +2680,12 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       if (bridge?.chooseDirectory) {
         const picked = await bridge.chooseDirectory(activeThread.workspacePath || undefined);
         if (picked) {
-          const localNode = nodes.find((n) => n.kind === 'local' && n.status === 'online') ?? nodes.find((n) => n.kind === 'local');
           await fetch(`/api/v2/threads/${encodeURIComponent(activeThread.id)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               workspacePath: picked,
-              ...(localNode ? { workspaceNodeId: localNode.id } : {})
+              workspaceNodeId: null
             })
           });
           await loadBootstrap(true);
@@ -2700,7 +2704,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           await fetch(`/api/v2/threads/${encodeURIComponent(activeThread.id)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ workspacePath: data.path })
+            body: JSON.stringify({ workspacePath: data.path, workspaceNodeId: null })
           });
           await loadBootstrap(true);
           return;
@@ -2718,7 +2722,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     await fetch(`/api/v2/threads/${encodeURIComponent(activeThread.id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspacePath: workspaceDraft.trim() || null })
+      body: JSON.stringify({ workspacePath: workspaceDraft.trim() || null, workspaceNodeId: null })
     });
     setEditingWorkspace(false);
     await loadBootstrap(true);
@@ -3286,7 +3290,14 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     ? messages.findLast(message => message.authorKind === 'agent' &&
       ['completed', 'failed', 'canceled'].includes(message.turnStatus))?.updatedAt
     : undefined;
-  const showWorkspaceBinding = isLocalCodingMember(currentOwner) || Boolean(activeThread?.workspacePath);
+  const canChooseWorkspace = canSelectWorkspaceDirectory(currentOwner);
+  const showWorkspaceBinding = canChooseWorkspace || Boolean(activeThread?.workspacePath);
+  const executionNode = currentOwner && nodes.find(node => node.id === memberExecutionNodeId(currentOwner));
+  const workspaceOnAnotherComputer = Boolean(activeThread?.workspacePath && currentOwner?.driverKind === 'remote-node' &&
+    (activeThread.workspaceNodeId ?? null) !== memberExecutionNodeId(currentOwner));
+  const workspacePickerThread = activeThread && workspaceOnAnotherComputer ? { ...activeThread, workspacePath: null } : activeThread;
+  const canBrowseExecutionWorkspace = Boolean(executionNode?.capabilities.allowWorkspaceBrowse &&
+    executionNode.capabilities.allowedWorkspaceRoots?.length);
   const hasRunningTurn = sending || waitingForTurn;
   const composerSettings = activeThread && (
     <ComposerSettings key={activeThread.id}
@@ -4163,7 +4174,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         props.mobileWorkbenchName || currentOwner?.name || ''
                       ].filter(Boolean).join(' · ')}
                     </p>
-                    {activeThread.workspacePath && !isPendingThreadId(activeThread.id) && (
+                    {workspacePickerThread?.workspacePath && !isPendingThreadId(activeThread.id) && (
                       <React.Suspense fallback={null}>
                         <ThreadProjectBar
                           key={activeThread.id + ':' + activeThread.workspacePath}
@@ -4234,7 +4245,10 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     {showWorkspaceBinding && (
                       <>
                         <span className="comm-header-sep" aria-hidden="true">/</span>
-                        <button
+                        {currentOwner?.driverKind === 'remote-node' && workspacePickerThread ? (
+                          <NativeWorkspaceAction thread={workspacePickerThread} desktop workspaceAvailable={!isPendingThreadId(activeThread.id)}
+                            disabled={switchingThreads.has(activeThread.id)} onWorkspace={() => { void loadBootstrap(true); }} />
+                        ) : <button
                           type="button"
                           onClick={() => void handleChooseThreadWorkspace()}
                           className="comm-workspace-btn"
@@ -4246,10 +4260,10 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                               ? activeThread.workspacePath.split(/[/\\]/).filter(Boolean).at(-1) || activeThread.workspacePath
                               : t('bindWorkspace')}
                           </span>
-                        </button>
+                        </button>}
                       </>
                     )}
-                    {activeThread.workspacePath && !isPendingThreadId(activeThread.id) && (
+                    {workspacePickerThread?.workspacePath && !isPendingThreadId(activeThread.id) && (
                       <React.Suspense fallback={null}>
                         <ThreadProjectBar
                           key={activeThread.id + ':' + activeThread.workspacePath}
@@ -4282,11 +4296,11 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 )}
                 {__DW_NATIVE_SHELL__ && (
                   <NativeWorkspaceAction
-                    thread={activeThread}
-                    workspaceAvailable={isLocalCodingMember(currentOwner) && !isPendingThreadId(activeThread.id)}
+                    thread={workspacePickerThread ?? activeThread}
+                    workspaceAvailable={canChooseWorkspace && !isPendingThreadId(activeThread.id)}
                     disabled={switchingThreads.has(activeThread.id)}
-                    onWorkspace={(workspace) => {
-                      setThreads((previous) => previous.map((thread) => (thread.id === mainThreadId ? { ...thread, ...workspace } : thread)));
+                    onWorkspace={({ threadId, ...workspace }) => {
+                      setThreads((previous) => previous.map((thread) => (thread.id === (threadId ?? mainThreadId) ? { ...thread, ...workspace } : thread)));
                       void loadBootstrap(true);
                     }}
                   />
@@ -5171,6 +5185,13 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   </div>
                 )}
                 <form className={__DW_NATIVE_SHELL__ ? 'chat-composer' : 'chat-composer web-composer'} onSubmit={handleSendMessage}>
+                  {workspaceOnAnotherComputer && (
+                    <p role="status" className="mx-3 my-1 text-xs text-muted-foreground">
+                      {canBrowseExecutionWorkspace
+                        ? L('工作目录在另一台电脑。请在顶部选择当前 Agent 所在电脑上的目录。', 'Choose a workspace on the computer running this agent.')
+                        : L('当前 Agent 无法访问会话工作目录。请在 Agent 设置中切回目录所在的电脑。', 'Switch to an agent that runs on the computer hosting this workspace.')}
+                    </p>
+                  )}
                   {pendingNewThread && activeThread.id === pendingNewThread.tempId && (
                     <div
                       data-testid="pending-thread-banner"

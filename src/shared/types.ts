@@ -75,6 +75,15 @@ export function isLocalCodingMember(
 
 export type MemberLocation = 'local' | 'local-node' | 'cloud-node' | 'remote-bridge' | 'webhook';
 
+export function memberExecutionNodeId(member: Pick<MemberRecord, 'driverKind' | 'nodeId' | 'config'>): string | null {
+  if (member.driverKind !== 'remote-node') return null;
+  return member.nodeId || (typeof member.config.nodeId === 'string' ? member.config.nodeId : null);
+}
+
+export function canSelectWorkspaceDirectory(member?: MemberRecord | null): boolean {
+  return member?.driverKind === 'remote-node' || isLocalCodingMember(member);
+}
+
 export interface MemberCapabilities {
   supportsIsolatedSessions: boolean;
   supportsSessionResume: boolean;

@@ -358,6 +358,47 @@ test('CLOUD-04: Universal Execution NodeHub + outbound DuolaWorkNodeRunner (stre
     assert.equal(proxiedThreadWs.unconfigured, false);
     assert.equal(proxiedThreadWs.entries.some((e: any) => e.name === 'hello.ts'), true);
 
+    // Reproduce an existing failed turn and then switch the conversation to a host-local directory.
+    const currentHandler = nodeMockDriver.handlers.get(registered.id)!;
+    nodeMockDriver.handlers.set(registered.id, async () => { throw new Error('EACCES: permission denied, mkdir'); });
+    await assert.rejects(app.threads.sendUserMessage({ threadId: thread.id, body: '检查项目文件' }), /EACCES/);
+    const failed = app.threads.listMessages(thread.id).at(-1)!;
+    const countBefore = app.threads.listMessages(thread.id).length;
+    const runsBefore = nodeMockDriver.recordedPrompts.length;
+    app.threads.updateThread(thread.id, { workspacePath: '/Users/fixture/Desktop/project', workspaceNodeId: null });
+    const messagesUrl = `${url}/api/v2/threads/${thread.id}/messages`;
+    const wrongWorkspace = await fetch(messagesUrl, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Prefer: 'respond-async' },
+      body: JSON.stringify({ body: '检查目录', idempotencyKey: 'workspace-guard' }) });
+    assert.equal(wrongWorkspace.status, 409);
+    assert.match((await wrongWorkspace.json()).message, /请选择|选择该电脑/);
+    const continueUrl = `${messagesUrl}/${failed.id}/continue`;
+    const blockedContinue = await fetch(continueUrl, { method: 'POST' });
+    assert.equal(blockedContinue.status, 409);
+    assert.equal(app.threads.listMessages(thread.id).length, countBefore);
+    assert.equal(nodeMockDriver.recordedPrompts.length, runsBefore);
+
+    // The existing folder picker can now select a verified directory on a cloud node.
+    const workspacePicker = `${url}/api/v2/threads/${thread.id}/workspace-directory`;
+    const directory = await fetch(workspacePicker);
+    assert.equal(directory.status, 200);
+    assert.equal((await directory.json()).path, workspaceDir);
+    const bound = await fetch(workspacePicker, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: workspaceDir, memberId: registered.id }) });
+    assert.equal(bound.status, 200);
+    assert.equal((await bound.json()).workspaceNodeId, node.id);
+    nodeMockDriver.handlers.set(registered.id, async input => {
+      assert.equal(input.cwd, workspaceDir);
+      assert.match(input.prompt, /检查项目文件/);
+      return { text: '已在正确的云端目录继续' };
+    });
+    assert.equal((await fetch(continueUrl, { method: 'POST' })).status, 202);
+    for (let n = 0; n < 100 && app.threads.listMessages(thread.id).at(-1)?.turnStatus !== 'completed'; n++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(app.threads.listMessages(thread.id).at(-1)?.body, '已在正确的云端目录继续');
+    nodeMockDriver.handlers.set(registered.id, currentHandler);
+
     const blockedLs = await fetch(
       `${url}/api/v2/nodes/${encodeURIComponent(node.id)}/fs?path=${encodeURIComponent(secretDir)}`
     );

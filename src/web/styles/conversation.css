@@ -969,7 +969,8 @@
   outline: 1px solid var(--primary);
   outline-offset: -1px;
 }
-dialog.composer-settings-sheet {
+dialog.composer-settings-sheet,
+dialog.workspace-directory-sheet {
   width: min(440px, calc(100vw - 24px));
   max-height: 85dvh;
   overflow-y: auto;
@@ -981,8 +982,12 @@ dialog.composer-settings-sheet {
   background: var(--popover);
   color: var(--popover-foreground);
 }
-dialog.composer-settings-sheet::backdrop {
+dialog.composer-settings-sheet::backdrop,
+dialog.workspace-directory-sheet::backdrop {
   background: rgb(0 0 0 / 35%);
+}
+dialog.workspace-directory-sheet > footer {
+  margin-top: 12px;
 }
 .composer-setting-option[aria-pressed="true"] {
   background: var(--accent);

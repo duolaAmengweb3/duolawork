@@ -120,10 +120,13 @@ if (fs.existsSync(distWebAssetsDir)) {
     if (file.endsWith('.js')) {
       const gz = zlib.gzipSync(fs.readFileSync(path.join(distWebAssetsDir, file)));
       totalJsGzipBytes += gz.length;
-      if (/^(xterm|terminal-vendor|TurnActivityOrb)-/.test(file)) {
+      if (/^(xterm|terminal-vendor|TurnActivityOrb|WorkspaceDirectoryDialog)-/.test(file)) {
         if (builtHtml.includes(file)) throw new Error(file + ' must load only on demand');
         if (file.startsWith('TurnActivityOrb-') && gz.length > 14 * 1024) {
           throw new Error('Turn activity animation exceeds 14 KiB');
+        }
+        if (file.startsWith('WorkspaceDirectoryDialog-') && gz.length > 4 * 1024) {
+          throw new Error('Workspace directory picker exceeds 4 KiB');
         }
       } else {
         coreJsGzipBytes += gz.length;

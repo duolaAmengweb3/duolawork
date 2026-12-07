@@ -65,8 +65,9 @@ import { discoverGitWorkspace, gitWorkspaceStatus, gitWorkspaceDiff, discardGitF
 import { PreviewWorkspace, type PreviewNative } from './preview-workspace.js';
 export { normalizePreviewUrl, previewIsLoopback, shareablePreviewUrl } from './preview-workspace.js';
 import {
+  canSelectWorkspaceDirectory,
   isMemberQuotaSupported,
-  isLocalCodingMember,
+  memberExecutionNodeId,
   isExcludedClaudeVps,
   isPermissionMode,
   supportsMemberPermissionMode,
@@ -393,7 +394,7 @@ export class DuolaWorkApp {
     this.tasks.space = this.space;
     this.threads.space = this.space;
     this.threads.workMateContext = threadId => this.workmates.scopeTools(threadId);
-    this.threads.workMateWorkspace = threadId => this.workmates.workspacePath(threadId);
+    this.threads.workMateWorkspace = threadId => this.threads.getThread(this.workmates.mainThreadId(threadId)) ?? undefined;
     this.threads.stageWorkMatePath = (threadId, opts) => this.workmates.stagingWorkspacePath(threadId, opts);
     this.tasks.workMateWorkspace = threadId => this.workmates.workspacePath(threadId);
     this.tasks.stageWorkMatePath = threadId => this.workmates.stagingWorkspacePath(threadId);
@@ -3158,26 +3159,30 @@ export class DuolaWorkApp {
         const thread = this.threads.getThread(decodeURIComponent(workspaceDirectoryMatch[1]));
         if (!thread) return sendJson(res, 404, { message: '对话不存在' });
         const member = this.db.getMember(thread.activeOwnerMemberId);
-        if (!member || !isLocalCodingMember(member)) {
-          return sendJson(res, 409, { message: '请先选择在电脑上运行的编程成员' });
+        if (!member || !canSelectWorkspaceDirectory(member)) {
+          return sendJson(res, 409, { message: '当前 Agent 不支持绑定工作目录' });
         }
-        const main = this.threads.getThread(this.workmates.mainThreadId(thread.id)) ?? thread;
+        const workspaceThread = thread.workspacePath ? thread
+          : this.threads.getThread(this.workmates.mainThreadId(thread.id)) ?? thread;
         const body = method === 'PUT' ? await readJsonBody(req, 16 * 1024) : null;
         if (method === 'PUT' && (!body || typeof body.path !== 'string' || body.memberId !== member.id)) {
           return sendJson(res, 400, { message: '会话的当前成员或目录已变化，请重新选择' });
         }
         const requested = body ? String(body.path) : url.searchParams.get('path');
-        const nodeId = member.driverKind === 'remote-node' ? member.nodeId : null;
+        const nodeId = memberExecutionNodeId(member);
         if (member.driverKind === 'remote-node' && !nodeId) {
           return sendJson(res, 409, { message: '该成员尚未绑定执行电脑' });
         }
-        const bound = (main.workspaceNodeId ?? null) === (nodeId ?? null) ? main.workspacePath : null;
+        const bound = (workspaceThread.workspaceNodeId ?? null) === nodeId ? workspaceThread.workspacePath : null;
         let directory: Awaited<ReturnType<typeof listLocalWorkspaceDirectories>>;
         try {
           if (nodeId) {
             const node = this.nodeHub.getNode(nodeId);
             if (!node || !this.nodeHub.isNodeOnline(nodeId)) {
               return sendJson(res, 409, { message: '运行该成员的电脑已离线' });
+            }
+            if (!node.capabilities.allowWorkspaceBrowse || !node.capabilities.allowedWorkspaceRoots?.length) {
+              return sendJson(res, 409, { message: '这台执行电脑未开放工作目录。请在 Agent 设置中切回目录所在的电脑。' });
             }
             const listing = await this.nodeHub.listNodeDirectory(nodeId, requested ?? bound ?? '');
             const paths = /^[A-Za-z]:|^\\\\/.test(listing.root) ? path.win32 : path.posix;
@@ -3202,11 +3207,13 @@ export class DuolaWorkApp {
         }
         if (method === 'GET') return sendJson(res, 200, directory);
         const latest = this.threads.getThread(thread.id);
-        if (!latest || latest.activeOwnerMemberId !== member.id || latest.status !== 'active') {
+        const latestMember = this.db.getMember(member.id);
+        if (!latest || latest.activeOwnerMemberId !== member.id || latest.status !== 'active' ||
+          !latestMember || memberExecutionNodeId(latestMember) !== nodeId) {
           return sendJson(res, 409, { message: '会话或当前成员已变化，请重新选择' });
         }
-        const updated = this.threads.updateThread(main.id, { workspacePath: directory.path, workspaceNodeId: nodeId ?? null });
-        return sendJson(res, 200, { workspacePath: updated.workspacePath, workspaceNodeId: updated.workspaceNodeId });
+        const updated = this.threads.updateThread(workspaceThread.id, { workspacePath: directory.path, workspaceNodeId: nodeId });
+        return sendJson(res, 200, { workspacePath: updated.workspacePath, workspaceNodeId: updated.workspaceNodeId, threadId: updated.id });
       }
 
       const threadMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)$/);
