@@ -66,6 +66,13 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     return { text: '移动端实时回传通过\n\n![回执图片](' + assetUrl + ')' };
   });
 
+  let finishSubtask!: () => void;
+  const subtaskGate = new Promise<void>(resolve => { finishSubtask = resolve; });
+  first.registry.mockDriver.handlers.set('mobile-codex', async () => {
+    await subtaskGate;
+    return { text: '子任务测试回执' };
+  });
+
   const browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true });
@@ -165,7 +172,31 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
     await sheet.getByRole('button', { name: '拍照' }).waitFor();
     assert.equal(await sheet.getByRole('button', { name: /切换.*成员/ }).count(), 0);
     await capture('mobile-tools');
-    await sheet.getByRole('button', { name: '关闭对话工具' }).click();
+    assert.equal(await page.locator('.comm-header').getByRole('button', { name: '子任务', exact: true }).count(), 0);
+    await sheet.getByRole('button', { name: '委派给 Agent' }).click();
+    const delegation = page.getByRole('dialog', { name: '子任务', exact: true });
+    await delegation.getByRole('textbox', { name: '要完成什么' }).fill('验收安卓子任务管理');
+    await delegation.getByRole('button', { name: '测试成员', exact: true }).click();
+    await delegation.getByRole('menuitem', { name: 'Codex', exact: true }).click();
+    await delegation.getByRole('checkbox').uncheck();
+    await delegation.getByRole('button', { name: '开始执行', exact: true }).click();
+    await delegation.getByRole('progressbar', { name: '子任务进度' }).waitFor();
+    const consumed = await page.evaluate(() => !window.dispatchEvent(new Event('dw-native-back', { cancelable: true })));
+    assert.equal(consumed, true);
+    await delegation.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('.communication.mobile-sidebar-open').count(), 0);
+    const status = page.getByRole('button', { name: '打开会话状态看板' });
+    await status.getByText('子任务 1', { exact: true }).waitFor();
+    await status.click();
+    const hud = page.getByRole('dialog', { name: '会话状态' });
+    await hud.getByText('1 项进行中 · 0/1 项已结束', { exact: true }).waitFor();
+    await capture('mobile-delegation-status');
+    await hud.getByRole('button', { name: '管理子任务' }).click();
+    await delegation.getByRole('button', { name: '停止', exact: true }).click();
+    await delegation.getByText('已停止', { exact: true }).waitFor();
+    finishSubtask();
+    await delegation.getByRole('button', { name: '关闭子任务面板' }).click();
+    await status.getByText('子任务 1', { exact: true }).waitFor({ state: 'hidden' });
     await page.route('**/members/mobile-claude/inference*', async route => {
       if (route.request().method() === 'PUT') {
         const body = route.request().postDataJSON() as { model: string; effort: string | null };
@@ -509,7 +540,7 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
       }), { cause: error });
     }
     assert.deepEqual(problems, []);
-  } finally { await browser.close(); }
+  } finally { finishSubtask(); await browser.close(); }
 });
 
 test('390×844 mobile shell checks for updates, dismisses to nav pill across reloads, downloads APK, and supports manual check', { timeout: 45_000 }, async t => {

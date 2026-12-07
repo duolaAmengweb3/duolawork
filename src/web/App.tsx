@@ -8,6 +8,7 @@ import { ViewCache, ViewCacheContext, useViewCache, useViewData } from './view-c
 import { Toaster } from 'sonner';
 import { ComposerSettings, NativeWorkspaceAction, type ComposerMode } from './NativeConversationControls.js';
 import { WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
+import type { DelegationView } from './DelegationPanel.js';
 import { ThreadStatusHud, MobileHudStrip } from './ThreadStatusHud.js';
 import { WorkMateForward } from './WorkMateForward.js';
 import type { WorkMateConflict } from './WorkMateConflicts.js';
@@ -36,6 +37,8 @@ import {
   ListTodo,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   Paperclip,
@@ -487,6 +490,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   // Custom popover states
   const [switchingThreads, setSwitchingThreads] = useState<Set<string>>(() => new Set());
   const [mobileToolsOpen, setMobileToolsOpen] = useState<boolean>(false);
+  const [delegationMode, setDelegationMode] = useState<'create' | 'manage' | null>(null);
   const composerNativeBack = useRef<(() => void) | null>(null);
   const [taskModalOpen, setTaskModalOpen] = useState<boolean>(false);
   const [todosByMainId, setTodosByMainId] = useState<Record<string, ThreadTodoRecord[]>>({});
@@ -689,6 +693,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     setEditingThreadTitle(false);
     setEditingWorkspace(false);
     setMobileToolsOpen(false);
+    setDelegationMode(null);
     setLeadMenuOpen(false);
     setConfirmDeleteTaskId(null);
   }, []);
@@ -764,6 +769,47 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     if (!activeMate) return mainThread ?? null;
     return { ...activeMate.thread, workspacePath: activeMate.thread.workspacePath ?? mainThread?.workspacePath ?? null, workspaceNodeId: activeMate.thread.workspaceNodeId ?? mainThread?.workspaceNodeId };
   }, [activeThreadId, activeMate, mainThread, pendingNewThread]);
+
+  const delegationThreadId = viewMode === 'thread' && activeThread && !isPendingThreadId(activeThread.id)
+    ? activeThread.id : '';
+  const { data: delegations, read: readDelegations } = useViewData<DelegationView>(
+    threadUrl(delegationThreadId) + '/delegations', 15000, Boolean(delegationThreadId)
+  );
+  const activeDelegations = delegations?.active ?? 0;
+  useEffect(() => {
+    if (!delegationThreadId) return;
+    void readDelegations(true).catch(() => {});
+    const onChanged = (event: Event) => {
+      const threadId = (event as CustomEvent<{ threadId?: string }>).detail?.threadId;
+      if (!threadId || threadId === delegationThreadId) void readDelegations(true).catch(() => {});
+    };
+    const refreshVisible = () => {
+      if (!document.hidden) void readDelegations(true).catch(() => {});
+    };
+    window.addEventListener('dw-delegations-updated', onChanged);
+    document.addEventListener('visibilitychange', refreshVisible);
+    return () => {
+      window.removeEventListener('dw-delegations-updated', onChanged);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
+  }, [delegationThreadId, readDelegations]);
+  useEffect(() => {
+    if (!activeDelegations) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void readDelegations(true).catch(() => {});
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [activeDelegations, readDelegations]);
+
+  const manageDelegations = () => {
+    setHudPopoverOpen(false);
+    setMobileHudOpen(false);
+    setDelegationMode('manage');
+  };
+  const delegationStatus = delegations && activeDelegations > 0
+    ? { active: activeDelegations, total: delegations.tasks.length, onManage: manageDelegations } : undefined;
+  const canOpenDelegations = Boolean(delegations && !delegations.parentThreadId &&
+    (delegations.canDelegate || delegations.tasks.length > 0));
 
   const allExistingShortIds = useMemo(() => {
     const set = new Set<string>();
@@ -1346,6 +1392,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
 
     const syncAllActiveViews = () => {
       views.expire('/api/v2/');
+      window.dispatchEvent(new CustomEvent('dw-delegations-updated'));
       const cur = liveViewRef.current;
       void cur.loadBootstrap(true);
       if (cur.viewMode === 'thread' && cur.activeThreadId) {
@@ -1872,6 +1919,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     const back = (event: Event) => {
       if (event.defaultPrevented || document.querySelector('.native-reader')) return;
       if (composerNativeBack.current) composerNativeBack.current();
+      else if (__DW_NATIVE_SHELL__ && delegationMode) setDelegationMode(null);
+      else if (__DW_NATIVE_SHELL__ && mobileHudOpen) setMobileHudOpen(false);
       else if (mobileSidebarOpen) {
         if (__DW_NATIVE_SHELL__ && sidebarOpenedByBack.current) return;
         setMobileSidebarOpen(false);
@@ -1887,7 +1936,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     };
     window.addEventListener('dw-native-back', back);
     return () => window.removeEventListener('dw-native-back', back);
-  }, [mobileSidebarOpen, spaceOpen, viewMode, __DW_NATIVE_SHELL__ ? mobileToolsOpen : null, __DW_NATIVE_SHELL__ ? openChatTask : null]);
+  }, [mobileSidebarOpen, spaceOpen, viewMode, __DW_NATIVE_SHELL__ ? mobileToolsOpen : null, __DW_NATIVE_SHELL__ ? openChatTask : null, delegationMode, mobileHudOpen]);
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
@@ -3934,7 +3983,11 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       <ColumnDivider side="sidebar" />
       <button type="button" className="sidebar-collapse-toggle dw-btn dw-btn-ghost dw-btn-icon"
         aria-label={sidebarCollapsed ? L('展开对话栏', 'Expand sidebar') : L('收起对话栏', 'Collapse sidebar')}
-        onClick={() => setSidebarCollapsed(value => !value)}>{sidebarCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}</button>
+        aria-controls="workbench-sidebar" aria-expanded={!sidebarCollapsed}
+        title={sidebarCollapsed ? L('展开对话栏', 'Expand sidebar') : L('收起对话栏', 'Collapse sidebar')}
+        onClick={() => setSidebarCollapsed(value => !value)}>
+        {sidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}
+      </button>
       {mobileSidebarOpen && (
         <div
           className="mobile-sidebar-backdrop"
@@ -4215,17 +4268,15 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               </div>
 
               <div className="comm-thread-actions">
-                {!isPendingThreadId(activeThread.id) && (
-                  <React.Suspense fallback={null}>
-                    <DelegationPanel
-                      key={activeThread.id}
-                      thread={activeThread}
-                      members={members}
-                      onOpen={(id) => {
-                        void loadBootstrap(true).then(() => handleSelectExistingThread(id));
-                      }}
-                    />
-                  </React.Suspense>
+                {delegations?.parentThreadId && (
+                  <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm delegation-trigger"
+                    aria-label={L('返回主会话', 'Back to parent conversation')}
+                    onClick={() => {
+                      const parentId = delegations.parentThreadId!;
+                      void loadBootstrap(true).then(() => handleSelectExistingThread(parentId));
+                    }}>
+                    <ArrowLeft size={15} aria-hidden="true" /> <span>{L('主会话', 'Parent')}</span>
+                  </button>
                 )}
                 {__DW_NATIVE_SHELL__ && (
                   <NativeWorkspaceAction
@@ -4281,6 +4332,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 watches={activeThreadWatches}
                 tasks={spaceTasks}
                 todos={activeFamilyTodos}
+                activeDelegations={activeDelegations}
                 onClick={() => setMobileHudOpen(true)}
               />
             )}
@@ -4346,6 +4398,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       watches={familyWatches}
                       tasks={spaceTasks}
                       todos={activeFamilyTodos}
+                      delegationStatus={delegationStatus}
                       collapsed={hudCollapsed}
                       onToggleCollapsed={setHudCollapsed}
                       popoverOpen={hudPopoverOpen}
@@ -5416,6 +5469,16 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                               <span className="min-w-0 flex-1">{t('assignTask')}</span>
                               <ChevronRight size={16} className="text-muted-foreground" />
                             </button>
+                            {canOpenDelegations && (
+                              <button type="button" onClick={() => { setMobileToolsOpen(false); setDelegationMode('create'); }}
+                                className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-[14.5px] font-medium text-foreground hover:bg-accent active:bg-accent">
+                                <span className="flex size-8 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                                  <GitFork size={16} aria-hidden="true" />
+                                </span>
+                                <span className="min-w-0 flex-1">{L('委派给 Agent', 'Delegate to an agent')}</span>
+                                <ChevronRight size={16} className="text-muted-foreground" aria-hidden="true" />
+                              </button>
+                            )}
                             {!isPendingThreadId(activeThreadId) && (
                               <button
                                 type="button"
@@ -5453,6 +5516,11 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                               <MenuItem onClick={() => { setSpaceOpen(true); setSpaceTab('documents'); }}>
                                 <FileText />{L('打开协作资料', 'Open Collaboration Materials')}
                               </MenuItem>
+                              {canOpenDelegations && (
+                                <MenuItem onClick={() => setDelegationMode('create')}>
+                                  <GitFork />{L('委派给 Agent', 'Delegate to an agent')}
+                                </MenuItem>
+                              )}
                             </MenuPopup>
                           </ToolbarMenu>
                         </div>
@@ -5520,6 +5588,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       watches={familyWatches}
                       tasks={spaceTasks}
                       todos={activeFamilyTodos}
+                      delegationStatus={delegationStatus}
                       collapsed={hudCollapsed}
                       onToggleCollapsed={setHudCollapsed}
                       popoverOpen={hudPopoverOpen}
@@ -5543,6 +5612,16 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 )}
               </div>
 
+              {delegationMode && delegations && delegationThreadId && (
+                <React.Suspense fallback={null}>
+                  <DelegationPanel key={delegationThreadId} thread={activeThread} members={members}
+                    view={delegations} initialCreate={delegationMode === 'create'}
+                    refresh={() => readDelegations(true)}
+                    onClose={() => setDelegationMode(null)}
+                    onOpen={id => { void loadBootstrap(true).then(() => handleSelectExistingThread(id)); }} />
+                </React.Suspense>
+              )}
+
               {__DW_NATIVE_SHELL__ && !isPendingThreadId(activeThread.id) && (
                 <MobileSheet
                   open={mobileHudOpen}
@@ -5558,6 +5637,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     watches={familyWatches}
                     tasks={spaceTasks}
                     todos={activeFamilyTodos}
+                    delegationStatus={delegationStatus}
                     collapsed={false}
                     onToggleCollapsed={setHudCollapsed}
                     popoverOpen={false}

@@ -141,6 +141,7 @@ export interface ThreadStatusHudProps {
   watches: WorkMateWatchRecord[];
   tasks: SpaceTaskSummary[];
   todos: ThreadTodoRecord[];
+  delegationStatus?: { active: number; total: number; onManage: () => void };
   collapsed: boolean;
   onToggleCollapsed: (next: boolean) => void;
   popoverOpen: boolean;
@@ -161,11 +162,13 @@ export function MobileHudStrip({
   watches,
   tasks,
   todos,
+  activeDelegations = 0,
   onClick
 }: {
   watches: WorkMateWatchRecord[];
   tasks: SpaceTaskSummary[];
   todos: ThreadTodoRecord[];
+  activeDelegations?: number;
   onClick: () => void;
 }): React.JSX.Element {
   const { L } = useI18n();
@@ -190,6 +193,9 @@ export function MobileHudStrip({
   }
   if (activeTasks.length > 0) {
     parts.push(L(`任务 ${activeTasks.length}`, `Tasks ${activeTasks.length}`));
+  }
+  if (activeDelegations > 0) {
+    parts.push(L(`子任务 ${activeDelegations}`, `Subtasks ${activeDelegations}`));
   }
   if (openTodos.length > 0) {
     parts.push(L(`待办 ${openTodos.length}`, `Todos ${openTodos.length}`));
@@ -224,6 +230,7 @@ export function ThreadStatusHud({
   watches: propWatches,
   tasks,
   todos,
+  delegationStatus,
   collapsed,
   onToggleCollapsed,
   popoverOpen,
@@ -442,7 +449,6 @@ export function ThreadStatusHud({
   const activeTasks = tasks.filter(isActiveTask);
   const openTodos = todos.filter(t => t.status === 'open');
   const doneTodos = todos.filter(t => t.status === 'done');
-  const totalActive = activeWatches.length + activeTasks.length + openTodos.length;
 
   const relevantFlows =
     view?.flows.filter(flow => flow.targetThreadId === activeThreadId || flow.sourceThreadId === activeThreadId).slice(0, 6) ?? [];
@@ -466,6 +472,9 @@ export function ThreadStatusHud({
     }
     if (activeTasks.length > 0) {
       pills.push(L(`任务 ${activeTasks.length}`, `Tasks ${activeTasks.length}`));
+    }
+    if (delegationStatus) {
+      pills.push(L(`子任务 ${delegationStatus.active}`, `Subtasks ${delegationStatus.active}`));
     }
     if (openTodos.length > 0) {
       pills.push(L(`待办 ${openTodos.length}`, `Todos ${openTodos.length}`));
@@ -547,6 +556,23 @@ export function ThreadStatusHud({
             )}
           </div>
         </header>
+      )}
+
+      {delegationStatus && (
+        <div className="hud-section">
+          <div className="hud-sec-head">
+            <span className="hud-sec-title">{L('子任务', 'Subtasks')}</span>
+            <button type="button" className="hud-text-btn" onClick={delegationStatus.onManage}>
+              {L('管理子任务', 'Manage subtasks')}
+            </button>
+          </div>
+          <div className="px-1 text-[11px] text-muted-foreground">
+            {L(
+              `${delegationStatus.active} 项进行中 · ${delegationStatus.total - delegationStatus.active}/${delegationStatus.total} 项已结束`,
+              `${delegationStatus.active} active · ${delegationStatus.total - delegationStatus.active}/${delegationStatus.total} ended`
+            )}
+          </div>
+        </div>
       )}
 
       {/* Section 1: Wake-ups (唤醒) */}
