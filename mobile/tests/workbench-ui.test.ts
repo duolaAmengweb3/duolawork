@@ -326,6 +326,10 @@ test('390×844 mobile shell restores sessions, keeps drafts offline, switches wo
       el => parseFloat(getComputedStyle(el).paddingLeft)
     );
     assert.ok(searchPadLeft >= 26 && searchPadLeft <= 38, `Expected single icon paddingLeft, got ${searchPadLeft}`);
+    for (const selector of ['.space-header', '.space-tabs', '.material-search-field']) {
+      assert.equal(await space.locator(selector).evaluate(el => getComputedStyle(el).borderBottomWidth), '0px');
+    }
+    assert.equal(await space.locator('.workbench-space-tabs > button.active').evaluate(el => getComputedStyle(el).boxShadow), 'none');
     await capture('mobile-collab-space');
     await space.getByRole('button', { name: '收起协作空间', exact: true }).click();
     await space.waitFor({ state: 'hidden' });

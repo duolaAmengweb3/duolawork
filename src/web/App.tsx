@@ -3259,7 +3259,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const taskThreadId = taskDetail?.task.executionThreadId ?? taskDetail?.task.sourceThreadId;
   const spaceChatThread = viewMode === 'thread' ? activeThread
     : threads.find(thread => thread.id === taskThreadId) ?? sidebarMates.find(mate => mate.thread.id === taskThreadId)?.thread ?? spaceThread;
-  const showRightSpace = spaceOpen && (viewMode === 'thread' || viewMode === 'task');
+  const showRightSpace = spaceOpen && (viewMode === 'thread' ? Boolean(activeThread) : viewMode === 'task' && Boolean(taskDetail));
   const isWideTwinLayout = !__DW_NATIVE_SHELL__ && !showRightSpace && commBodyWidth >= 1120;
   const wingDeliverables = useMemo<WingDeliverableItem[]>(
     () =>
@@ -3289,8 +3289,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     ? [message.taskCard.taskId] : []));
   const detachedTasks = tasks.filter(task => task.executionThreadId === activeThreadId && !taskAnchors.has(task.id));
 
-  const renderRightSpace = () =>
-    showRightSpace ? (
+  const rightSpace = showRightSpace ? (
       <CollaborationSpacePanel
         thread={spaceThread}
         executionThread={spaceChatThread}
@@ -3437,7 +3436,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     return (
       <div key={keyId} className={`handoff-divider-wrap ${isPending ? 'is-pending' : 'is-delivered'}`}>
         <div className="handoff-divider-row">
-          <span className="handoff-divider-line" aria-hidden="true" />
           <button
             type="button"
             className="handoff-divider-pill"
@@ -3468,7 +3466,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
             {statsSummary && <span className="handoff-meta-brief">{statsSummary}</span>}
             {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           </button>
-          <span className="handoff-divider-line" aria-hidden="true" />
         </div>
 
         {expanded && (
@@ -3692,7 +3689,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   return (
     <WorkbenchColumns
       sidebarVisible={!sidebarCollapsed}
-      spaceVisible={showRightSpace && (viewMode === 'thread' ? Boolean(activeThread) : Boolean(taskDetail))}
+      spaceVisible={showRightSpace}
       wideSpace={wideSpace}
       leaveWideSpace={() => setWideSpace(false)}
       data-build-id={buildId}
@@ -4607,7 +4604,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         return (
                           <div key={m.id} className="handoff-divider-wrap is-delivered">
                             <div className="handoff-divider-row">
-                              <span className="handoff-divider-line" aria-hidden="true" />
                               <span className="handoff-divider-pill is-static">
                                 <ArrowLeftRight size={13} className="handoff-icon" />
                                 <span>{/^已切换至\s*/.test(m.body) ? L(m.body, `Switched to ${legacyTargetName}`) : m.body}</span>
@@ -4622,7 +4618,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                   </span>
                                 )}
                               </span>
-                              <span className="handoff-divider-line" aria-hidden="true" />
                             </div>
                           </div>
                         );
@@ -4767,7 +4762,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                             {lateReplies && m.handoffMeta && renderHandoffDivider(`${m.id}-handoff`, m.handoffMeta, lateReplies)}
                             <div id={m.id} className="system-trigger-divider" role="note">
                               <div className="system-trigger-row">
-                                <span className="system-trigger-line" aria-hidden="true" />
                                 <div className="system-trigger-pill">
                                   <Clock size={12} className="system-trigger-icon" aria-hidden="true" />
                                   <span className="system-trigger-label">{L(triggerLabel.zh, triggerLabel.en)}</span>
@@ -4795,7 +4789,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                     </button>
                                   )}
                                 </div>
-                                <span className="system-trigger-line" aria-hidden="true" />
                               </div>
                               {relayExpanded && displayBody && (
                                 <div className="system-trigger-detail">
@@ -5594,8 +5587,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 </MobileSheet>
               )}
 
-              {showRightSpace && <ColumnDivider side="space" />}
-              {renderRightSpace()}
             </div>
           </>
         ) : viewMode === 'archive' ? (
@@ -5843,8 +5834,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 </div>
               </section>
 
-              {showRightSpace && <ColumnDivider side="space" />}
-              {renderRightSpace()}
             </div>
           </>
         ) : viewMode === 'task' && activeTaskId ? (
@@ -5891,6 +5880,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           </div>
         ) : null}
       </main>
+      {showRightSpace && <ColumnDivider side="space" />}
+      {rightSpace}
       <Toaster position="bottom-right" theme={dark ? 'dark' : 'light'} />
     </WorkbenchColumns>
   );

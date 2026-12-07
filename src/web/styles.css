@@ -373,7 +373,6 @@ html.dark {
 }
 .dark .comm-sidebar {
   background: var(--sidebar);
-  border-right-color: var(--sidebar-border);
 }
 .dark .comm-brand-id strong {
   color: var(--foreground);
@@ -518,7 +517,6 @@ html.dark {
 }
 .dark .collaboration-space.space-redesign {
   background: var(--sidebar);
-  border-left-color: var(--border);
 }
 .dark .sidebar-footer {
   border-color: #252a36;
@@ -1137,21 +1135,15 @@ button.turn-tool-row { cursor: pointer; }
   color: var(--muted-foreground);
 }
 
-/* Visual T3-style Context Handoff Divider & Inspector */
+/* Context handoff and inspector */
 .handoff-divider-wrap {
   margin: 12px 24px 10px;
 }
 .handoff-divider-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
   min-width: 0;
-}
-.handoff-divider-line {
-  flex: 1;
-  height: 1px;
-  background: #e7ebf3;
-  min-width: 24px;
 }
 .handoff-divider-pill {
   display: inline-flex;
@@ -1161,16 +1153,14 @@ button.turn-tool-row { cursor: pointer; }
   gap: 6px;
   padding: 3px 10px;
   border-radius: 999px;
-  border: 1px solid transparent;
   font-size: 12px;
   line-height: 1.4;
   color: #7c889e;
   background: transparent;
-  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+  transition: background-color 0.15s, color 0.15s;
 }
 .handoff-divider-pill:not(.is-static):hover {
   background: #f4f7fd;
-  border-color: #dce5f7;
   color: #3d5278;
 }
 .handoff-divider-pill .handoff-icon {
@@ -1337,15 +1327,11 @@ button.turn-tool-row { cursor: pointer; }
   color: #364761;
 }
 
-.dark .handoff-divider-line {
-  background: #252c3b;
-}
 .dark .handoff-divider-pill {
   color: #8f9db5;
 }
 .dark .handoff-divider-pill:not(.is-static):hover {
   background: #191f2c;
-  border-color: #2b354b;
   color: #dbe4f5;
 }
 .dark .handoff-member-chip {
@@ -1761,8 +1747,8 @@ button.turn-tool-row { cursor: pointer; }
     width: clamp(var(--dw-sidebar-min), var(--dw-sidebar-width), calc(100% - var(--dw-center-min) - var(--dw-reserved-space)));
   }
 
-  .comm-body > .collaboration-space.space-redesign {
-    width: clamp(var(--dw-space-min), var(--dw-space-width), calc(100% - var(--dw-center-min)));
+  .communication > .collaboration-space.space-redesign {
+    width: var(--dw-space-width);
     min-width: 0;
     transition: none;
   }

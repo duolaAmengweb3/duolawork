@@ -82,6 +82,13 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
     await page.addInitScript(() => localStorage.setItem('dw2-column-width-space', '280'));
     await page.goto(url);
     const panel = page.locator('#workbench-space');
+    await panel.waitFor();
+    const [spaceBounds, headerBounds] = await Promise.all([
+      panel.boundingBox(), page.locator('.comm-header').boundingBox()
+    ]);
+    assert.ok(spaceBounds && headerBounds);
+    assert.ok(Math.abs(spaceBounds.y - headerBounds.y) <= 1, 'Collaboration Space starts alongside the conversation header');
+    assert.ok(headerBounds.x + headerBounds.width <= spaceBounds.x + 1, 'Conversation header stays within the center column');
     const tabs = panel.locator('.space-tabs');
     const rows = panel.getByTestId('space-task-list').locator('.task-row');
     const composer = page.getByTestId('composer-quota');
@@ -147,6 +154,37 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
             buttons.every(button => getComputedStyle(button).whiteSpace === 'nowrap' && button.scrollWidth <= button.clientWidth + 1)));
           assert.equal(await panel.locator('.space-header strong').evaluate(el =>
             getComputedStyle(el).whiteSpace === 'nowrap' && el.scrollWidth <= el.clientWidth + 1), true);
+          if (tab === '资料' && width === 410) {
+            const frame = await page.evaluate(() => {
+              const [sidebar, space, header, tabs, active, inactive, search] = [
+                '.comm-sidebar', '#workbench-space', '.space-header', '.space-tabs',
+                '.workbench-space-tabs > button[aria-pressed=true]',
+                '.workbench-space-tabs > button[aria-pressed=false]', '.material-search-field'
+              ].map(selector => getComputedStyle(document.querySelector(selector)!));
+              return {
+                titleRule: getComputedStyle(document.querySelector('.comm-header')!, '::after').content,
+                borderWidths: [sidebar.borderRightWidth, space.borderLeftWidth,
+                  header.borderBottomWidth, tabs.borderBottomWidth, search.borderTopWidth],
+                activeTabSurface: active.backgroundColor,
+                inactiveTabSurface: inactive.backgroundColor,
+                activeTabShadow: active.boxShadow,
+                searchShadow: search.boxShadow
+              };
+            });
+            assert.equal(frame.titleRule, 'none');
+            assert.deepEqual(frame.borderWidths, ['0px', '0px', '0px', '0px', '0px']);
+            assert.notEqual(frame.activeTabSurface, frame.inactiveTabSurface);
+            assert.equal(frame.activeTabShadow, 'none');
+            assert.equal(frame.searchShadow, 'none');
+            const search = panel.getByRole('textbox', { name: '搜索协作空间资料' });
+            await search.focus();
+            assert.equal(await panel.locator('.material-search-field').evaluate(el => getComputedStyle(el).outlineWidth), '2px');
+            await search.blur();
+            if (captures) {
+              await page.mouse.move(800, 70);
+              await page.screenshot({path: path.join(captures, `workbench-${dark ? 'dark' : 'light'}.png`), animations:'disabled'});
+            }
+          }
           if (tab === '资源') {
             const resources = panel.locator('.resource-overview');
             await resources.getByText('GitHub 仓库', { exact: true }).waitFor();

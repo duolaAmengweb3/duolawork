@@ -305,7 +305,6 @@ body {
   width: min(84vw, 316px) !important;
   background: var(--sidebar);
   color: var(--foreground);
-  border-right: 1px solid var(--border);
   padding: calc(var(--native-top) + 12px) 12px calc(var(--keyboard-open-bottom) + 10px) !important;
   box-shadow: 12px 0 36px rgba(0, 0, 0, 0.16);
 }
@@ -491,7 +490,6 @@ body {
 }
 
 .native-content .sidebar-footer {
-  border-top: 1px solid var(--border);
   padding: 10px 4px 2px;
   font-size: 12px;
   color: var(--muted-foreground);
@@ -1138,7 +1136,6 @@ html[data-keyboard-open="true"] .native-content .chat-composer {
   align-items: center;
   justify-content: space-between;
   background: var(--background);
-  border-bottom: 1px solid var(--border);
 }
 
 .native-content .collaboration-space .space-header:not(:has(.space-back)) > div:first-child > strong {
@@ -1180,10 +1177,7 @@ html[data-keyboard-open="true"] .native-content .chat-composer {
 }
 
 .native-content .collaboration-space .workbench-space-tabs {
-  padding: 3px;
   gap: 3px;
-  border-radius: 11px;
-  background: var(--muted);
 }
 
 .native-content .collaboration-space .workbench-space-tabs > button {

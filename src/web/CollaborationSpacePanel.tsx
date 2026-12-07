@@ -1346,7 +1346,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
       )}
 
       {/* Top Bar */}
-      <div className="space-header flex items-center justify-between gap-2 border-b border-border/70 px-3 py-3">
+      <div className="space-header flex items-center justify-between gap-2 px-3 py-3">
         <div className="flex min-w-0 items-center gap-1.5">
           {selection || showTrash ? (
             <Button
@@ -1416,10 +1416,10 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
         </div>
       </div>
 
-      {/* Category Tabs — Coss UI Segmented Control Surface */}
+      {/* Category tabs */}
       {!selection && !showTrash && (
-        <nav aria-label={L('协作空间分类', 'Collaboration Space tabs')} className="space-tabs border-b border-border/60 px-3 py-2.5">
-          <div className="workbench-space-tabs grid w-full gap-0.5 rounded-lg bg-muted p-0.5">
+        <nav aria-label={L('协作空间分类', 'Collaboration Space tabs')} className="space-tabs px-3 pb-2">
+          <div className="workbench-space-tabs grid w-full gap-1">
             {([
               ['documents', L('资料', 'Materials'), items.length],
               ['tasks', L('任务', 'Tasks'), threadTasks.length],
@@ -1434,11 +1434,11 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   key={key}
                   type="button"
                   onClick={() => onTabChange(key)}
-                  className={
-                    active
-                      ? 'active inline-flex h-7 min-w-0 items-center justify-center whitespace-nowrap rounded-md bg-background text-[11px] font-medium leading-none text-foreground shadow-xs/5 ring-1 ring-border/70'
-                      : 'inline-flex h-7 min-w-0 items-center justify-center whitespace-nowrap rounded-md text-[11px] font-medium leading-none text-muted-foreground hover:text-foreground'
-                  }
+                  aria-pressed={active}
+                  className={`inline-flex h-7 min-w-0 items-center justify-center whitespace-nowrap rounded-md text-[11px] leading-none ${
+                    active ? 'active bg-muted font-semibold text-foreground'
+                      : 'font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                  }`}
                 >
                   {label}{count > 0 && <span className="workbench-tab-count"> ({count})</span>}
                 </button>
@@ -1825,14 +1825,14 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   className="pointer-events-none absolute left-2.5 z-10 text-muted-foreground"
                 />
                 <Input
-                  nativeInput
+                  unstyled
                   size="sm"
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={L('搜索资料…', 'Search materials…')}
                   aria-label={L('搜索协作空间资料', 'Search materials')}
-                  className="[&_input]:pl-8"
+                  className="material-search-field [&_input]:pl-8"
                 />
               </div>
 
@@ -1847,7 +1847,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                   }}
                   aria-label={L('筛选资料类型', 'Filter material type')}
                   aria-expanded={filterMenuOpen}
-                  className={kindFilter ? 'border border-ring/35 text-foreground' : 'text-muted-foreground'}
+                  className={kindFilter ? 'text-foreground' : 'text-muted-foreground'}
                 >
                   <SlidersHorizontal size={13.5} />
                   {kindFilter && <span>{kindFilter === 'document' ? L('文档', 'Docs')
@@ -1879,7 +1879,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
 
               <div className="relative" onClick={(e) => e.stopPropagation()}>
                 <Button
-                  variant="outline"
+                  variant="secondary"
                   size="sm"
                   disabled={!thread}
                   onClick={() => {
@@ -2189,7 +2189,7 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
               <button
                 type="button"
                 onClick={() => setShowTrash(true)}
-                className="material-trash flex w-full items-center gap-1.5 border-t border-border pt-2.5 text-left text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
+                className="material-trash flex w-full items-center gap-1.5 pt-2.5 text-left text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
               >
                 <Trash2 size={12} />
                 <span>{L('回收站', 'Trash')}{trash.length > 0 ? ` (${trash.length})` : ''}</span>
