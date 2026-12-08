@@ -1550,7 +1550,7 @@ export class ThreadEngine {
         return parts.join('\n\n');
       };
 
-      const initialPacket = buildPacket(Boolean(staging));
+      const initialPacket = buildPacket(false);
       activePacket = initialPacket;
       let fullFallbackPacket: BuiltHandoffPacket | null = null;
       let didSessionResetInEnsure = false;
@@ -1659,9 +1659,9 @@ export class ThreadEngine {
         scopeKey: `thread:${thread.id}:${targetMember.id}:${workspaceScopeSuffix(nativeWorkspaceScope)}`,
         cwd: staging?.cwd ?? cwd,
         workspace: {kind:workspacePath ? 'bound' : 'scratch',root:workspacePath??undefined,shared:sharedWorkspace},
-        existingNativeSessionId: observing || revising || staging || sharedWorkspace || workspaceChanged
+        existingNativeSessionId: observing || revising || workspaceChanged
           ? null : cursor?.nativeSessionId ?? null,
-        existingBridgeMeta: observing || revising || staging || sharedWorkspace ? null : existingBridgeMeta,
+        existingBridgeMeta: observing || revising ? null : existingBridgeMeta,
         readOnly: observing || readOnly,
         workspaceOnly: revising,
         baseArtifactId: pinnedArtifactId,
@@ -1671,10 +1671,10 @@ export class ThreadEngine {
         toolPolicy: claims.toolPolicy,
         resolvePrompt: ({ forceFullContext, sessionWasReset }) => {
           didSessionResetInEnsure = sessionWasReset;
-          activePacket = forceFullContext || staging ? buildPacket(true) : initialPacket;
-          fullFallbackPacket = forceFullContext || staging ? activePacket : buildPacket(true);
+          activePacket = forceFullContext ? buildPacket(true) : initialPacket;
+          fullFallbackPacket = forceFullContext ? activePacket : buildPacket(true);
           return {
-            prompt: formatPromptForDriver(activePacket, forceFullContext || Boolean(staging)),
+            prompt: formatPromptForDriver(activePacket, forceFullContext),
             fallbackFullPrompt: formatPromptForDriver(fullFallbackPacket, true),
             handoffBytes: activePacket?.handoffBytes ?? 0,
             fallbackHandoffBytes: fullFallbackPacket?.handoffBytes ?? 0
@@ -1872,7 +1872,7 @@ export class ThreadEngine {
         );
 
       let finalMsg = this.getMessage(placeholderAgentMsg.id)!;
-      if (finalMsg.turnStatus !== 'canceled' && effectivePacket && !staging) {
+      if (finalMsg.turnStatus !== 'canceled' && effectivePacket) {
         const deliveredRevisionsPatch: Record<string, string> = {
           ...effectivePacket.coveredMessageRevisions,
           [userMsg.id]: computeMessageRevision(userMsg),

@@ -80,6 +80,27 @@ test('A → B → A restores the native session and its history cursor, survives
   } finally {await reopened?.close();await app.close();fs.rmSync(root,{recursive:true,force:true});}
 });
 
+test('Shared private copies retain the native session and handoff cursor for each original workspace',async()=>{
+  const {app,root,a,b,main}=fixture();
+  try{
+    const mate=app.workmates.create(main.id,{memberId:'two',title:'Shared Mate'}).thread;
+    app.threads.appendSystemMessage({threadId:mate.id,authorKind:'agent',authorId:'two',body:'Shared participant'});
+    fs.writeFileSync(path.join(a,'qa.txt'),'A');fs.writeFileSync(path.join(b,'qa.txt'),'B');
+    const seen:Array<{cwd:string;session:string;value:string}>=[];
+    app.registry.mockDriver.handlers.set('one',async input=>{seen.push({cwd:input.cwd,session:input.nativeSessionId,value:fs.readFileSync(path.join(input.cwd,'qa.txt'),'utf8')});return{text:'delivered'};});
+    assert.ok(app.db.workspaces.shared(main.id,a,'local'));
+    await app.threads.sendUserMessage({threadId:main.id,body:'Read A'});
+    app.db.workspaces.set(main.id,'local','bound',b);
+    await app.threads.sendUserMessage({threadId:main.id,body:'Read B'});
+    app.db.workspaces.set(main.id,'local','bound',a);
+    await app.threads.sendUserMessage({threadId:main.id,body:'Return A'});
+    assert.deepEqual(seen.map(turn=>turn.value),['A','B','A']);
+    assert.notEqual(seen[0].cwd,a);assert.notEqual(seen[0].cwd,seen[2].cwd);
+    assert.notEqual(seen[0].session,seen[1].session);assert.equal(seen[0].session,seen[2].session);
+    assert.equal(new HandoffEngine(app.db).getCursor(main.id,'one')?.nativeSessionId,seen[0].session);
+  }finally{await app.close();fs.rmSync(root,{recursive:true,force:true});}
+});
+
 test('Missing directories retain the binding, run in a blank workspace, and never describe the original project as present',async()=> {
   const {app,root,a,main}=fixture();
   try {

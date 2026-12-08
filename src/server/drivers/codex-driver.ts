@@ -329,6 +329,7 @@ export class CodexAppServerDriver implements AgentDriver {
       try {
         const resumed = await rpc.call('thread/resume', {
           threadId: input.existingNativeSessionId,
+          cwd: input.cwd,
           excludeTurns: true,
           ...codexPermissions(input),...await this.scopedConfig(rpc,input)
         });
@@ -375,6 +376,7 @@ export class CodexAppServerDriver implements AgentDriver {
       try {
         await rpc.call('thread/resume', {
           threadId: sessionId,
+          cwd: input.cwd,
           excludeTurns: true,
           ...codexPermissions(input),...await this.scopedConfig(rpc,input)
         });
