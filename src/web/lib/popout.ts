@@ -1,6 +1,6 @@
 import { mobileRuntime } from './mobile-runtime.js';
 export interface PopoutTarget {
-  kind: 'document' | 'file';
+  kind: 'document' | 'file' | 'workspace_file';
   id: string;
   threadId?: string;
   title?: string;
@@ -37,7 +37,7 @@ export function parsePopoutParams(): PopoutTarget | null {
   const params = new URLSearchParams(window.location.search);
   const kind = params.get('popout');
   const id = params.get('id')?.trim();
-  if ((kind !== 'document' && kind !== 'file') || !id) return null;
+  if ((kind !== 'document' && kind !== 'file' && kind !== 'workspace_file') || !id) return null;
   return {
     kind,
     id,

@@ -42,9 +42,9 @@ export function detectPreviewKind(
   mimeType = mimeType.toLowerCase().split(';')[0].trim();
   if (/\.(docx|xlsx|pptx|docm|xlsm|pptm|zip|odt|ods|odp)$/i.test(lower) ||
       mimeType.includes('officedocument') || mimeType.includes('opendocument')) return 'binary';
-  if (mimeType.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(lower)) return 'image';
-  if (mimeType.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(lower)) return 'video';
-  if (mimeType.startsWith('audio/') || /\.(mp3|wav|m4a)$/i.test(lower)) return 'audio';
+  if (mimeType.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(lower)) return 'image';
+  if (mimeType.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv|ogv)$/i.test(lower)) return 'video';
+  if (mimeType.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|flac|aac|opus)$/i.test(lower)) return 'audio';
   if (mimeType === 'application/pdf' || /\.pdf$/i.test(lower)) return 'pdf';
   if (
     detectTextFileFormat(name, mimeType).format !== 'plain' ||

@@ -46,8 +46,9 @@ import { useI18n } from './lib/i18n.js';
 import { detectPreviewKind } from '../shared/file-format.js';
 
 function currentTarget(tab: PopoutTarget): PopoutTarget {
-  if (tab.kind !== 'file' || !tab.title) return tab;
-  return {...tab, previewKind: detectPreviewKind(tab.title, tab.mimeType || '')};
+  if (tab.kind !== 'file' && tab.kind !== 'workspace_file') return tab;
+  const name = tab.kind === 'workspace_file' ? (tab.id.split(/[\\/]/).pop() || tab.id) : tab.title;
+  return name ? {...tab, previewKind: detectPreviewKind(name, tab.mimeType || '')} : tab;
 }
 
 interface TabMeta {
@@ -126,8 +127,21 @@ function ReaderTabPane({
   onMetaChange: (key: string, meta: TabMeta) => void;
 }): React.JSX.Element {
   const { locale, t, L } = useI18n();
-  const media = useWorkbenchMedia(active && target.kind === 'file' && ['image', 'video', 'audio', 'pdf'].includes(target.previewKind || '')
-    ? `/api/v2/space/files/${encodeURIComponent(target.id)}` : undefined);
+  const isFileTarget = target.kind === 'file' || target.kind === 'workspace_file';
+  const fileNameForType = target.kind === 'workspace_file'
+    ? (target.id.split(/[\\/]/).pop() || target.id)
+    : (target.title || target.id);
+  const filePreviewKind = isFileTarget
+    ? (target.previewKind || detectPreviewKind(fileNameForType, target.mimeType || ''))
+    : undefined;
+  const fileUrl =
+    target.kind === 'file'
+      ? `/api/v2/space/files/${encodeURIComponent(target.id)}`
+      : target.kind === 'workspace_file' && target.threadId
+        ? `/api/v2/threads/${encodeURIComponent(target.threadId)}/workspace-file?path=${encodeURIComponent(target.id)}`
+        : undefined;
+  const media = useWorkbenchMedia(active && isFileTarget && ['image', 'video', 'audio', 'pdf'].includes(filePreviewKind || '')
+    ? fileUrl : undefined);
   const tabKey = popoutTabKey(target);
   const [activeHeadingId, setActiveHeadingId] = useState<string>('');
   const [artifact, setArtifact] = useState<ArtifactRecord | null>(null);
@@ -160,7 +174,7 @@ function ReaderTabPane({
     });
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, [loading, target.previewKind]);
+  }, [loading, filePreviewKind]);
   const fit = imageSize.width && imageSize.height && viewportSize.width
     ? Math.min(1, viewportSize.width / imageSize.width, viewportSize.height / imageSize.height)
     : 1;
@@ -218,15 +232,15 @@ function ReaderTabPane({
   );
 
   const loadFile = useCallback(async () => {
-    if (target.kind !== 'file') return;
-    if (target.previewKind !== 'text') {
+    if (!isFileTarget || !fileUrl) return;
+    if (filePreviewKind !== 'text') {
       setLoading(false);
       return;
     }
     setLoading(true);
     setLoadError('');
     try {
-      const res = await fetch(`/api/v2/space/files/${encodeURIComponent(target.id)}`);
+      const res = await fetch(fileUrl);
       if (!res.ok) throw new Error(L('无法读取文件内容', 'Unable to read file contents'));
       setFileText(await res.text());
     } catch (err) {
@@ -234,7 +248,7 @@ function ReaderTabPane({
     } finally {
       setLoading(false);
     }
-  }, [target.id, target.kind, target.previewKind, L]);
+  }, [isFileTarget, fileUrl, filePreviewKind, L]);
 
   useEffect(() => {
     if (target.kind === 'document') void loadDocument();
@@ -314,10 +328,10 @@ function ReaderTabPane({
   };
 
   const handleExport = () => {
-    if (target.kind === 'file') {
+    if (isFileTarget && fileUrl) {
       const a = document.createElement('a');
-      a.href = `/api/v2/space/files/${encodeURIComponent(target.id)}?download=1`;
-      a.download = displayTitle;
+      a.href = `${fileUrl}${fileUrl.includes('?') ? '&' : '?'}download=1`;
+      a.download = fileNameForType;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -336,10 +350,10 @@ function ReaderTabPane({
 
   const isMarkdownFile = useMemo(
     () =>
-      target.kind === 'file' &&
-      target.previewKind === 'text' &&
-      detectTextFileFormat(displayTitle, target.mimeType).format === 'markdown',
-    [displayTitle, target.kind, target.mimeType, target.previewKind]
+      isFileTarget &&
+      filePreviewKind === 'text' &&
+      detectTextFileFormat(fileNameForType, target.mimeType).format === 'markdown',
+    [fileNameForType, isFileTarget, target.mimeType, filePreviewKind]
   );
 
   const markdownSource = target.kind === 'document' ? draft : isMarkdownFile ? fileText : '';
@@ -461,7 +475,7 @@ function ReaderTabPane({
             </>
           )}
 
-          {target.kind === 'file' && target.previewKind === 'image' && (
+          {isFileTarget && filePreviewKind === 'image' && (
             <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-1 py-0.5">
               <button
                 type="button"
@@ -521,7 +535,7 @@ function ReaderTabPane({
             </Menu>
           )}
 
-          {(target.kind === 'document' || target.previewKind === 'text') && (
+          {(target.kind === 'document' || filePreviewKind === 'text') && (
             <Button variant="outline" size="xs" onClick={handleCopyContent}>
               {copiedDoc ? <Check size={12} /> : <Copy size={12} />}
               <span>{copiedDoc ? t('readerCopied') : t('readerCopy')}</span>
@@ -691,7 +705,7 @@ function ReaderTabPane({
                 </article>
               </div>
             )
-          ) : target.previewKind === 'image' ? (
+          ) : filePreviewKind === 'image' ? (
             <div ref={imageViewport} className="dw-reader-canvas flex h-full w-full overflow-auto p-8 coss-scroll">
               <img
                 src={media}
@@ -704,14 +718,14 @@ function ReaderTabPane({
                 className="m-auto h-auto max-w-none flex-none self-start rounded-xl object-contain shadow-sm"
               />
             </div>
-          ) : target.previewKind === 'pdf' ? (
+          ) : filePreviewKind === 'pdf' ? (
             <iframe
               src={media}
               sandbox={media?.startsWith('blob:') ? '' : undefined}
               title={displayTitle}
               className="h-full w-full border-0"
             />
-          ) : target.previewKind === 'video' ? (
+          ) : filePreviewKind === 'video' ? (
             <div className="flex h-full items-center justify-center bg-black/90 p-6">
               <video
                 src={media}
@@ -719,7 +733,7 @@ function ReaderTabPane({
                 className="max-h-full max-w-full rounded-lg"
               />
             </div>
-          ) : target.previewKind === 'audio' ? (
+          ) : filePreviewKind === 'audio' ? (
             <div className="dw-reader-canvas flex h-full items-center justify-center p-8">
               <audio
                 src={media}
@@ -727,7 +741,7 @@ function ReaderTabPane({
                 className="w-full max-w-lg"
               />
             </div>
-          ) : target.previewKind === 'binary' ? (
+          ) : filePreviewKind === 'binary' ? (
             <div className="dw-reader-canvas flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
               <File size={32} className="text-muted-foreground" />
               <div className="text-sm font-semibold text-foreground">{displayTitle}</div>
@@ -750,7 +764,7 @@ function ReaderTabPane({
                 }`}
               >
                 <RichTextFileViewer
-                  title={displayTitle}
+                  title={fileNameForType}
                   mimeType={target.mimeType}
                   content={fileText}
                   readerStyle

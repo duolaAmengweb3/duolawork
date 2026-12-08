@@ -934,7 +934,7 @@ export class DuolaWorkNodeRunner {
       return;
     }
 
-    if (['fs.list_dir','fs.mkdir','fs.workmate_read','fs.workmate_write','member.probe_workspace','node.update_workspace_roots'].includes(type)) {
+    if (['fs.list_dir','fs.mkdir','fs.workmate_read','fs.workmate_write','fs.read_file','member.probe_workspace','node.update_workspace_roots'].includes(type)) {
       const reqId = String(msg.reqId || '');
       try {
         if (type === 'node.update_workspace_roots') {
@@ -968,6 +968,31 @@ export class DuolaWorkNodeRunner {
             : await this.stages().edit(root,()=>writeWorkMateFile(root,String(msg.path ?? ''),typeof msg.baseSha256==='string'?msg.baseSha256:null,
                 typeof msg.content==='string'?msg.content:'',member.name,undefined,true));
           this.send({type:'rpc.result',reqId,ok:true,result});
+          return;
+        }
+        if (type === 'fs.read_file') {
+          if (!member) throw new Error('缺少文件操作的执行成员');
+          const root = await allowedWorkspaceDirectory(roots, String(msg.root ?? ''));
+          if (!(await probeMemberWorkspace({config: member.config ?? {}}, [root]))[0]) throw new Error('当前执行账号无法访问该项目');
+          const raw = String(msg.path ?? '').trim();
+          const resolveCandidate = (p: string) => (path.isAbsolute(p) ? p : path.resolve(root, p));
+          let canonical: string;
+          try {
+            canonical = await fs.promises.realpath(resolveCandidate(raw));
+          } catch (err) {
+            let decoded = '';
+            if (raw.includes('%')) {
+              try { decoded = decodeURIComponent(raw); } catch { decoded = ''; }
+            }
+            if (!decoded) throw err;
+            canonical = await fs.promises.realpath(resolveCandidate(decoded));
+          }
+          if (!isPathWithinRoot(root, canonical)) throw new Error('文件路径超出当前工作目录');
+          const stat = await fs.promises.stat(canonical);
+          if (!stat.isFile()) throw new Error('目标不是文件');
+          if (stat.size > 20 * 1024 * 1024) throw new Error('远端预览仅支持 20 MiB 以内文件');
+          const buf = await fs.promises.readFile(canonical);
+          this.send({type:'rpc.result', reqId, ok:true, result:{ name: path.basename(canonical), sizeBytes: stat.size, dataBase64: buf.toString('base64') }});
           return;
         }
         if (type === 'member.probe_workspace') {

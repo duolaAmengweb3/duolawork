@@ -1,4 +1,5 @@
 import { useWorkbenchMedia } from './lib/mobile-runtime.js';
+import { detectPreviewKind } from '../shared/file-format.js';
 import React, { useState } from 'react';
 import {
   AlertCircle,
@@ -198,10 +199,13 @@ export interface MarkdownSpaceFolderRef {
 }
 
 export interface MarkdownSpaceResolver {
+  threadId?: string;
+  hasWorkspace?: boolean;
   items: MarkdownSpaceItemRef[];
   folders: MarkdownSpaceFolderRef[];
   onOpenItem: (item: MarkdownSpaceItemRef) => void;
   onOpenFolder: (folderId: string) => void;
+  onOpenWorkspaceFile?: (filePath: string, label: string, previewKind: string) => void;
 }
 
 type ResolvedSpaceTarget =
@@ -335,48 +339,56 @@ function SpaceRefChip({
   );
 }
 
-function renderSpaceRefChip(
-  target: ResolvedSpaceTarget,
-  displayText: string,
-  resolver: MarkdownSpaceResolver,
-  key: string
-): React.JSX.Element {
-  return <SpaceRefChip key={key} target={target} displayText={displayText} resolver={resolver} />;
-}
-
-function isAllowedImageSrc(raw: string): boolean {
-  const s = raw.trim();
-  return (
-    s.startsWith('https://') ||
-    s.startsWith('http://') ||
-    s.startsWith('/api/v2/space/files/') ||
-    s.startsWith('/api/v2/chat-images/') ||
-    /^data:image\/(?:png|jpe?g|webp|gif|svg\+xml);base64,/i.test(s)
-  );
-}
-
 function extractSpaceFileId(src: string): string | null {
   const m = src.trim().match(/^\/api\/v2\/space\/files\/([^?#]+)/);
   if (!m) return null;
-  try {
-    return decodeURIComponent(m[1]);
-  } catch {
-    return null;
-  }
+  try { return decodeURIComponent(m[1]); } catch { return null; }
 }
 
-function ChatImageCard({
+function parseFileHref(raw: string): { cleanPath: string; previewKind: string } | null {
+  const s = raw.trim();
+  if (!s || s.startsWith('#') || s.startsWith('/api/v2/') || /^(?:https?|mailto|tel|javascript|vbscript|data):/i.test(s)) return null;
+  let p = s;
+  if (/^file:\/\//i.test(s)) {
+    const u = s.replace(/^file:\/\/(?:localhost)?/i, '');
+    try { p = decodeURIComponent(u); } catch { p = u; }
+    p = p.replace(/^\/([A-Za-z]:)/, '$1');
+  }
+  const cleanPath = p.replace(/(?:#.*|:\d+(?::\d+)?)$/, '').trim();
+  if (!cleanPath || cleanPath.startsWith('//') || !(/^(?:\/|\.\.?\/|[A-Za-z]:[/\\])/.test(cleanPath) || /\.[a-z0-9]{1,10}$/i.test(cleanPath))) return null;
+  const fileName = cleanPath.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop();
+  return fileName ? { cleanPath, previewKind: detectPreviewKind(fileName, '') || 'binary' } : null;
+}
+
+export function triggerMediaDownload(src: string, label: string, onDownloadLocal?: (src: string, name: string) => void): void {
+  if (onDownloadLocal) { onDownloadLocal(src, label); return; }
+  const href = src.startsWith('/api/v2/')
+    ? `${src}${src.includes('?') ? '&' : '?'}download=1`
+    : `/api/v2/media/download?url=${encodeURIComponent(src)}${label ? `&name=${encodeURIComponent(label)}` : ''}`;
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = label || 'file';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function ChatMediaItem({
   src,
+  kind = 'image',
   alt,
-  actions
+  actions,
+  onOpen
 }: {
   src: string;
+  kind?: 'image' | 'video' | 'audio';
   alt: string;
   actions?: MarkdownImageActions;
+  onOpen?: () => void;
 }): React.JSX.Element {
   const { L } = useI18n();
   const displaySource = useWorkbenchMedia(src);
-  const spaceFileId = extractSpaceFileId(src);
+  const spaceFileId = kind === 'image' ? extractSpaceFileId(src) : null;
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>(
     spaceFileId ? 'saved' : 'idle'
   );
@@ -399,82 +411,48 @@ function ChatImageCard({
     }
   };
 
-  const handleDownload = () => {
-    if (actions?.onDownloadLocal) {
-      actions.onDownloadLocal(src, label);
-      return;
-    }
-    const href = src.startsWith('/api/v2/')
-      ? `${src}${src.includes('?') ? '&' : '?'}download=1`
-      : `/api/v2/media/download?url=${encodeURIComponent(src)}${label ? `&name=${encodeURIComponent(label)}` : ''}`;
-    const a = document.createElement('a');
-    a.href = href;
-    a.download = label || 'image';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  };
+  const actionBtns = (sz: number, showOpen?: boolean) => (
+    <>
+      {kind === 'image' && actions && (actions.onSaveToSpace || (spaceFileId && actions.onOpenInSpace)) && (
+        <button type="button" onClick={() => void handleSave()} disabled={saveState === 'saving'}
+          className={`dw-chat-img-btn ${saveState === 'saved' && !spaceFileId ? 'is-saved' : ''}`}
+          title={spaceFileId ? L('在右侧协作空间中打开', 'Open in Collaboration Space') : L('保存到当前对话右侧协作空间', 'Save to Collaboration Space')}>
+          {spaceFileId ? <><ExternalLink size={sz} /><span>{L('在资料区查看', 'Open in Space')}</span></>
+            : saveState === 'saved' ? <><Check size={sz} /><span>{L('已存入资料区', 'Saved to Space')}</span></>
+            : <><FolderPlus size={sz} /><span>{saveState === 'saving' ? L('保存中…', 'Saving…') : saveState === 'error' ? L('重试存入', 'Retry Save') : L('保存到资料区', 'Save to Space')}</span></>}
+        </button>
+      )}
+      {showOpen && kind !== 'image' && onOpen && (
+        <button type="button" onClick={onOpen} className="dw-chat-img-btn"><ExternalLink size={sz} /><span>{L('打开', 'Open')}</span></button>
+      )}
+      <button type="button" onClick={() => triggerMediaDownload(src, label || kind, actions?.onDownloadLocal)} className="dw-chat-img-btn" title={L('下载到本地', 'Download locally')}>
+        <Download size={sz} /><span>{kind === 'image' ? L('保存到本地', 'Save Local') : L('下载', 'Save')}</span>
+      </button>
+    </>
+  );
 
   return (
     <>
-      <figure className="dw-chat-image-card" data-testid="chat-image-card">
-        <button type="button" className="dw-chat-image-stage" onClick={() => setLightboxOpen(true)} aria-label={L(`查看大图：${label || '图片'}`, `View image: ${label || 'image'}`)} title={L('点击查看大图', 'Click to expand')}>
-          <img src={displaySource} alt={label || L('图片', 'Image')} loading="lazy" />
-          <span className="dw-chat-image-zoom" aria-hidden="true">
-            <Maximize2 size={12} />
-          </span>
-        </button>
-        {(actions || label) && (
-          <figcaption className="dw-chat-image-bar">
-            {label && (
-              <span className="dw-chat-image-caption" title={label}>
-                {label}
-              </span>
-            )}
-            {actions && (
-              <div className="dw-chat-image-actions">
-                {(actions.onSaveToSpace || (spaceFileId && actions.onOpenInSpace)) && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSave()}
-                    disabled={saveState === 'saving'}
-                    className={`dw-chat-img-btn ${saveState === 'saved' && !spaceFileId ? 'is-saved' : ''}`}
-                    title={spaceFileId ? L('在右侧协作空间中打开', 'Open in Collaboration Space') : L('保存到当前对话右侧协作空间', 'Save to Collaboration Space')}
-                  >
-                    {spaceFileId ? (
-                      <>
-                        <ExternalLink size={11} />
-                        <span>{L('在资料区查看', 'Open in Space')}</span>
-                      </>
-                    ) : saveState === 'saved' ? (
-                      <>
-                        <Check size={11} />
-                        <span>{L('已存入资料区', 'Saved to Space')}</span>
-                      </>
-                    ) : (
-                      <>
-                        <FolderPlus size={11} />
-                        <span>{saveState === 'saving' ? L('保存中…', 'Saving…') : saveState === 'error' ? L('重试存入', 'Retry Save') : L('保存到资料区', 'Save to Space')}</span>
-                      </>
-                    )}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  className="dw-chat-img-btn"
-                  title={L('下载图片到本地设备', 'Download image locally')}
-                >
-                  <Download size={11} />
-                  <span>{L('保存到本地', 'Save Local')}</span>
-                </button>
-              </div>
-            )}
-          </figcaption>
+      <span className={`dw-chat-image-card${kind === 'image' ? '' : ' dw-chat-media-card'}`} data-testid={`chat-${kind}-card`}>
+        {kind === 'video' ? (
+          <video src={displaySource} controls playsInline preload="metadata" className="dw-chat-video" />
+        ) : kind === 'audio' ? (
+          <audio src={displaySource} controls preload="metadata" className="dw-chat-audio" />
+        ) : (
+          <button type="button" className="dw-chat-image-stage" onClick={() => setLightboxOpen(true)} aria-label={L(`查看大图：${label || '图片'}`, `View image: ${label || 'image'}`)} title={L('点击查看大图', 'Click to expand')}>
+            <img src={displaySource} alt={label || L('图片', 'Image')} loading="lazy" />
+            <span className="dw-chat-image-zoom" aria-hidden="true"><Maximize2 size={12} /></span>
+          </button>
         )}
-      </figure>
+        {(kind !== 'image' || actions || label) && (
+          <span className="dw-chat-image-bar">
+            {label && <span className="dw-chat-image-caption" title={label}>{label}</span>}
+            <span className="dw-chat-image-actions">{actionBtns(11, true)}</span>
+          </span>
+        )}
+      </span>
 
-      {lightboxOpen && (
+      {lightboxOpen && kind === 'image' && (
         <div
           className="dw-image-lightbox"
           role="dialog"
@@ -483,54 +461,69 @@ function ChatImageCard({
           onClick={() => setLightboxOpen(false)}
         >
           <div className="dw-image-lightbox-inner" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              className="dw-image-lightbox-close"
-              onClick={() => setLightboxOpen(false)}
-              aria-label={L('关闭大图预览', 'Close image preview')}
-            >
+            <button type="button" className="dw-image-lightbox-close" onClick={() => setLightboxOpen(false)} aria-label={L('关闭大图预览', 'Close image preview')}>
               <X size={18} />
             </button>
             <img src={displaySource} alt={label || L('大图预览', 'Image preview')} />
             <div className="dw-image-lightbox-bar">
               {label && <span>{label}</span>}
-              <div className="dw-chat-image-actions">
-                {actions && (actions.onSaveToSpace || (spaceFileId && actions.onOpenInSpace)) && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSave()}
-                    disabled={saveState === 'saving'}
-                    className="dw-chat-img-btn"
-                  >
-                    {spaceFileId ? (
-                      <>
-                        <ExternalLink size={12} />
-                        <span>{L('在资料区查看', 'Open in Space')}</span>
-                      </>
-                    ) : saveState === 'saved' ? (
-                      <>
-                        <Check size={12} />
-                        <span>{L('已存入资料区', 'Saved to Space')}</span>
-                      </>
-                    ) : (
-                      <>
-                        <FolderPlus size={12} />
-                        <span>{L('保存到资料区', 'Save to Space')}</span>
-                      </>
-                    )}
-                  </button>
-                )}
-                <button type="button" onClick={handleDownload} className="dw-chat-img-btn">
-                  <Download size={12} />
-                  <span>{L('保存到本地', 'Save Local')}</span>
-                </button>
-              </div>
+              <div className="dw-chat-image-actions">{actionBtns(12)}</div>
             </div>
           </div>
         </div>
       )}
     </>
   );
+}
+
+function renderResolvedHref(
+  rawHref: string,
+  label: string,
+  isImgToken: boolean,
+  key: string,
+  resolver?: MarkdownSpaceResolver,
+  actions?: MarkdownImageActions
+): React.ReactNode | null {
+  const href = rawHref.trim();
+  const spaceId = extractSpaceFileId(href);
+  const allowedMediaUrl = /^https?:\/\/|^\/api\/v2\/(?:space\/files|chat-images)\/|^data:image\/(?:png|jpe?g|webp|gif|svg\+xml);base64,/i.test(href);
+  const parsed = !spaceId && !allowedMediaUrl ? parseFileHref(href) : null;
+  const matchedTarget: ResolvedSpaceTarget | null = spaceId
+    ? (() => { const it = resolver?.items.find((x) => x.kind === 'file' && x.id === spaceId); return it ? { type: 'item', item: it } : null; })()
+    : parsed ? resolveSpaceRef(parsed.cleanPath, resolver) : null;
+  const spaceItem = matchedTarget?.type === 'item' && matchedTarget.item.kind === 'file' ? matchedTarget.item : undefined;
+  const canReadWs = Boolean(resolver?.threadId && resolver.hasWorkspace);
+  const src = spaceId ? href : spaceItem ? `/api/v2/space/files/${encodeURIComponent(spaceItem.id)}`
+    : parsed && canReadWs ? `/api/v2/threads/${encodeURIComponent(resolver!.threadId!)}/workspace-file?path=${encodeURIComponent(parsed.cleanPath)}`
+    : allowedMediaUrl ? href : '';
+  const kind = spaceItem?.previewKind || (spaceId ? detectPreviewKind(label, '') : parsed?.previewKind) || (isImgToken ? 'image' : '');
+
+  if (kind === 'video' || kind === 'audio') {
+    if (!src) return null;
+    const onOpen = spaceItem && resolver ? () => resolver.onOpenItem(spaceItem)
+      : spaceId && actions?.onOpenInSpace ? () => actions.onOpenInSpace!(spaceId)
+      : parsed && canReadWs && resolver?.onOpenWorkspaceFile ? () => resolver.onOpenWorkspaceFile!(parsed.cleanPath, label, kind) : undefined;
+    return <ChatMediaItem key={key} src={src} kind={kind} alt={label} onOpen={onOpen} actions={actions} />;
+  }
+  if (isImgToken || kind === 'image') {
+    return src ? <ChatMediaItem key={key} src={src} alt={label} actions={actions} /> : null;
+  }
+  if (matchedTarget && resolver) {
+    return <SpaceRefChip key={key} target={matchedTarget} displayText={label} resolver={resolver} />;
+  }
+  if (/^(?:https?:\/\/|\/api\/v2\/)/i.test(href)) {
+    return <a key={key} href={href} target="_blank" rel="noreferrer">{label}</a>;
+  }
+  if (parsed && canReadWs && resolver?.onOpenWorkspaceFile) {
+    const Icon = parsed.previewKind === 'text' ? FileText : File;
+    return (
+      <button key={key} type="button" className="dw-space-ref-chip" data-workspace-file={parsed.cleanPath}
+        title={parsed.cleanPath} onClick={() => resolver.onOpenWorkspaceFile!(parsed.cleanPath, label, parsed.previewKind)}>
+        <Icon size={12} /><span>{label}</span>
+      </button>
+    );
+  }
+  return null;
 }
 
 const filenamePatterns = new WeakMap<MarkdownSpaceResolver, RegExp>();
@@ -555,7 +548,7 @@ function renderInline(
 ): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   const tokenRegex =
-    /(`[^`]+`|~~[^~]+~~|\*\*[^*]+\*\*|\*[^*]+\*|!\[([^\]]*)\]\(([^\s)]+)\)|\[([^\]]+)\]\(((?:https?:\/\/|\/api\/v2\/(?:space\/files|chat-images)\/)[^\s)]+)\)|《([^《》\n]{2,140})》|「([^「」\n]{2,140})」|(https?:\/\/[^\s<>()[\]"'，。；、！？）】》]+))/g;
+    /(`[^`]+`|~~[^~]+~~|\*\*[^*]+\*\*|\*[^*]+\*|!\[([^\]]*)\]\(([^\s)]+)\)|\[([^\]]+)\]\(([^\s)]+)\)|《([^《》\n]{2,140})》|「([^「」\n]{2,140})」|(https?:\/\/[^\s<>()[\]"'，。；、！？）】》]+))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let part = 0;
@@ -568,7 +561,7 @@ function renderInline(
     for (const match of plain.matchAll(pattern)) {
       const exact = spaceResolver.items.filter(it => it.title.toLowerCase() === match[0].toLowerCase());
       if (exact.length !== 1) continue;
-      out.push(plain.slice(from,match.index), renderSpaceRefChip({type:'item', item:exact[0]}, match[0], spaceResolver, keyPrefix + '-file-' + part++));
+      out.push(plain.slice(from,match.index), <SpaceRefChip key={keyPrefix + '-file-' + part++} target={{type:'item', item:exact[0]}} displayText={match[0]} resolver={spaceResolver} />);
       from = match.index + match[0].length;
     }
     out.push(plain.slice(from));
@@ -582,7 +575,7 @@ function renderInline(
       const inner = token.slice(1, -1);
       const resolved = resolveSpaceRef(inner, spaceResolver);
       if (resolved && spaceResolver) {
-        out.push(renderSpaceRefChip(resolved, inner, spaceResolver, `${keyPrefix}-sr-${part++}`));
+        out.push(<SpaceRefChip key={`${keyPrefix}-sr-${part++}`} target={resolved} displayText={inner} resolver={spaceResolver} />);
       } else {
         out.push(<code key={`${keyPrefix}-c-${part++}`}>{inner}</code>);
       }
@@ -606,48 +599,15 @@ function renderInline(
       );
     } else if (token.startsWith('*') && token.endsWith('*')) {
       out.push(<em key={`${keyPrefix}-i-${part++}`}>{token.slice(1, -1)}</em>);
-    } else if (token.startsWith('![') && match[3] && isAllowedImageSrc(match[3])) {
-      out.push(
-        <ChatImageCard
-          key={`${keyPrefix}-img-${part++}`}
-          src={match[3]}
-          alt={match[2] || ''}
-          actions={imageActions}
-        />
-      );
+    } else if (token.startsWith('![') && match[3]) {
+      out.push(renderResolvedHref(match[3], match[2] || '', true, `${keyPrefix}-m-${part++}`, spaceResolver, imageActions) ?? token);
     } else if (match[4] && match[5]) {
-      const href = match[5];
-      const spaceFileId = extractSpaceFileId(href);
-      if (spaceFileId && spaceResolver) {
-        const matchedItem = spaceResolver.items.find((it) => it.kind === 'file' && it.id === spaceFileId);
-        if (matchedItem) {
-          out.push(
-            renderSpaceRefChip(
-              { type: 'item', item: matchedItem },
-              match[4],
-              spaceResolver,
-              `${keyPrefix}-ml-${part++}`
-            )
-          );
-        } else {
-          out.push(
-            <a key={`${keyPrefix}-a-${part++}`} href={href} target="_blank" rel="noreferrer">
-              {match[4]}
-            </a>
-          );
-        }
-      } else {
-        out.push(
-          <a key={`${keyPrefix}-a-${part++}`} href={href} target="_blank" rel="noreferrer">
-            {match[4]}
-          </a>
-        );
-      }
+      out.push(renderResolvedHref(match[5], match[4], false, `${keyPrefix}-l-${part++}`, spaceResolver, imageActions) ?? token);
     } else if (match[6] || match[7]) {
       const quoted = (match[6] || match[7] || '').trim();
       const resolved = resolveSpaceRef(quoted, spaceResolver);
       if (resolved && spaceResolver) {
-        out.push(renderSpaceRefChip(resolved, quoted, spaceResolver, `${keyPrefix}-qr-${part++}`));
+        out.push(<SpaceRefChip key={`${keyPrefix}-qr-${part++}`} target={resolved} displayText={quoted} resolver={spaceResolver} />);
       } else {
         out.push(token);
       }
@@ -816,23 +776,17 @@ export function MarkdownView({
       continue;
     }
 
-    // Standalone image line -> render directly as figure without wrapping in <p>
-    const standaloneImg = line.trim().match(/^!\[([^\]]*)\]\(([^\s)]+)\)$/);
-    if (standaloneImg) {
-      blocks.push(
-        isAllowedImageSrc(standaloneImg[2]) ? (
-          <ChatImageCard
-            key={`blk-${key++}`}
-            src={standaloneImg[2]}
-            alt={standaloneImg[1] || ''}
-            actions={imageActions}
-          />
-        ) : (
-          <p key={`blk-${key++}`}>{standaloneImg[1] || L('图片', 'Image')}{L('（图片地址无法在此打开）', ' (image URL cannot be opened here)')}</p>
-        )
-      );
-      i += 1;
-      continue;
+    const standalone = line.trim().match(/^(!?)\[([^\]]*)\]\(([^\s)]+)\)$/);
+    if (standalone) {
+      const isImgToken = standalone[1] === '!';
+      const k = key++;
+      const rendered = renderResolvedHref(standalone[3], standalone[2] || '', isImgToken, `blk-${k}`, spaceResolver, imageActions);
+      if (isImgToken || (React.isValidElement(rendered) && rendered.type === ChatMediaItem)) {
+        blocks.push(rendered ?? <p key={`blk-${k}`}>{standalone[2] || L('图片', 'Image')}{L('（图片地址无法在此打开）', ' (image URL cannot be opened here)')}</p>);
+        i += 1;
+        continue;
+      }
+      key--;
     }
 
     // GFM Pipe Table

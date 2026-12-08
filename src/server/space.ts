@@ -17,7 +17,7 @@ import type {
   WorkspaceFileEntry
 } from '../shared/types.js';
 
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
 export class SpaceStore {
   public readonly filesRoot: string;
@@ -415,7 +415,7 @@ export class SpaceStore {
       throw new Error('请提供文件内容 (content / dataBase64 / localPath)');
     }
     if (buf.length === 0) throw new Error('文件内容为空');
-    if (buf.length > MAX_UPLOAD_BYTES) throw new Error('单个文件不能超过 50 MiB');
+    if (buf.length > MAX_UPLOAD_BYTES) throw new Error('单个文件不能超过 100 MiB');
 
     const folderId = this.resolveTargetFolderId(input.threadId, {
       folderId: input.folderId,
@@ -569,7 +569,7 @@ export class SpaceStore {
     const safeBase = rawName.replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, '_').slice(0, 120);
     const buf = input.buffer;
     if (!buf || buf.length === 0) throw new Error('文件内容为空');
-    if (buf.length > MAX_UPLOAD_BYTES) throw new Error('单个文件不能超过 50 MiB');
+    if (buf.length > MAX_UPLOAD_BYTES) throw new Error('单个文件不能超过 100 MiB');
 
     const id = 'fil_' + randomUUID().slice(0, 12);
     const threadDir = path.join(this.filesRoot, safePathSegment(input.threadId));
@@ -1363,7 +1363,7 @@ function safePathSegment(s: string): string {
   return String(s || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
-function guessMimeByExt(name: string): string {
+export function guessMimeByExt(name: string): string {
   const ext = path.extname(name).toLowerCase();
   const map: Record<string, string> = {
     '.md': 'text/markdown; charset=utf-8',
@@ -1391,6 +1391,7 @@ function guessMimeByExt(name: string): string {
     '.webp': 'image/webp',
     '.gif': 'image/gif',
     '.svg': 'image/svg+xml',
+    '.avif': 'image/avif',
     '.pdf': 'application/pdf',
     '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     '.xls': 'application/vnd.ms-excel',
@@ -1398,8 +1399,18 @@ function guessMimeByExt(name: string): string {
     '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     '.zip': 'application/zip',
     '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mov': 'video/quicktime',
+    '.m4v': 'video/mp4',
+    '.mkv': 'video/x-matroska',
+    '.ogv': 'video/ogg',
     '.mp3': 'audio/mpeg',
-    '.wav': 'audio/wav'
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+    '.ogg': 'audio/ogg',
+    '.flac': 'audio/flac',
+    '.aac': 'audio/aac',
+    '.opus': 'audio/opus'
   };
   return map[ext] || 'application/octet-stream';
 }

@@ -1093,6 +1093,10 @@ export class ExecutionNodeHub {
     return this.sendRpc<any>(nodeId,'fs.workmate_' + operation,{...input,memberId,root},15000);
   }
 
+  public readWorkspaceFile(nodeId: string, memberId: string, root: string, filePath: string): Promise<{ name: string; sizeBytes: number; dataBase64: string }> {
+    return this.sendRpc(nodeId, 'fs.read_file', { memberId, root, path: filePath }, 25000);
+  }
+
   public updateWorkspaceRoots(nodeId: string, roots: string[], allowWorkspaceBrowse: boolean) {
     return this.sendRpc<{allowedWorkspaceRoots:string[];allowWorkspaceBrowse:boolean}>(nodeId,'node.update_workspace_roots',
       {allowedWorkspaceRoots:roots,allowWorkspaceBrowse},15000);

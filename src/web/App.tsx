@@ -97,6 +97,7 @@ import {
 } from './CollaborationSpacePanel.js';
 import {
   MarkdownView,
+  triggerMediaDownload,
   type MarkdownImageActions,
   type MarkdownSpaceResolver
 } from './markdown.js';
@@ -106,6 +107,7 @@ import { EmptyThreadWelcome } from './components/EmptyThreadWelcome.js';
 import { useI18n, type Locale } from './lib/i18n.js';
 import { Menu as ToolbarMenu, MenuItem, MenuPopup, MenuTrigger } from './components/ui/menu.js';
 
+import { openMaterialPopout } from './lib/popout.js';
 const pendingApprovalsUrl = (threadId: string) => '/api/v2/approvals?status=pending&threadId=' + encodeURIComponent(threadId);
 
 const ConnectorsPage = React.lazy(() =>
@@ -425,7 +427,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
-  const [buildVersion, setBuildVersion] = useState<string>('4.2.4');
+  const [buildVersion, setBuildVersion] = useState<string>('4.2.5');
   const [hasDesktopDialog, setHasDesktopDialog] = useState<boolean>(() => Boolean(getDesktopBridge()));
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
@@ -605,6 +607,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   hasUnsavedWorkRef.current =
     (docEditing && artifact !== null && docDraft !== artifact.content) ||
     Object.values(inputDrafts).some((v) => v.trim().length > 0) ||
+    Object.values(draftRefsByThread).some((refs) => refs.length > 0) ||
     Object.values(draftImagesByThread).some((imgs) => imgs.length > 0);
 
   useEffect(() => {
@@ -2424,13 +2427,16 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     const savedImages = draftImagesByThread[targetThreadId] || [];
     if (!rawText && savedRefs.length === 0 && savedImages.length === 0) return;
 
+    const isFileRef = (r: SpaceReferenceChip) => r.kind === 'file' && r.url?.startsWith('/api/v2/space/files/');
     const todoRefs = savedRefs.filter((r) => r.kind === 'todo');
-    const materialRefs = savedRefs.filter((r) => r.kind !== 'todo');
+    const attachedFileRefs = savedRefs.filter(isFileRef);
+    const materialRefs = savedRefs.filter((r) => r.kind !== 'todo' && !isFileRef(r));
     const todoPrefix = todoRefs.length > 0 ? todoRefs.map((r) => r.snippet).join('\n') : '';
     const refPrefix =
       materialRefs.length > 0
         ? `${L('[引用资料]', '[Referenced Materials]')} ${materialRefs.map((r) => r.snippet).join(locale === 'en' ? '; ' : '；')}`
         : '';
+    const attachedFileBlock = attachedFileRefs.map((r) => r.snippet).join('\n');
     const imageBlock =
       savedImages.length > 0
         ? savedImages.map((img) => `![${img.name}](${img.url})`).join('\n')
@@ -2439,6 +2445,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       todoPrefix,
       refPrefix,
       rawText,
+      attachedFileBlock,
       imageBlock
     ]
       .filter(Boolean)
@@ -2749,19 +2756,21 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     setTimeout(() => setDocNotice(''), 3000);
   };
 
+  const addDraftRefs = (targetId: string, refs: SpaceReferenceChip[]) => {
+    setDraftRefsByThread((prev) => {
+      const cur = prev[targetId] || [];
+      const add = refs.filter((c) => !cur.some((x) => x.kind === c.kind && x.id === c.id));
+      return add.length ? { ...prev, [targetId]: [...cur, ...add] } : prev;
+    });
+    setTimeout(() => inputRef.current?.focus(), 40);
+  };
+
   const handleQuoteToChat = (ref: SpaceReferenceChip) => {
     const targetId = spaceChatThread?.id;
     if (!targetId) return;
     if (viewMode !== 'thread' || targetId !== activeThreadId) handleSelectExistingThread(targetId);
-    if (isMobileViewport()) {
-      setSpaceOpen(false);
-    }
-    setDraftRefsByThread((prev) => {
-      const existing = prev[targetId] || [];
-      if (existing.some((x) => x.kind === ref.kind && x.id === ref.id)) return prev;
-      return { ...prev, [targetId]: [...existing, ref] };
-    });
-    setTimeout(() => inputRef.current?.focus(), 50);
+    if (isMobileViewport()) setSpaceOpen(false);
+    addDraftRefs(targetId, [ref]);
   };
 
   const uploadChatImages = async (files: File[]) => {
@@ -2771,13 +2780,11 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       showChatNotice(L('新对话创建中，请稍候再添加图片', 'Thread is still creating; please wait a moment'));
       return;
     }
-    const imageFiles = files.filter(
-      (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name)
-    );
-    if (imageFiles.length === 0) {
-      await uploadFilesToThreadSpace(files);
-      return;
-    }
+    const isImage = (f: File) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(f.name);
+    const imageFiles = files.filter(isImage);
+    const otherFiles = files.filter((f) => !isImage(f));
+    if (otherFiles.length > 0) void uploadFilesToThreadSpace(targetThreadId, otherFiles);
+    if (imageFiles.length === 0) return;
     setUploadingChatImages(true);
     const added: Array<{ id: string; name: string; url: string }> = [];
     const failedNames: string[] = [];
@@ -2870,16 +2877,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         setSpaceSelection({ kind: 'file', id: fileId });
       },
       onDownloadLocal: (src: string, alt: string) => {
-        const href = src.startsWith('/api/v2/')
-          ? `${src}${src.includes('?') ? '&' : '?'}download=1`
-          : `/api/v2/media/download?url=${encodeURIComponent(src)}${alt ? `&name=${encodeURIComponent(alt)}` : ''}`;
-        const a = document.createElement('a');
-        a.href = href;
-        a.download = alt || 'image';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        showChatNotice(L('已开始下载图片到本地', 'Image download started'));
+        triggerMediaDownload(src, alt);
+        showChatNotice(L('已开始下载到本地', 'Download started'));
       }
     }),
     [activeThreadId, L, loadSpace, setSpaceSelection, showChatNotice]
@@ -2900,6 +2899,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       folderPathById.set(f.id, parts.join('/'));
     }
     return {
+      threadId: activeThreadId,
+      hasWorkspace: Boolean(activeThread?.workspacePath),
       folders: spaceFolders.map((f) => ({
         id: f.id,
         title: f.title,
@@ -2923,42 +2924,36 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         setSpaceTab('documents');
         setSpaceSelection(null);
         setSpaceFocusFolderReq({ threadId: activeThreadId, folderId, seq: Date.now() });
+      },
+      onOpenWorkspaceFile: (filePath, label, previewKind) => {
+        void openMaterialPopout({ kind: 'workspace_file', id: filePath, threadId: activeThreadId, title: label || filePath.split('/').pop() || filePath, previewKind });
       }
     };
-  }, [activeThreadId, spaceFolders, spaceItems, setSpaceSelection]);
+  }, [activeThreadId, activeThread?.workspacePath, spaceFolders, spaceItems, setSpaceSelection]);
 
-  const uploadFilesToThreadSpace = async (files: File[]) => {
-    if (!activeThreadId || files.length === 0) return;
-    if (isPendingThreadId(activeThreadId)) {
-      showChatNotice(L('新对话创建中，请稍候再上传文件', 'Thread is still creating; please wait a moment'));
-      return;
-    }
+  const uploadFilesToThreadSpace = async (targetThreadId: string, files: File[]) => {
     let uploaded = 0;
+    const attachedChips: SpaceReferenceChip[] = [];
     const failedNames: string[] = [];
     for (const file of files) {
-      if (file.size > 16 * 1024 * 1024) {
-        failedNames.push(`${file.name}(${L('超16MiB', '>16MiB')})`);
+      if (file.size > 100 * 1024 * 1024) {
+        failedNames.push(`${file.name}(>100MiB)`);
         continue;
       }
       try {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error(L('读取失败', 'Read failed')));
-          reader.readAsDataURL(file);
-        });
-        const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-        const res = await fetch(`/api/v2/threads/${encodeURIComponent(activeThreadId)}/space/files`, {
+        const form = new FormData();
+        form.append('file', file);
+        const res = await fetch(`/api/v2/threads/${encodeURIComponent(targetThreadId)}/space/files/upload`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: file.name,
-            mimeType: file.type || 'application/octet-stream',
-            dataBase64: base64
-          })
+          body: form
         });
         if (res.ok) {
           uploaded += 1;
+          const f = (await res.json().catch(() => null))?.file;
+          if (f?.id) {
+            const url = `/api/v2/space/files/${encodeURIComponent(f.id)}`;
+            attachedChips.push({ id: f.id, kind: 'file', title: f.name || file.name, url, snippet: `[${f.name || file.name}](${url})` });
+          }
         } else {
           failedNames.push(file.name);
         }
@@ -2966,17 +2961,12 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         failedNames.push(file.name);
       }
     }
-    if (uploaded > 0) {
-      setSpaceOpen(true);
-      setSpaceTab('documents');
-      await loadSpace(spaceThreadId);
-    }
-    if (failedNames.length > 0 && uploaded === 0) {
-      showChatNotice(L(`上传失败：${failedNames.join('、')}`, `Upload failed: ${failedNames.join(', ')}`));
-    } else if (failedNames.length > 0) {
-      showChatNotice(L(`已上传 ${uploaded} 份，失败：${failedNames.join('、')}`, `Uploaded ${uploaded}; failed: ${failedNames.join(', ')}`));
+    if (attachedChips.length > 0) addDraftRefs(targetThreadId, attachedChips);
+    if (uploaded > 0) await loadSpace(spaceThreadId);
+    if (failedNames.length > 0) {
+      showChatNotice(uploaded ? L(`已上传 ${uploaded} 份，失败：${failedNames.join('、')}`, `Uploaded ${uploaded}; failed: ${failedNames.join(', ')}`) : L(`上传失败：${failedNames.join('、')}`, `Upload failed: ${failedNames.join(', ')}`));
     } else if (uploaded > 0) {
-      showChatNotice(L(`已上传 ${uploaded} 份文件到协作空间`, `Uploaded ${uploaded} files to Collaboration Space`));
+      showChatNotice(L(`已添加 ${uploaded} 份文件，可直接发送`, `Attached ${uploaded} files`));
     }
   };
 
@@ -3951,15 +3941,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         onDrop={(e) => {
           if (viewMode === 'thread' && activeThreadId && e.dataTransfer.files.length > 0) {
             e.preventDefault();
-            const dropped = Array.from(e.dataTransfer.files);
-            const allImages = dropped.every(
-              (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name)
-            );
-            if (allImages) {
-              void uploadChatImages(dropped);
-            } else {
-              void uploadFilesToThreadSpace(dropped);
-            }
+            void uploadChatImages(Array.from(e.dataTransfer.files));
           }
         }}
       >
@@ -5164,6 +5146,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                   } else {
                                     setHudPopoverOpen(true);
                                   }
+                                } else if (ref.kind === 'file') {
+                                  void openMaterialPopout({ kind: 'file', id: ref.id, threadId: activeThread.id, title: ref.title });
                                 } else {
                                   setSpaceOpen(true);
                                 }
@@ -5236,7 +5220,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     onChange={(e) => {
                       const list = Array.from(e.target.files || []);
                       e.target.value = '';
-                      void uploadFilesToThreadSpace(list);
+                      void uploadChatImages(list);
                     }}
                   />
                   {__DW_NATIVE_SHELL__ && (
@@ -5273,9 +5257,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       setInputDrafts((prev) => ({ ...prev, [activeThread.id]: e.target.value }))
                     }
                     onPaste={(e) => {
-                      const files = [...(e.clipboardData?.files || [])].filter((f) =>
-                        f.type.startsWith('image/')
-                      );
+                      const files = [...(e.clipboardData?.files || [])];
                       if (!files.length) return;
                       e.preventDefault();
                       void uploadChatImages(files);

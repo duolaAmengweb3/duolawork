@@ -48,7 +48,7 @@ import { DuolaBaseClient, encryptSettingSecret } from './duolabase-client.js';
 import { HandoffEngine } from './handoff.js';
 import { ExecutionNodeHub } from './node-hub.js';
 import { TaskScheduler } from './scheduler.js';
-import { SpaceStore } from './space.js';
+import { SpaceStore, guessMimeByExt } from './space.js';
 import { TaskEngine } from './tasks-fsm.js';
 import { ThreadEngine } from './threads.js';
 import { WorktreeManager } from './worktrees.js';
@@ -3466,7 +3466,7 @@ export class DuolaWorkApp {
       if (spaceFilesUploadMatch && method === 'POST') {
         const threadId = decodeURIComponent(spaceFilesUploadMatch[1]);
         const contentType = String(req.headers['content-type'] || '');
-        const rawBuf = await readRawBody(req, 52 * 1024 * 1024);
+        const rawBuf = await readRawBody(req, 104 * 1024 * 1024);
         let fileName = 'upload.bin';
         let mimeType: string | undefined;
         let folderId: string | null = null;
@@ -3525,16 +3525,12 @@ export class DuolaWorkApp {
         const found = this.space.getFileWithPath(fileId);
         if (!found) return sendJson(res, 404, { error: '文件不存在' });
         const download = url.searchParams.get('download') === '1';
-        const disp = download ? 'attachment' : 'inline';
-        const encodedName = encodeURIComponent(found.file.name);
-        res.writeHead(200, {
-          'Content-Security-Policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
-          'Content-Type': found.file.mimeType || 'application/octet-stream',
-          'Content-Length': String(found.file.sizeBytes),
-          'X-Content-Type-Options': 'nosniff',
-          'Content-Disposition': `${disp}; filename*=UTF-8''${encodedName}`
-        });
-        fs.createReadStream(found.absPath).pipe(res);
+        sendFileWithRange(req, res, {
+          absPath: found.absPath,
+          sizeBytes: found.file.sizeBytes,
+          name: found.file.name,
+          mimeType: found.file.mimeType || 'application/octet-stream'
+        }, download);
         return;
       }
 
@@ -3662,7 +3658,26 @@ export class DuolaWorkApp {
           return sendJson(res, 201, { ok: true, file: saved });
         }
 
-        // 3. Inline data:image/...;base64,...
+        // 3. Inline thread workspace file
+        const wsRef = src.match(/^\/api\/v2\/threads\/([^/?#]+)\/workspace-file(?:\?(.*))?$/);
+        if (wsRef) {
+          const refThreadId = decodeURIComponent(wsRef[1]);
+          const refPath = new URLSearchParams(wsRef[2] || '').get('path') || '';
+          const fileSource = await this.readWorkspaceFileSource(refThreadId, refPath);
+          if ('errorStatus' in fileSource) return sendJson(res, fileSource.errorStatus, { error: fileSource.error, message: fileSource.message });
+          const buffer = fileSource.buffer ?? fs.readFileSync(fileSource.absPath!);
+          const saved = this.space.saveFileBuffer({
+            threadId,
+            name: preferredName || fileSource.name,
+            mimeType: fileSource.mimeType,
+            buffer,
+            folderId
+          });
+          this.threads.emit({ type: 'thread.space_updated', threadId });
+          return sendJson(res, 201, { ok: true, file: saved });
+        }
+
+        // 4. Inline data:image/...;base64,...
         const dataUri = src.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
         if (dataUri) {
           const mime = dataUri[1];
@@ -3730,6 +3745,16 @@ export class DuolaWorkApp {
             'Content-Disposition': `attachment; filename*=UTF-8''${dlName}`
           });
           fs.createReadStream(found.absPath).pipe(res);
+          return;
+        }
+
+        const wsRef = targetUrl.match(/^\/api\/v2\/threads\/([^/?#]+)\/workspace-file(?:\?(.*))?$/);
+        if (wsRef) {
+          const refThreadId = decodeURIComponent(wsRef[1]);
+          const refPath = new URLSearchParams(wsRef[2] || '').get('path') || '';
+          const fileSource = await this.readWorkspaceFileSource(refThreadId, refPath);
+          if ('errorStatus' in fileSource) return sendJson(res, fileSource.errorStatus, { error: fileSource.error, message: fileSource.message });
+          sendFileWithRange(req, res, { ...fileSource, name: preferredName || fileSource.name }, true);
           return;
         }
 
@@ -3833,6 +3858,19 @@ export class DuolaWorkApp {
         const out = this.space.unlinkMaterialFromTask(linkId);
         this.threads.emit({ type: 'thread.space_updated', threadId: out.threadId });
         sendJson(res, 200, { ok: true, threadId: out.threadId });
+        return;
+      }
+
+      const workspaceFileMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/workspace-file$/);
+      if (workspaceFileMatch && method === 'GET') {
+        const threadId = decodeURIComponent(workspaceFileMatch[1]);
+        const rawPath = url.searchParams.get('path') || '';
+        const download = url.searchParams.get('download') === '1';
+        const fileSource = await this.readWorkspaceFileSource(threadId, rawPath);
+        if ('errorStatus' in fileSource) {
+          return sendJson(res, fileSource.errorStatus, { error: fileSource.error, message: fileSource.message });
+        }
+        sendFileWithRange(req, res, fileSource, download);
         return;
       }
 
@@ -4185,6 +4223,74 @@ export class DuolaWorkApp {
       };
     }
   }
+
+  private async readWorkspaceFileSource(
+    threadId: string,
+    rawPath: string
+  ): Promise<
+    | { absPath?: string; buffer?: Buffer; sizeBytes: number; name: string; mimeType: string }
+    | { errorStatus: number; error: string; message: string }
+  > {
+    const thread = this.threads.getThread(threadId);
+    if (!thread) return { errorStatus: 404, error: 'thread_not_found', message: '对话不存在' };
+    const cleanPath = cleanWorkspaceFileQuery(rawPath);
+    if (!cleanPath) return { errorStatus: 400, error: 'missing_path', message: '缺少文件路径' };
+    const resolved = this.db.workspaces.resolve(threadId);
+    if (!resolved.effectivePath) return { errorStatus: 404, error: 'workspace_unbound', message: '此会话尚未绑定工作目录' };
+    if (resolved.effectiveHostKey === 'local') {
+      let canonicalRoot: string;
+      let canonicalTarget: string;
+      try {
+        canonicalRoot = fs.realpathSync(resolved.effectivePath);
+      } catch {
+        return { errorStatus: 404, error: 'root_unavailable', message: '绑定工作目录不存在' };
+      }
+      const resolveCandidate = (p: string) => (path.isAbsolute(p) ? p : path.resolve(canonicalRoot, p));
+      try {
+        canonicalTarget = fs.realpathSync(resolveCandidate(cleanPath));
+      } catch {
+        let decoded = '';
+        if (cleanPath.includes('%')) {
+          try { decoded = decodeURIComponent(cleanPath); } catch { decoded = ''; }
+        }
+        if (!decoded) return { errorStatus: 404, error: 'file_not_found', message: '文件不存在' };
+        try {
+          canonicalTarget = fs.realpathSync(resolveCandidate(decoded));
+        } catch {
+          return { errorStatus: 404, error: 'file_not_found', message: '文件不存在' };
+        }
+      }
+      if (!isPathWithinRoot(canonicalRoot, canonicalTarget)) {
+        return { errorStatus: 403, error: 'forbidden_path', message: '文件超出当前会话工作目录' };
+      }
+      const stat = fs.statSync(canonicalTarget);
+      if (!stat.isFile()) return { errorStatus: 400, error: 'not_a_file', message: '目标路径不是文件' };
+      return {
+        absPath: canonicalTarget,
+        sizeBytes: stat.size,
+        name: path.basename(canonicalTarget),
+        mimeType: guessMimeByExt(canonicalTarget)
+      };
+    }
+    const hostKey = resolved.effectiveHostKey!;
+    if (!this.nodeHub.isNodeOnline(hostKey)) {
+      return { errorStatus: 503, error: 'node_offline', message: '远端执行节点当前离线，无法读取文件' };
+    }
+    try {
+      const remote = await this.nodeHub.readWorkspaceFile(hostKey, thread.activeOwnerMemberId, resolved.effectivePath, cleanPath);
+      const buffer = Buffer.from(remote.dataBase64, 'base64');
+      return {
+        buffer,
+        sizeBytes: buffer.length,
+        name: remote.name || path.basename(cleanPath),
+        mimeType: guessMimeByExt(remote.name || cleanPath)
+      };
+    } catch (err) {
+      const msg = (err as Error).message || '无法读取工作区文件';
+      const status = /超出/.test(msg) ? 403 : /不存在|ENOENT/i.test(msg) ? 404 : 400;
+      return { errorStatus: status, error: 'workspace_file_error', message: msg };
+    }
+  }
 }
 
 function loadBuildInfoFromDisk(staticWebDir: string | null): BuildInfoMeta {
@@ -4257,6 +4363,77 @@ async function readJsonBody(
   const raw = await readRawBody(req, maxBytes);
   if (raw.length === 0) return {};
   return JSON.parse(raw.toString('utf8')) as Record<string, any>;
+}
+
+function cleanWorkspaceFileQuery(raw: string): string {
+  let v = String(raw || '').trim();
+  if (/^file:\/\//i.test(v)) {
+    try {
+      v = decodeURIComponent(new URL(v).pathname);
+    } catch {
+      v = v.replace(/^file:\/\//i, '');
+    }
+    if (/^\/[A-Za-z]:/.test(v)) v = v.slice(1);
+  }
+  return v.replace(/(?:#L\d+(?:[-,]L?\d+)?|#.*|:\d+(?::\d+)?)$/i, '').trim();
+}
+
+function sendFileWithRange(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  source: { absPath?: string; buffer?: Buffer; sizeBytes: number; name: string; mimeType: string },
+  download: boolean
+): void {
+  const disp = download ? 'attachment' : 'inline';
+  const encodedName = encodeURIComponent(source.name);
+  const headers: Record<string, string> = {
+    'Content-Security-Policy': "sandbox; default-src 'none'; img-src data:; media-src 'self' blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+    'Content-Type': source.mimeType || 'application/octet-stream',
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Disposition': `${disp}; filename*=UTF-8''${encodedName}`
+  };
+  const rangeHeader = String(req.headers.range || '').trim();
+  if (rangeHeader) {
+    const match = rangeHeader.match(/^bytes=(\d*)-(\d*)$/i);
+    if (!match || (!match[1] && !match[2]) || source.sizeBytes === 0) {
+      res.writeHead(416, { ...headers, 'Content-Range': `bytes */${source.sizeBytes}` });
+      res.end();
+      return;
+    }
+    let start: number;
+    let end: number;
+    if (!match[1]) {
+      const suffix = Number(match[2]);
+      if (!Number.isFinite(suffix) || suffix <= 0) {
+        res.writeHead(416, { ...headers, 'Content-Range': `bytes */${source.sizeBytes}` });
+        res.end();
+        return;
+      }
+      start = Math.max(0, source.sizeBytes - suffix);
+      end = source.sizeBytes - 1;
+    } else {
+      start = Number(match[1]);
+      end = match[2] ? Math.min(source.sizeBytes - 1, Number(match[2])) : source.sizeBytes - 1;
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= source.sizeBytes || end < start) {
+      res.writeHead(416, { ...headers, 'Content-Range': `bytes */${source.sizeBytes}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, {
+      ...headers,
+      'Content-Range': `bytes ${start}-${end}/${source.sizeBytes}`,
+      'Content-Length': String(end - start + 1)
+    });
+    if (source.buffer) res.end(source.buffer.subarray(start, end + 1));
+    else fs.createReadStream(source.absPath!, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': String(source.sizeBytes) });
+  if (source.buffer) res.end(source.buffer);
+  else fs.createReadStream(source.absPath!).pipe(res);
 }
 
 function contentTypeFor(filePath: string): string {
