@@ -1,3 +1,4 @@
+import { workspaceScope } from './workspace-service.js';
 import { createHash } from 'node:crypto';
 import type { DuolaWorkDatabase } from './db.js';
 import { redactSecrets, sanitizeToolSummary } from './drivers/types.js';
@@ -120,10 +121,25 @@ export interface BuiltHandoffPacket {
 export class HandoffEngine {
   constructor(private readonly db: DuolaWorkDatabase) {}
 
-  public getCursor(threadId: string, memberId: string): HandoffCursorRecord | null {
+  private scope(threadId: string, memberId: string) {
+    const workspace = this.db.workspaces.resolve(threadId, memberId);
+    return workspaceScope(workspace.targetHostKey, workspace.effectivePath);
+  }
+
+  private saveWorkspaceCursor(threadId: string, memberId: string, scope: string) {
+    this.db.sqlite.prepare(`INSERT INTO v2_member_workspace_sessions
+      (thread_id,member_id,workspace_scope_key,native_session_id,bridge_meta_json,last_seen_seq,context_epoch,delivered_revisions_json,updated_at)
+      SELECT thread_id,member_id,?,native_session_id,bridge_meta_json,last_seen_seq,context_epoch,delivered_revisions_json,updated_at
+      FROM v2_handoff_cursors WHERE thread_id=? AND member_id=?
+      ON CONFLICT(thread_id,member_id,workspace_scope_key) DO UPDATE SET native_session_id=excluded.native_session_id,
+        bridge_meta_json=excluded.bridge_meta_json,last_seen_seq=excluded.last_seen_seq,context_epoch=excluded.context_epoch,
+        delivered_revisions_json=excluded.delivered_revisions_json,updated_at=excluded.updated_at`).run(scope,threadId,memberId);
+  }
+
+  public getCursor(threadId: string, memberId: string, scope = this.scope(threadId, memberId)): HandoffCursorRecord | null {
     const row = this.db.sqlite
-      .prepare(`SELECT * FROM v2_handoff_cursors WHERE thread_id = ? AND member_id = ?`)
-      .get(threadId, memberId) as Record<string, unknown> | undefined;
+      .prepare(`SELECT * FROM v2_member_workspace_sessions WHERE thread_id = ? AND member_id = ? AND workspace_scope_key = ?`)
+      .get(threadId, memberId, scope) as Record<string, unknown> | undefined;
     if (!row) return null;
     let bridgeMeta: Record<string, unknown> | null = null;
     if (typeof row.bridge_meta_json === 'string' && row.bridge_meta_json) {
@@ -161,10 +177,11 @@ export class HandoffEngine {
     memberId: string,
     nativeSessionId: string,
     contextEpoch?: string,
-    bridgeMeta?: Record<string, unknown> | null
+    bridgeMeta?: Record<string, unknown> | null,
+    scope = this.scope(threadId, memberId)
   ): void {
     const now = new Date().toISOString();
-    const existing = this.getCursor(threadId, memberId);
+    const existing = this.getCursor(threadId, memberId, scope);
     const metaJson =
       bridgeMeta !== undefined
         ? bridgeMeta
@@ -193,6 +210,7 @@ export class HandoffEngine {
         existing?.deliveredRevisions ? JSON.stringify(existing.deliveredRevisions) : null,
         now
       );
+    this.saveWorkspaceCursor(threadId, memberId, scope);
   }
 
   /**
@@ -206,10 +224,11 @@ export class HandoffEngine {
     nativeSessionId?: string | null,
     bridgeMeta?: Record<string, unknown> | null,
     deliveredRevisionsPatch?: Record<string, string>,
-    contextEpoch?: string
+    contextEpoch?: string,
+    scope = this.scope(threadId, memberId)
   ): void {
     const now = new Date().toISOString();
-    const existing = this.getCursor(threadId, memberId);
+    const existing = this.getCursor(threadId, memberId, scope);
     const nextSeq = Math.max(existing?.lastSeenSeq ?? 0, deliveredSeq);
     const metaJson =
       bridgeMeta !== undefined
@@ -247,7 +266,7 @@ export class HandoffEngine {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(thread_id, member_id) DO UPDATE SET
            native_session_id = COALESCE(excluded.native_session_id, v2_handoff_cursors.native_session_id),
-           last_seen_seq = MAX(v2_handoff_cursors.last_seen_seq, excluded.last_seen_seq),
+           last_seen_seq = excluded.last_seen_seq,
            context_epoch = CASE WHEN ? != '' THEN excluded.context_epoch ELSE v2_handoff_cursors.context_epoch END,
            bridge_meta_json = COALESCE(excluded.bridge_meta_json, v2_handoff_cursors.bridge_meta_json),
            delivered_revisions_json = COALESCE(excluded.delivered_revisions_json, v2_handoff_cursors.delivered_revisions_json),
@@ -264,11 +283,13 @@ export class HandoffEngine {
         now,
         contextEpoch ?? ''
       );
+    this.saveWorkspaceCursor(threadId, memberId, scope);
   }
 
   public buildPromptWithBoundedHandoff(input: {
     threadId: string;
     targetMemberId: string;
+    workspaceScopeKey?: string;
     fromMemberId?: string | null;
     currentUserSeq: number;
     currentUserBody: string;
@@ -282,7 +303,7 @@ export class HandoffEngine {
     forceFullContext?: boolean;
   }): BuiltHandoffPacket {
     const budgetBytes = Math.max(512, resolveHandoffBudgetBytes(input.tokenBudgetMember, input.budgetBytes));
-    const cursor = this.getCursor(input.threadId, input.targetMemberId);
+    const cursor = this.getCursor(input.threadId, input.targetMemberId, input.workspaceScopeKey);
     const lastSeenSeq = cursor?.lastSeenSeq ?? 0;
     const canUseHistoryTool = input.canReadHistoryTool !== false;
     const recordedRevs = cursor?.deliveredRevisions;

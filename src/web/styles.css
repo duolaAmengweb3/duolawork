@@ -1066,7 +1066,7 @@ html.dark {
   margin-block: 3px 6px;
   overflow: auto;
 }
-.turn-tool-item { min-width: 0; max-width: 100%; flex: none; }
+.turn-tool-item { min-width: 0; max-width: 100%; flex: none; overflow: hidden; }
 .turn-tool-row {
   display: grid;
   grid-template-columns: 15px max-content minmax(0, 1fr);
@@ -1078,6 +1078,7 @@ html.dark {
   width: 100%;
 }
 button.turn-tool-row { cursor: pointer; }
+.turn-tool-row { min-width: 0; max-width: 100%; overflow: hidden; }
 .turn-tool-row:focus-visible, .turn-tool-summary:focus-visible { outline: 1px solid currentColor; outline-offset: -1px; }
 .turn-tool-mark { align-self: start; height: 24px; display: grid; place-items: center; color: #72847f; }
 .status-error .turn-tool-mark { color: #b05244; }

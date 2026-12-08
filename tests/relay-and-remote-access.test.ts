@@ -427,7 +427,7 @@ test('DuolaWorkNodeRunner & TaskEngine remap foreign-OS task step/lead scratch c
   });
   assert.equal(observedCwds.length, 2);
   for (const cwd of observedCwds) {
-    assert.ok(cwd.startsWith(path.join(os.tmpdir(), 'duolawork-node-workspaces')), `Unexpected cwd: ${cwd}`);
+    assert.ok(cwd.startsWith(path.join(await fs.realpath(os.tmpdir()), 'duolawork-node-workspaces')), `Unexpected cwd: ${cwd}`);
     assert.ok(!cwd.includes('/Users/foreign-mac'), `Foreign host path leaked: ${cwd}`);
   }
 
@@ -458,6 +458,6 @@ test('DuolaWorkNodeRunner & TaskEngine remap foreign-OS task step/lead scratch c
   assert.equal(run.status, 'completed');
   assert.equal(observedCwds.length, 2);
   for (const cwd of observedCwds) {
-    assert.ok(cwd.startsWith(path.join(os.tmpdir(), 'duolawork-node-workspaces')), `TaskEngine cwd not remapped: ${cwd}`);
+    assert.ok(cwd.startsWith(path.join(await fs.realpath(os.tmpdir()), 'duolawork-node-workspaces')), `TaskEngine cwd not remapped: ${cwd}`);
   }
 });

@@ -168,7 +168,7 @@ test('Supervised runner upgrades across real WebSocket and HTTP, drains an activ
   const { node, nodeToken } = app.nodeHub.pairNode({ code, kind: 'local', name: 'Isolated updater fixture' });
   const config = path.join(root, 'node.json');
   await fs.writeFile(config, JSON.stringify({ serverUrl: url, nodeToken, kind: 'local', name: node.name,
-    members: [], outboxPath: path.join(root, 'outbox.json') }), { mode: 0o600 });
+    members: [{id:'test-worker',name:'Worker',platformId:'mock',localDriverKind:'mock'}], allowWorkspaceBrowse:true,allowedWorkspaceRoots:[root], outboxPath: path.join(root, 'outbox.json') }), { mode: 0o600 });
   const window = process.env.DUOLAWORK_REAL_UPGRADE_WINDOW ? NODE_BOOT_WINDOW_MS : 1_000;
   const stop = supervise(upgradeDir, entry, ['--config', config], window);
   try {
@@ -264,8 +264,8 @@ test('Mobile cloud session jumps to cards, queues a message and revokes devices;
     assert.ok((await allow.boundingBox())!.height >= 44);
     const composer = page.locator('.chat-composer textarea');
     await composer.fill('结算后处理下一条');
-    await page.getByRole('button', { name: '排队发送', exact: true }).click();
-    await page.getByRole('region', { name: '待发消息' }).getByText('结算后处理下一条').waitFor();
+    await page.getByRole('button', { name: '发送消息', exact: true }).click();
+    await page.getByRole('region', { name: '待送达消息' }).getByText('结算后处理下一条').waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     const headerFits = await page.locator('.comm-thread-actions').evaluate(node => node.getBoundingClientRect().right <= innerWidth);
     assert.ok(headerFits);

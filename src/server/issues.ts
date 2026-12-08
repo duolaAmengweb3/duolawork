@@ -6,7 +6,7 @@ import {runGitHub,parseGitHubJson,repositoryName,githubNumber,githubText,githubE
 
 export class Issues {
   constructor(private readonly db:DuolaWorkDatabase,private readonly threads:ThreadEngine,private readonly run:GitHubExecutor=runGitHub){}
-  private cwd(threadId:string){const thread=this.threads.getThread(threadId);if(!thread?.workspacePath||thread.workspaceNodeId)throw githubError(409,'请先绑定本机项目工作目录');return thread.workspacePath;}
+  private cwd(threadId:string){const thread=this.threads.executionThread(threadId);if(!thread?.workspacePath||thread.workspaceNodeId)throw githubError(409,'请先绑定本机项目工作目录');return thread.workspacePath;}
   private changed(threadId:string){this.threads.emit({type:'thread.pr_updated',threadId});}
   listLinked(threadId:string){return this.db.sqlite.prepare('SELECT repository,number,url,title,last_known_state AS state FROM v2_thread_issues WHERE thread_id=? ORDER BY created_at').all(threadId);}
   async tool(threadId:string,name:string,args:Record<string,unknown>){

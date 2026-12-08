@@ -1,15 +1,17 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useState,lazy,Suspense} from 'react';
+const WorkspaceProjectRoots=lazy(()=>import('./WorkspaceDirectoryDialog.js').then(module=>({default:module.WorkspaceProjectRoots})));
 import type {MemberRecord,ProjectRecord,ProjectScriptConfig} from '../shared/types.js';
 import {useI18n} from './lib/i18n.js';import {workMateRequest} from './WorkMatePanel.js';
 import {Menu,MenuTrigger,MenuPopup,MenuItem} from './components/ui/menu.js';
 export default function ProjectSettings(){
  const{L}=useI18n();const[projects,setProjects]=useState<ProjectRecord[]>([]);const[members,setMembers]=useState<MemberRecord[]>([]);const[selected,setSelected]=useState('');const[edit,setEdit]=useState<ProjectRecord|null>(null);const[error,setError]=useState('');const[busy,setBusy]=useState(false);
- useEffect(()=>{void workMateRequest<{projects:ProjectRecord[];members:MemberRecord[]}>('/api/v2/bootstrap').then(result=>{setProjects(result.projects.filter(p=>p.workspaceRoot));setMembers(result.members);}).catch(e=>setError(e.message));},[]);
+ useEffect(()=>{void workMateRequest<{projects:ProjectRecord[];members:MemberRecord[]}>('/api/v2/bootstrap').then(result=>{setProjects(result.projects.filter(p=>p.id!=='default'));setMembers(result.members);}).catch(e=>setError(e.message));},[]);
  const save=async()=>{if(!edit)return;setBusy(true);setError('');try{const result=await workMateRequest<{project:ProjectRecord}>('/api/v2/projects/'+encodeURIComponent(edit.id),'PATCH',edit);setProjects(current=>current.map(p=>p.id===edit.id?result.project:p));setEdit(result.project);window.dispatchEvent(new Event('dw-projects-refresh'));}catch(e){setError((e as Error).message);}finally{setBusy(false);}};
  const script=(id:string,patch:Partial<ProjectScriptConfig>)=>setEdit(current=>current&&({...current,scripts:current.scripts.map(s=>s.id===id?{...s,...patch}:s)}));
  return<section className="project-settings"><h2>{L('项目设置','Project settings')}</h2>
   <Menu><MenuTrigger render={<button className="dw-btn dw-btn-outline">{projects.find(p=>p.id===selected)?.title||L('选择项目','Choose a project')}</button>}/><MenuPopup>{projects.map(p=><MenuItem key={p.id} onClick={()=>{setSelected(p.id);setEdit(p);setError('');}}>{p.title}</MenuItem>)}</MenuPopup></Menu>
   {edit&&<form onSubmit={event=>{event.preventDefault();void save();}} className="project-settings-form"><p className="break-all text-muted-foreground text-xs">{edit.workspaceRoot}</p>
+   <Suspense fallback={null}><WorkspaceProjectRoots projectId={edit.id} members={members}/></Suspense>
    <label>{L('项目名称','Project name')}<input className="dw-input" value={edit.title} required onChange={event=>setEdit({...edit,title:event.target.value})}/></label>
    <label><input type="checkbox" checked={edit.defaultEnvMode==='worktree'} onChange={event=>setEdit({...edit,defaultEnvMode:event.target.checked?'worktree':'local'})}/>{L('新对话默认使用独立工作树','Use an isolated worktree for new conversations')}</label>
    <label><input type="checkbox" checked={edit.startFromOrigin} onChange={event=>setEdit({...edit,startFromOrigin:event.target.checked})}/>{L('工作树从远端最新分支开始','Start worktrees from the latest remote branch')}</label>

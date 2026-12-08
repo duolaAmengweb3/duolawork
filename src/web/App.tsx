@@ -62,7 +62,6 @@ import {
 import {
   DEFAULT_MATE_TITLE,
   canSelectWorkspaceDirectory,
-  memberExecutionNodeId,
   type ArtifactRecord,
   type ArtifactVersionRecord,
   type ClarificationCardData,
@@ -137,6 +136,7 @@ const ThreadSearchResults=React.lazy(()=>import('./ThreadSearchResults.js'));
 const DelegationPanel=React.lazy(()=>import('./DelegationPanel.js'));
 const ThreadProjectBar = React.lazy(() => import('./ThreadProjectBar.js'));
 import type {PullRequestTarget} from './ThreadProjectBar.js';
+const WorkspaceHint = React.lazy(()=>import('./WorkspaceDirectoryDialog.js').then(module=>({default:module.WorkspaceHint})));
 const ConversationControls = React.lazy(() => import('./ConversationControls.js'));
 const TurnActivityOrb = React.lazy(() => import('./TurnActivityOrb.js').catch(() => ({ default: () => null })));
 
@@ -425,7 +425,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
-  const [buildVersion, setBuildVersion] = useState<string>('4.1.0');
+  const [buildVersion, setBuildVersion] = useState<string>('4.2.0');
   const [hasDesktopDialog, setHasDesktopDialog] = useState<boolean>(() => Boolean(getDesktopBridge()));
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
@@ -474,8 +474,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [clarifyNotes, setClarifyNotes] = useState<Record<string, string>>({});
   const [editingThreadTitle, setEditingThreadTitle] = useState<boolean>(false);
   const [threadTitleDraft, setThreadTitleDraft] = useState<string>('');
-  const [editingWorkspace, setEditingWorkspace] = useState<boolean>(false);
-  const [workspaceDraft, setWorkspaceDraft] = useState<string>('');
   const [chatNotice, setChatNotice] = useState<string>('');
   const [undoArchiveThread, setUndoArchiveThread] = useState<{ id: string; title: string } | null>(null);
   const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
@@ -693,7 +691,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const resetTransientMenus = useCallback(() => {
     setTaskModalOpen(false);
     setEditingThreadTitle(false);
-    setEditingWorkspace(false);
     setMobileToolsOpen(false);
     setDelegationMode(null);
     setLeadMenuOpen(false);
@@ -769,8 +766,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       } satisfies ThreadRecord;
     }
     if (!activeMate) return mainThread ?? null;
-    if (activeMate.thread.workspacePath || !mainThread) return activeMate.thread;
-    return { ...activeMate.thread, workspacePath: mainThread.workspacePath, workspaceNodeId: mainThread.workspaceNodeId };
+    return activeMate.thread;
   }, [activeThreadId, activeMate, mainThread, pendingNewThread]);
 
   const delegationThreadId = viewMode === 'thread' && activeThread && !isPendingThreadId(activeThread.id)
@@ -2317,7 +2313,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   };
 
   const handleSwitchOwner = async (memberId: string) => {
-    setEditingWorkspace(false);
     if (!activeThreadId || switchingThreads.has(activeThreadId) || activeThread?.activeOwnerMemberId === memberId) return;
     if (isPendingThreadId(activeThreadId)) {
       const cur = pendingNewThreadRef.current;
@@ -2492,7 +2487,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       setSendingByThread(previous => ({ ...previous, [targetThreadId]: true }));
       try {
         await workMateRequest(threadUrl(targetThreadId) + '/queue', 'POST', {
-          body: text, clientRequestId: key, receiptMemberId: activeThread?.activeOwnerMemberId
+          body: text, clientRequestId: key, receiptMemberId: activeThread?.activeOwnerMemberId, autoDeliver: true
         });
         delete pendingClientReqByThreadRef.current[targetThreadId];
         refreshConversationControls();
@@ -2675,57 +2670,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
 
   const handleChooseThreadWorkspace = async () => {
     if (!activeThread || isPendingThreadId(activeThread.id)) return;
-    try {
-      const bridge = getDesktopBridge();
-      if (bridge?.chooseDirectory) {
-        const picked = await bridge.chooseDirectory(activeThread.workspacePath || undefined);
-        if (picked) {
-          await fetch(`/api/v2/threads/${encodeURIComponent(activeThread.id)}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              workspacePath: picked,
-              workspaceNodeId: null
-            })
-          });
-          await loadBootstrap(true);
-        }
-        return;
-      }
-
-      const res = await fetch('/api/v2/desktop/choose-directory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ defaultPath: activeThread.workspacePath || undefined })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.path) {
-          await fetch(`/api/v2/threads/${encodeURIComponent(activeThread.id)}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ workspacePath: data.path, workspaceNodeId: null })
-          });
-          await loadBootstrap(true);
-          return;
-        }
-      }
-    } catch {
-      // Fallback to inline path input
-    }
-    setWorkspaceDraft(activeThread.workspacePath || '');
-    setEditingWorkspace((v) => !v);
-  };
-
-  const handleSaveWorkspaceDraft = async () => {
-    if (!activeThread) return;
-    await fetch(`/api/v2/threads/${encodeURIComponent(activeThread.id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspacePath: workspaceDraft.trim() || null, workspaceNodeId: null })
-    });
-    setEditingWorkspace(false);
-    await loadBootstrap(true);
+    window.dispatchEvent(new CustomEvent('duolawork:choose-workspace',{detail:{threadId:activeThread.id}}));
   };
 
   const handleRefreshMembers = async () => {
@@ -3035,16 +2980,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     }
   };
 
-  const handleSaveWorkspacePath = async (nextPath: string | null) => {
-    if (!activeThread) return;
-    await fetch(`/api/v2/threads/${encodeURIComponent(activeThread.id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspacePath: nextPath })
-    });
-    await loadBootstrap(true);
-  };
-
   const handleSendArtifactBackToOriginChat = async () => {
     const selected = selectionRef.current;
     if (!artifact || selected?.kind !== 'document' || selected.id !== artifact.id) return;
@@ -3292,12 +3227,9 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     : undefined;
   const canChooseWorkspace = canSelectWorkspaceDirectory(currentOwner);
   const showWorkspaceBinding = canChooseWorkspace || Boolean(activeThread?.workspacePath);
-  const executionNode = currentOwner && nodes.find(node => node.id === memberExecutionNodeId(currentOwner));
-  const workspaceOnAnotherComputer = Boolean(activeThread?.workspacePath && currentOwner?.driverKind === 'remote-node' &&
-    (activeThread.workspaceNodeId ?? null) !== memberExecutionNodeId(currentOwner));
-  const workspacePickerThread = activeThread && workspaceOnAnotherComputer ? { ...activeThread, workspacePath: null } : activeThread;
-  const canBrowseExecutionWorkspace = Boolean(executionNode?.capabilities.allowWorkspaceBrowse &&
-    executionNode.capabilities.allowedWorkspaceRoots?.length);
+  const workspaceOnAnotherComputer = Boolean(activeThread?.workspace &&
+    ['host_unconfigured','root_unavailable'].includes(activeThread.workspace.compatibility));
+  const workspacePickerThread = activeThread;
   const hasRunningTurn = sending || waitingForTurn;
   const composerSettings = activeThread && (
     <ComposerSettings key={activeThread.id}
@@ -3398,7 +3330,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           setTaskModalOpen(true);
         }}
         onChooseWorkspace={handleChooseThreadWorkspace}
-        onSaveWorkspacePath={handleSaveWorkspacePath}
         onRefreshMembers={handleRefreshMembers}
         onToggleDuolabase={handleToggleDuolabase}
         onNavigatePage={(page) => setViewMode(page)}
@@ -4245,22 +4176,9 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     {showWorkspaceBinding && (
                       <>
                         <span className="comm-header-sep" aria-hidden="true">/</span>
-                        {currentOwner?.driverKind === 'remote-node' && workspacePickerThread ? (
-                          <NativeWorkspaceAction thread={workspacePickerThread} desktop workspaceAvailable={!isPendingThreadId(activeThread.id)}
-                            disabled={switchingThreads.has(activeThread.id)} onWorkspace={() => { void loadBootstrap(true); }} />
-                        ) : <button
-                          type="button"
-                          onClick={() => void handleChooseThreadWorkspace()}
-                          className="comm-workspace-btn"
-                          title={activeThread.workspacePath || t('bindWorkspace')}
-                        >
-                          <FolderOpen size={12} />
-                          <span>
-                            {activeThread.workspacePath
-                              ? activeThread.workspacePath.split(/[/\\]/).filter(Boolean).at(-1) || activeThread.workspacePath
-                              : t('bindWorkspace')}
-                          </span>
-                        </button>}
+                        {workspacePickerThread && <NativeWorkspaceAction thread={workspacePickerThread} desktop workspaceAvailable={!isPendingThreadId(activeThread.id)}
+                          disabled={switchingThreads.has(activeThread.id)} onWorkspace={()=>{void loadBootstrap(true);}}/>}
+
                       </>
                     )}
                     {workspacePickerThread?.workspacePath && !isPendingThreadId(activeThread.id) && (
@@ -4351,30 +4269,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 activeDelegations={activeDelegations}
                 onClick={() => setMobileHudOpen(true)}
               />
-            )}
-
-            {editingWorkspace && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleSaveWorkspaceDraft();
-                }}
-                className="px-7 py-2.5 border-b flex items-center gap-2 dw-inline-panel"
-              >
-                <input
-                  type="text"
-                  value={workspaceDraft}
-                  onChange={(e) => setWorkspaceDraft(e.target.value)}
-                  placeholder={L('输入本机工作目录绝对路径', 'Enter local workspace absolute path')}
-                  className="dw-input"
-                />
-                <button type="submit" className="dw-btn dw-btn-primary dw-btn-sm">
-                  {L('保存目录', 'Save Path')}
-                </button>
-                <button type="button" onClick={() => setEditingWorkspace(false)} className="dw-btn dw-btn-outline dw-btn-sm">
-                  {L('取消', 'Cancel')}
-                </button>
-              </form>
             )}
 
             <div ref={commBodyRef} className="comm-body">
@@ -4927,6 +4821,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                     hour: '2-digit', minute: '2-digit'
                                   })}</time>
                                 )}
+                                {m.completionState && <span role="status" className="text-muted-foreground">{m.completionState === 'needs_user'
+                                  ? L('等你处理', 'Needs your input') : L('尚未完成', 'Not finished')}</span>}
                                 <div className="message-header-actions">
                                   <WorkMateForward message={m} targets={[
                                     { id: mainThreadId, title: L('主会话', 'Main conversation') },
@@ -5185,13 +5081,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   </div>
                 )}
                 <form className={__DW_NATIVE_SHELL__ ? 'chat-composer' : 'chat-composer web-composer'} onSubmit={handleSendMessage}>
-                  {workspaceOnAnotherComputer && (
-                    <p role="status" className="mx-3 my-1 text-xs text-muted-foreground">
-                      {canBrowseExecutionWorkspace
-                        ? L('工作目录在另一台电脑。请在顶部选择当前 Agent 所在电脑上的目录。', 'Choose a workspace on the computer running this agent.')
-                        : L('当前执行电脑还没有开放项目目录。配置后可在会话顶部选择。', 'This computer has no workspace roots configured. Once set up, choose one above.')}
-                    </p>
-                  )}
+                  {workspaceOnAnotherComputer && <React.Suspense fallback={null}><WorkspaceHint thread={activeThread} onSaved={()=>void loadBootstrap(true)}/></React.Suspense>}
                   {pendingNewThread && activeThread.id === pendingNewThread.tempId && (
                     <div
                       data-testid="pending-thread-banner"
@@ -5570,7 +5460,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                           )}
                           <button
                             type="submit"
-                            aria-label={waitingForTurn || activeQueue?.items.length ? L('排队发送', 'Queue message') : L('发送消息', 'Send message')}
+                            aria-label={L('发送消息', 'Send message')}
                             disabled={
                               switchingThreads.has(activeThread.id) ||
                               sending ||

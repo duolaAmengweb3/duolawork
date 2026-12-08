@@ -48,7 +48,7 @@ export class PullRequests {
     });
   }
   private cwd(threadId:string) {
-    const thread=this.threads.getThread(threadId);
+    const thread=this.threads.executionThread(threadId);
     if(!thread?.workspacePath||thread.workspaceNodeId)throw githubError(409,'请先绑定本机项目工作目录');
     return thread.workspacePath;
   }
@@ -198,7 +198,7 @@ export class PullRequests {
       for(const row of records) {
         if(this.closed||this.paused())break;
         const threadId=String(row.thread_id);
-        if(this.threads.getThread(threadId)?.status!=='active'){
+        if(this.threads.executionThread(threadId)?.status!=='active'){
           this.db.sqlite.prepare("UPDATE v2_thread_pull_requests SET watch_until='off' WHERE id=?").run(row.id);continue;
         }
         try {

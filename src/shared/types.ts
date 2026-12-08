@@ -183,6 +183,7 @@ export interface ExecutionNodeRecord {
   status: 'online' | 'offline';
   capabilities: {
     drivers: string[];
+    supportsWorkspaceAccess?: boolean;
     allowWorkspaceBrowse?: boolean;
     allowedWorkspaceRoots?: string[];
   };
@@ -247,6 +248,7 @@ export interface QueuedThreadMessage {
   body: string;
   position: number;
   receiptMemberId: string | null;
+  status?: 'queued' | 'dispatching' | 'uncertain';
 }
 
 export interface ThreadQueueSnapshot {
@@ -280,7 +282,37 @@ export interface TurnApproval extends TurnApprovalRequest {
 
 export type ThreadLiveStatus = 'waiting_approval' | 'running' | 'queued' | 'watching' | 'idle';
 
+export interface HostWorkspaceBinding {
+  threadId: string;
+  hostKey: string;
+  mode: 'bound' | 'unbound';
+  workspacePath: string | null;
+  workspaceStrategy: 'root' | 'worktree' | 'existing_worktree';
+  worktreePath: string | null;
+  branchName: string | null;
+  baseRef: string | null;
+  updatedAt: string;
+}
+
+export interface ResolvedThreadWorkspace {
+  threadId: string;
+  mainThreadId: string;
+  isMate: boolean;
+  targetHostKey: string | null;
+  targetHostLabel: string;
+  effectiveHostKey: string | null;
+  effectivePath: string | null;
+  effectiveNodeId: string | null;
+  source: 'self' | 'inherited_main' | 'explicit_unbound' | 'scratch';
+  compatibility: 'ready' | 'host_unconfigured' | 'root_unavailable' | 'host_offline' | 'unsupported';
+  otherHostBindings: Array<{ hostKey: string; hostLabel: string; workspacePath: string }>;
+  allBindings: Array<HostWorkspaceBinding & { hostLabel: string }>;
+  canBrowseTargetHost: boolean;
+  browseUnavailableReason?: string;
+}
+
 export interface ThreadRecord {
+  workspace?: ResolvedThreadWorkspace;
   id: string;
   shortId?: string | null;
   liveStatus?: ThreadLiveStatus;
@@ -449,6 +481,7 @@ export interface ThreadMessageRecord {
   artifactRefs: string[];
   toolTrace?: ToolTraceItem[];
   continuedByMessageId?: string;
+  completionState?: 'incomplete' | 'needs_user';
   activity?: TurnActivity;
   liveDeltaSeq?: number;
   handoffMeta?: HandoffNoticeMeta | null;
@@ -530,6 +563,7 @@ export interface TaskSpec {
   maxReviewRounds: number;
   stepTimeoutMs: number;
   workspaceRepoPath?: string | null;
+  workspaceHostKey?: string | null;
   integrationTestCommand?: string | null;
   steps: TaskStepTemplate[];
 }
@@ -791,6 +825,7 @@ export interface SpaceItemView {
 }
 
 export interface WorkspaceFileEntry {
+  accessible?: boolean;
   name: string;
   relPath: string;
   kind: 'dir' | 'file';

@@ -64,7 +64,7 @@ export class DevelopmentTools {
   if(issueNames.has(name))return this.issues.tool(threadId,name,args);
   const repository=await this.pulls.repository(threadId,args.repository);
   if(name==='pull_request_list'){
-   const cwd=this.threads.getThread(threadId)!.workspacePath!;
+   const cwd=this.threads.executionThread(threadId)!.workspacePath!;
    return{pullRequests:parseGitHubJson(await this.pulls.run(cwd,['pr','list','--repo',repository,'--json','number,title,url,state,headRefOid,isDraft',
     '--limit',String(Math.max(1,Math.min(100,Number(args.limit)||30))),
     ...(typeof args.state==='string'&&['open','closed','merged','all'].includes(args.state)?['--state',args.state]:[]),

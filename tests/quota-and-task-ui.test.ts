@@ -194,10 +194,11 @@ test('Codex and Antigravity quota plus flat task and resource rows remain readab
             assert.equal(await resources.getByRole('switch', { name: '切换 DuolaBase 状态' }).getAttribute('aria-checked'), 'true');
             await resources.getByRole('button', { name: '更换目录', exact: true }).waitFor();
             if (width === 280 && !dark) {
-              const editPath = resources.getByRole('button', { name: '手动输入', exact: true });
-              await editPath.click();
-              assert.equal(await resources.getByPlaceholder('输入目录绝对路径').inputValue(), workspacePath);
-              await editPath.click();
+              await resources.getByRole('button',{name:'更换目录',exact:true}).click();
+              const picker=page.getByRole('dialog',{name:/选择工作目录/});
+              await picker.getByRole('button',{name:'使用此目录',exact:true}).waitFor();
+              await picker.locator('p').filter({ hasText: await fs.realpath(workspacePath) }).waitFor();
+              await picker.getByRole('button',{name:'关闭工作目录',exact:true}).click();
             }
             const clipped = await resources.locator('.resource-section-header h3, button, [data-slot=badge]').evaluateAll(items =>
               items.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent));

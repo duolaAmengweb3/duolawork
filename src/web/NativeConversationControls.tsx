@@ -75,6 +75,11 @@ export function NativeWorkspaceAction({
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
 
   useEffect(() => { setWorkspaceOpen(false); }, [thread.id, thread.activeOwnerMemberId]);
+  useEffect(()=> {
+    const open=(event:Event)=>{if((event as CustomEvent).detail?.threadId===thread.id)setWorkspaceOpen(true);};
+    window.addEventListener('duolawork:choose-workspace',open);
+    return ()=>window.removeEventListener('duolawork:choose-workspace',open);
+  },[thread.id]);
 
   return (
     <>
@@ -84,12 +89,12 @@ export function NativeWorkspaceAction({
           aria-haspopup="dialog"
           aria-label={L('选择工作目录', 'Choose workspace')}
           disabled={disabled}
-          title={thread.workspacePath ?? L('选择工作目录', 'Choose workspace')}
+          title={thread.workspacePath??undefined}
           onClick={() => setWorkspaceOpen(true)}
           className={desktop ? 'comm-workspace-btn' : 'dw-btn dw-btn-ghost dw-btn-icon'}
         >
           <FolderOpen size={desktop ? 12 : 19} aria-hidden="true" />
-          {desktop && <span>{thread.workspacePath?.split(/[/\\]/).filter(Boolean).at(-1) || L('选择工作目录', 'Choose workspace')}</span>}
+          {desktop && <span>{thread.workspace?.targetHostLabel} · {thread.workspacePath?.split(/[/\\]/).filter(Boolean).at(-1) || L('空白空间', 'Blank workspace')}{thread.workspace?.isMate ? thread.workspace.source==='inherited_main' ? L(' · 跟随',' · Following') : L(' · 独立',' · Independent') : ''}</span>}
         </button>
       )}
 

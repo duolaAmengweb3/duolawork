@@ -1,3 +1,4 @@
+const NodeWorkspaceRoots=React.lazy(()=>import('./WorkspaceDirectoryDialog.js').then(module=>({default:module.NodeWorkspaceRoots})));
 import { useViewCache, useViewData } from './view-cache.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -1144,6 +1145,7 @@ export function MembersUsagePage({
                             }}>{L('一键更新', 'Update node')}</Button>
                           : <span className="text-muted-foreground">{L('启用监督启动器后可更新', 'Enable the supervisor to update')}</span>)}
                       </div>
+                      <React.Suspense fallback={null}><NodeWorkspaceRoots node={n}/></React.Suspense>
                       {members.filter(m => m.nodeId === n.id).map(m => <div key={m.id} className="flex flex-wrap items-center gap-x-2">
                         <span>{m.name}</span><NodeQuota quota={quotaData?.quotas[m.id]} />
                       </div>)}

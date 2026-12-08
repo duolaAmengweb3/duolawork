@@ -9,6 +9,7 @@ import {
   isCodexQuotaSupported,
   isMemberQuotaSupported,
   isExcludedClaudeVps,
+  memberExecutionNodeId,
   type DispatchAttemptRecord,
   type DriverKind,
   type MemberRecord,
@@ -29,6 +30,7 @@ import {
   emptyUnobservableUsage,
   EMPTY_TURN_REPLY,
   requireTurnReply,
+  turnReceiptMeta,
   redactSecrets,
   type AgentDriver,
   type DynamicToolDefinition,
@@ -366,6 +368,7 @@ export class DriverRegistry {
    * timeout slot release, and three-tier usage accounting.
    */
   public async dispatchTurn(input: {
+    workspace?: TurnDispatchInput['workspace'];
     readOnly?: boolean;
     workspaceOnly?: boolean;
     permissionMode?: import('../../shared/types.js').PermissionMode;
@@ -414,6 +417,9 @@ export class DriverRegistry {
     const existing = this.getAttemptByIdempotencyKey(input.idempotencyKey);
     const inference = existing ? existing.inference : this.getPreference(input.threadId, input.member.id);
     input = {...input, member: {...input.member, inference: inference ?? undefined}};
+    if (input.workspace) input.existingBridgeMeta = {...input.existingBridgeMeta,
+      duolaworkWorkspace:input.workspace.root ?? null,duolaworkWorkspaceNodeId:memberExecutionNodeId(input.member),
+      duolaworkWorkspaceScope:JSON.stringify([memberExecutionNodeId(input.member)??'local',input.workspace.root??'@scratch'])};
     if (existing && existing.status === 'succeeded' && existing.responseText !== null) {
       return {
         attempt: existing,
@@ -422,6 +428,8 @@ export class DriverRegistry {
           nativeSessionId: existing.nativeSessionId || '',
           nativeTurnId: existing.nativeTurnId,
           bridgeMeta: existing.bridgeMeta,
+          completionState: existing.bridgeMeta?.duolaworkCompletionState as TurnExecutionResult['completionState'],
+          publishedFiles: existing.bridgeMeta?.duolaworkPublishedFiles as TurnExecutionResult['publishedFiles'],
           providerUsage: existing.usage.providerUsage
         },
         deduplicated: true
@@ -526,6 +534,7 @@ export class DriverRegistry {
           member: input.member,
           scopeKey: input.scopeKey,
           cwd: input.cwd,
+          workspace: input.workspace,
           existingNativeSessionId: input.existingNativeSessionId,
           existingBridgeMeta: input.existingBridgeMeta,
           readOnly: input.readOnly,
@@ -561,8 +570,7 @@ export class DriverRegistry {
       const activePromptBytes = Buffer.byteLength(activePrompt, 'utf8');
       const activePromptDigest = createHash('sha256').update(activePrompt).digest('hex');
 
-      let currentBridgeMeta: Record<string, unknown> | null =
-        ensured.bridgeMeta ?? input.existingBridgeMeta ?? null;
+      let currentBridgeMeta: Record<string, unknown> | null = {...input.existingBridgeMeta,...ensured.bridgeMeta};
 
       const dispatchUpdate = this.db.sqlite
         .prepare(
@@ -674,12 +682,13 @@ export class DriverRegistry {
         {
           attemptId,
           allowEmptyReply: input.targetKind !== 'thread_message'||planOnly||canRender||canSubmit,
-          ...(interactive && driver.kind === 'acp-stdio' && !input.readOnly && !input.workspaceOnly
+          ...(interactive && (driver.kind === 'acp-stdio' || driver.kind === 'remote-node' && input.member.config.localDriverKind === 'acp-stdio') && !input.readOnly && !input.workspaceOnly
             ? { hasChatDelivery: () => htmlSubmitted || outputSubmitted || Boolean(imageDelivery?.hasAttachedImage) }
             : {}),
           member: input.member,
           scopeKey: input.scopeKey,
           cwd: input.cwd,
+          workspace: input.workspace,
           nativeSessionId: ensured.nativeSessionId,
           bridgeMeta: currentBridgeMeta,
           prompt: activePrompt+workspaceGuidance(input.cwd,driver.kind),
@@ -706,7 +715,7 @@ export class DriverRegistry {
               .run(attemptId);
           }
           if (ev.kind === 'dispatched_meta') {
-            if (ev.bridgeMeta) currentBridgeMeta = ev.bridgeMeta;
+            if (ev.bridgeMeta) currentBridgeMeta = {...currentBridgeMeta,...ev.bridgeMeta};
             this.db.sqlite
               .prepare(
                 `UPDATE v2_dispatch_attempts
@@ -800,7 +809,7 @@ export class DriverRegistry {
         .run(
           res.nativeSessionId,
           res.nativeTurnId,
-          res.bridgeMeta ? JSON.stringify(res.bridgeMeta) : currentBridgeMeta ? JSON.stringify(currentBridgeMeta) : null,
+          JSON.stringify(turnReceiptMeta({...currentBridgeMeta,...res.bridgeMeta},res)),
           settledPromptDigest,
           settledPromptBytes,
           settledHandoffBytes,
@@ -815,7 +824,7 @@ export class DriverRegistry {
 
       return {
         attempt: this.getAttempt(attemptId)!,
-        result: { ...res, bridgeMeta: res.bridgeMeta ?? currentBridgeMeta },
+        result: { ...res, bridgeMeta: {...currentBridgeMeta,...res.bridgeMeta} },
         deduplicated: false
       };
     } catch (err) {
@@ -959,7 +968,7 @@ export class DriverRegistry {
                  native_session_id = COALESCE(?, native_session_id),
                  native_turn_id = COALESCE(?, native_turn_id),
                  response_text = ?,
-                 usage_json = ?,
+                 usage_json = ?, bridge_meta_json = ?,
                  error_message = NULL,
                  settled_at = ?
              WHERE id = ?`
@@ -969,6 +978,7 @@ export class DriverRegistry {
             rec.nativeTurnId ?? null,
             rec.text,
             JSON.stringify(usage),
+            JSON.stringify(turnReceiptMeta(att.bridgeMeta,rec)),
             new Date().toISOString(),
             att.id
           );

@@ -92,6 +92,9 @@ export class RemoteNodeDriver implements AgentDriver {
     }
     if (!this.nodeHub) throw new Error('节点中心尚未初始化');
     const nodeId = this.resolveNodeId(input.member);
+    if(input.workspace?.shared && !this.nodeHub.getNode(nodeId)?.capabilities.supportsWorkspaceAccess) {
+      throw new Error('执行节点需要更新后才能使用隔离工作区，项目原文件已保留');
+    }
     return this.nodeHub.ensureSession(nodeId, input);
   }
 
@@ -104,6 +107,9 @@ export class RemoteNodeDriver implements AgentDriver {
     }
     if (!this.nodeHub) throw new Error('节点中心尚未初始化');
     const nodeId = this.resolveNodeId(input.member);
+    if(input.workspace?.shared && !this.nodeHub.getNode(nodeId)?.capabilities.supportsWorkspaceAccess) {
+      throw new Error('执行节点需要更新后才能使用隔离工作区，项目原文件已保留');
+    }
     return this.nodeHub.runTurn(nodeId, input, onEvent);
   }
 

@@ -1,5 +1,6 @@
 import { migrateThreadSearch } from './thread-search.js';
 import { DatabaseSync } from 'node:sqlite';
+import { WorkspaceService } from './workspace-service.js';
 import { migrateProjects } from './projects.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,6 +9,7 @@ import { DEFAULT_MATE_TITLE, isExcludedClaudeVps, type MemberCapabilities, type 
 
 export class DuolaWorkDatabase {
   public readonly sqlite: DatabaseSync;
+  public readonly workspaces: WorkspaceService;
   public readonly dbPath: string;
   private txDepth = 0;
 
@@ -26,6 +28,7 @@ export class DuolaWorkDatabase {
     this.migrate();
     migrateProjects(this);
     migrateThreadSearch(this);
+    this.workspaces = new WorkspaceService(this);
   }
 
   public inTransaction<T>(fn: () => T): T {
@@ -710,6 +713,15 @@ export class DuolaWorkDatabase {
     }
     const msgCols = this.sqlite.prepare(`PRAGMA table_info(v2_thread_messages)`).all() as Array<{ name: string }>;
     if (!msgCols.some(column => column.name === 'plan_json')) this.sqlite.exec('ALTER TABLE v2_thread_messages ADD COLUMN plan_json TEXT');
+    if (!msgCols.some(column => column.name === 'completion_state')) {
+      this.sqlite.exec('ALTER TABLE v2_thread_messages ADD COLUMN completion_state TEXT');
+      // Older ACP adapters represented a delivered but unfinished task as a transport failure.
+      // Only repair their exact structured prefix, retaining every reply and operation record.
+      const prefix = '暂时未能收到回复：本轮尚未完成。\n\n';
+      this.sqlite.prepare(`UPDATE v2_thread_messages SET body=substr(body,?), turn_status='completed',
+        completion_state='incomplete' WHERE turn_status='failed' AND substr(body,1,?)=?`)
+        .run(prefix.length + 1, prefix.length, prefix);
+    }
     if (!msgCols.some((c) => c.name === 'tool_trace_json')) {
       this.sqlite.exec(`ALTER TABLE v2_thread_messages ADD COLUMN tool_trace_json TEXT`);
     }

@@ -233,7 +233,7 @@ test('DW3-03: EmptyThreadWelcome scenarios, bilingual i18n toggle persistence, t
     await space.getByRole('button', { name: 'Materials', exact: true }).waitFor();
     await space.getByRole('button', { name: 'Tasks', exact: true }).waitFor();
     await space.getByRole('button', { name: 'Resources', exact: true }).click();
-    await space.getByText('Workspace Directory').waitFor();
+    await space.getByText(/^Workspace ·/).waitFor();
     await space.getByText('DuolaBase Connectors & Vault').waitFor();
 
     // Verify Connectors, Vault Secrets & Schedules subpages in English

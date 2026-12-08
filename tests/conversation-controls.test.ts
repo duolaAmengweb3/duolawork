@@ -85,6 +85,67 @@ test('Queue is durable, deduplicated and editable, and advances only after succe
   assert.equal(dispatches, 3);
 });
 
+test('Sending during a turn automatically steers once without waiting for its completion or offering send modes', async t => {
+  const { app, mock, member, api } = await fixture(t);
+  const thread = app.threads.createThread({ title: '自动插话', activeOwnerMemberId: member.id });
+  let finishTurn!: (value: {text:string}) => void;
+  let finishDelivery!: (value: 'steered') => void;
+  let calls = 0;
+  let started = false;
+  mock.handlers.set(member.id, () => { started = true; return new Promise(resolve => { finishTurn = resolve; }); });
+  const driver = app.registry.getDriver('codex-app-server');
+  driver.steerTurn = async () => { calls++; return new Promise(resolve => { finishDelivery = resolve; }); };
+  const run = app.threads.sendUserMessage({ threadId: thread.id, body: '第一条' });
+  await eventually(() => started);
+  const before = Date.now();
+  const pending = await api('/threads/' + thread.id + '/queue', 'POST', {
+    body: '补充新的要求', clientRequestId: 'auto-steer', autoDeliver: true
+  }, 202);
+  assert.ok(Date.now() - before < 1000, 'HTTP acceptance must not await the native turn');
+  await eventually(() => calls === 1);
+  const item = app.threads.queue.snapshot(thread.id).items[0];
+  assert.equal(item.status, 'dispatching');
+  await api('/threads/' + thread.id + '/queue/' + pending.id, 'DELETE', {}, 409);
+  finishDelivery('steered');
+  await eventually(() => app.threads.listMessages(thread.id).find(message => message.body === '补充新的要求'));
+  assert.equal(app.threads.queue.snapshot(thread.id).items.length, 0);
+  finishTurn({text:'已按新要求完成'});
+  await run;
+  await delay(50);
+  assert.equal(calls, 1);
+  assert.equal(app.threads.listMessages(thread.id).filter(message => message.body === '补充新的要求').length, 1);
+  assert.equal(app.db.sqlite.prepare('SELECT count(*) n FROM v2_dispatch_attempts WHERE thread_id=?').get(thread.id)?.n, 1);
+});
+
+test('An unconfirmed delivery is retained without replay, while an unsent message can be withdrawn', async t => {
+  const { app, mock, member, api } = await fixture(t);
+  const thread = app.threads.createThread({ title:'送达核对', activeOwnerMemberId:member.id });
+  let finish!: (value:{text:string}) => void;
+  let started = false;
+  let calls = 0;
+  mock.handlers.set(member.id, () => { started = true; return new Promise(resolve => { finish=resolve; }); });
+  app.registry.getDriver('codex-app-server').steerTurn = async () => { calls++; return 'delivery_unconfirmed'; };
+  const run = app.threads.sendUserMessage({threadId:thread.id,body:'开始'});
+  await eventually(() => started);
+  const base='/threads/'+thread.id+'/queue';
+  const queued = await api(base,'POST',{body:'先不发'},202);
+  await api(base+'/'+queued.id,'DELETE');
+  const uncertain=await api(base,'POST',{body:'已经交给执行端，但回执丢失',autoDeliver:true},202);
+  await eventually(() => app.threads.queue.snapshot(thread.id).items[0]?.status==='uncertain');
+  assert.equal(app.threads.queue.snapshot(thread.id).items[0].status,'uncertain');
+  finish({text:'原回合已完成'});
+  await run;
+  await api(base+'/resume','POST',{},202);
+  await delay(70);
+  assert.equal(calls,1);
+  assert.equal(app.threads.queue.snapshot(thread.id).items[0].id,uncertain.id);
+  assert.equal(app.db.sqlite.prepare('SELECT count(*) n FROM v2_dispatch_attempts WHERE thread_id=?').get(thread.id)?.n,1);
+  mock.handlers.set(member.id,async()=>({text:'下一条照常处理'}));
+  await api(base,'POST',{body:'全新的下一条',autoDeliver:true},202);
+  await eventually(()=>app.threads.listMessages(thread.id).some(message=>message.body==='下一条照常处理'));
+  assert.equal(app.threads.queue.snapshot(thread.id).items[0].id,uncertain.id);
+});
+
 test('Fork copies only settled interactive history and image references, and inherits permissions without automations', async t => {
   const { app, mock, member, api } = await fixture(t);
   await api('/settings/default-permission-mode', 'PATCH', { permissionMode: 'read_only' });
@@ -204,10 +265,12 @@ test('Browser renders real approval and queue controls, then forks from the sett
     const approval = page.getByTestId('turn-approval');
     await approval.getByText('执行测试命令', { exact: true }).waitFor();
     await composer.fill('随后执行下一条');
-    await page.getByRole('button', { name: '排队发送', exact: true }).click();
-    const queue = page.getByRole('region', { name: '待发消息' });
+    await page.getByRole('button', { name: '发送消息', exact: true }).click();
+    const queue = page.getByRole('region', { name: '待送达消息' });
     await queue.getByText('随后执行下一条', { exact: true }).waitFor();
     assert.equal(count, 1);
+    assert.equal(await queue.getByRole('button', { name: '马上插话' }).count(), 0);
+    assert.equal(await queue.getByRole('button', { name: '撤回', exact: true }).count(), 1);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     const captures = process.env.DUOLAWORK_PHASE1_CAPTURES;
     if (captures) {

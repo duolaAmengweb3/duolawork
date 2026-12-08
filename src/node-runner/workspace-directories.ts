@@ -3,10 +3,7 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import type { WorkspaceFileEntry } from '../shared/types.js';
 
-function isWithinRoot(root: string, directory: string) {
-  const relative = path.relative(root, directory);
-  return !path.isAbsolute(relative) && !relative.split(path.sep).some(part => part.startsWith('.'));
-}
+import { isPathWithinRoot as isWithinRoot } from './workspace-policy.js';
 
 export async function listNodeWorkspaceDirectory(configuredRoots: string[], requested: string) {
   const roots = new Set<string>();

@@ -275,7 +275,14 @@ export const SPACE_AND_DUOLABASE_TOOLS: DynamicToolDefinition[] = [
   }
 ];
 
+export interface ExecutionWorkspace {
+  kind: 'bound' | 'scratch';
+  shared?: boolean;
+  root?: string;
+}
+
 export interface SessionBindingInput {
+  workspace?: ExecutionWorkspace;
   onApproval?: (request: import('../../shared/types.js').TurnApprovalRequest) => Promise<string | null>;
   attemptId?: string;
   readOnly?: boolean;
@@ -320,6 +327,7 @@ export function progressOnOutput(onEvent?: (ev: TurnStreamEvent) => void) {
 }
 
 export interface TurnDispatchInput {
+  workspace?: ExecutionWorkspace;
   cancelApprovals?: () => void;
   /** Task delivery may be carried by a verified artifact instead of chat text. */
   allowEmptyReply?: boolean;
@@ -350,6 +358,8 @@ export interface GeneratedImage {
 }
 
 export interface TurnExecutionResult {
+  completionState?: 'incomplete' | 'needs_user';
+  publishedFiles?: Array<{path:string;originalPath?:string;conflict:boolean;removed?:boolean;deletionConflict?:boolean}>;
   generatedImages?: GeneratedImage[];
   nativeTurns?: number;
   text: string;
@@ -361,6 +371,8 @@ export interface TurnExecutionResult {
 }
 
 export interface ReconcileResult {
+  publishedFiles?: TurnExecutionResult['publishedFiles'];
+  completionState?: TurnExecutionResult['completionState'];
   waitingForReceipt?: boolean;
   activity?: 'executing' | 'queued' | 'waiting_reply';
   state: 'completed' | 'still_running' | 'not_found' | 'failed';
@@ -369,6 +381,10 @@ export interface ReconcileResult {
   nativeTurnId?: string | null;
   providerUsage?: ProviderUsageMetrics;
   errorMessage?: string;
+}
+
+export function turnReceiptMeta(meta: Record<string,unknown> | null | undefined, receipt: Pick<TurnExecutionResult,'completionState'|'publishedFiles'>) {
+  return {...meta,duolaworkCompletionState:receipt.completionState ?? null,duolaworkPublishedFiles:receipt.publishedFiles ?? []};
 }
 
 export interface AgentDriver {
@@ -391,7 +407,7 @@ export interface AgentDriver {
   disposeScope?(member: MemberRecord, bridgeMeta?: Record<string, unknown> | null): Promise<void>;
 }
 
-export type SteerResult = 'steered' | 'queued' | 'stop_and_send' | 'stop_unconfirmed';
+export type SteerResult = 'steered' | 'queued' | 'stop_and_send' | 'stop_unconfirmed' | 'delivery_unconfirmed';
 
 export const EMPTY_TURN_REPLY = '执行端已结束，但没有返回正文或可交付的图片';
 

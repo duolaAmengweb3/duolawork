@@ -319,8 +319,10 @@ export class ThreadTools {
             isDefault: mate.isDefault,
             projectId: main.projectId,
             projectTitle: project?.title ?? main.projectId,
-            workspacePath: main.workspacePath,
-            branchName: mate.thread.branchName ?? main.branchName ?? null,
+            workspacePath: mate.thread.workspacePath,
+            workspaceNodeId: mate.thread.workspaceNodeId,
+            workspaceSource: mate.thread.workspace?.source,
+            branchName: mate.thread.branchName ?? null,
             updatedAt: mate.thread.updatedAt
           });
         }

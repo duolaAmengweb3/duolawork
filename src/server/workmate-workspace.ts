@@ -10,7 +10,7 @@ import { WorktreeManager } from './worktrees.js';
 
 const maxFileBytes = 512 * 1024;
 const IGNORED_STAGE_DIRS = new Set([
-  'node_modules', '.deriveddata', 'deriveddata', 'pods', '.gradle',
+  'node_modules', '.duolawork', '.deriveddata', 'deriveddata', 'pods', '.gradle',
   '.next', '.nuxt', '.venv', 'venv', '__pycache__', '.wrangler', '.cache'
 ]);
 export interface StageLimits {
@@ -388,13 +388,13 @@ export async function stageWorkMateWorkspaceAsync(
   workspace: string,
   writer: string,
   limits: StageLimits = DEFAULT_STAGE_LIMITS,
-  context?: { worktrees?: WorktreeManager; projectId?: string }
+  context?: { worktrees?: WorktreeManager; projectId?: string; draftsRoot?: string }
 ) {
   const root = await fs.promises.realpath(workspace);
   const repoRoot = await discoverGitWorkspace(root);
   if (repoRoot) return stageGitWorkspace(db, attemptId, root, repoRoot, writer, context);
   if (await exceedsStageBudgetAsync(root, limits)) return null;
-  const drafts = path.join(os.homedir(), '.config', 'duolawork-desktop', 'workspace-drafts');
+  const drafts = context?.draftsRoot ?? path.join(os.homedir(), '.config', 'duolawork-desktop', 'workspace-drafts');
   const parent = inside(root, drafts) ? os.tmpdir() : drafts;
   await fs.promises.mkdir(parent, { recursive: true, mode: 0o700 });
   if (inside(root, await fs.promises.realpath(parent))) throw new Error('无法在共享目录之外创建工作副本');

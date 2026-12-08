@@ -50,7 +50,6 @@ import {
   X
 } from 'lucide-react';
 import {
-  isLocalCodingMember,
   type ArtifactRecord,
   type ArtifactVersionRecord,
   type DuolaBasePublicStatus,
@@ -146,7 +145,6 @@ export interface CollaborationSpacePanelProps {
   onOpenTask: (taskId: string) => void;
   onOpenCreateTask: () => void;
   onChooseWorkspace: () => Promise<void>;
-  onSaveWorkspacePath: (path: string | null) => Promise<void>;
   onRefreshMembers: () => Promise<void>;
   onToggleDuolabase: () => Promise<void>;
   onNavigatePage: (page: WorkbenchNavPage) => void;
@@ -238,7 +236,6 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
     onOpenTask,
     onOpenCreateTask,
     onChooseWorkspace,
-    onSaveWorkspacePath,
     onRefreshMembers,
     onToggleDuolabase,
     onNavigatePage,
@@ -295,8 +292,6 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
   const [wsEntries, setWsEntries] = useState<WorkspaceFileEntry[]>([]);
   const [wsError, setWsError] = useState<string>('');
   const [wsBusy, setWsBusy] = useState<boolean>(false);
-  const [editingWsPath, setEditingWsPath] = useState<boolean>(false);
-  const [wsPathInput, setWsPathInput] = useState<string>('');
   const [confirmPurgeKey, setConfirmPurgeKey] = useState<string | null>(null);
   const activeThreadIdRef = useRef(thread?.id);
   useLayoutEffect(() => {
@@ -366,7 +361,6 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
     setActiveFolderId(null);
     setMaterialView('recent');
     setWsSubpath('');
-    setEditingWsPath(false);
     setUndoTrash(null);
     setLinkPickerOpen(false);
     setConfirmPurgeKey(null);
@@ -2299,19 +2293,17 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
             )}
           </div>
         ) : (() => {
-          const activeOwner = members.find((m) => m.id === thread?.activeOwnerMemberId) ?? null;
-          const isLocalOwner = isLocalCodingMember(activeOwner);
           return (
             <div className="channel-resources resource-overview">
               <section className="resource-section" aria-labelledby="space-workspace-title">
                 <header className="resource-section-header">
-                  <h3 id="space-workspace-title">{L('本机工作目录', 'Workspace Directory')}</h3>
+                  <h3 id="space-workspace-title">{L('工作目录', 'Workspace')+' · '+(thread?.workspace?.targetHostLabel??'')}</h3>
                   <button
                     type="button"
                     onClick={() => void onChooseWorkspace()}
                     className="resource-action text-info-foreground"
                   >
-                    {hasDesktopDialog ? (thread?.workspacePath ? L('更换目录', 'Change') : L('选择目录', 'Choose')) : L('设置路径', 'Set Path')}
+                    {thread?.workspacePath ? L('更换目录','Change') : L('选择目录','Choose')}
                   </button>
                 </header>
                 <div className="flex min-w-0 flex-col gap-2">
@@ -2319,57 +2311,15 @@ export function CollaborationSpacePanel(props: CollaborationSpacePanelProps): Re
                     <FolderOpen size={14} className="shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate text-left font-mono text-[11px] text-foreground"
                       dir={thread?.workspacePath ? 'rtl' : undefined} title={thread?.workspacePath ?? undefined}>
-                      {thread?.workspacePath ? <bdi dir="ltr">{thread.workspacePath}</bdi> : L('尚未绑定本机工作目录', 'No workspace folder bound')}
+                      {thread?.workspacePath ? <bdi dir="ltr">{thread.workspacePath}</bdi> : L('独立空白空间', 'Independent blank workspace')}
                     </span>
-                    {hasDesktopDialog && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setWsPathInput(thread?.workspacePath || '');
-                          setEditingWsPath((v) => !v);
-                        }}
-                        className="resource-action text-info-foreground"
-                      >
-                        {L('手动输入', 'Edit Path')}
-                      </button>
-                    )}
                   </div>
-
-                  {!isLocalOwner && (
-                    <p className="m-0 text-[11px] leading-relaxed text-muted-foreground">
-                      {L(
-                        '当前成员在远端运行，本机目录仅本机成员可直接读写。',
-                        'This member runs remotely. Local members can access this folder directly.'
-                      )}
-                    </p>
-                  )}
+                  {thread?.workspace?.isMate && <p className="m-0 text-[11px] text-muted-foreground">
+                    {thread.workspace.source==='inherited_main'?L('跟随主会话','Following main conversation'):L('独立工作区','Independent workspace')}
+                  </p>}
                   {gitStatus?.reason === 'remote' && <p className="m-0 text-[11px] text-muted-foreground">
                     {L('改动面板目前支持本机 Git 目录。', 'The Changes panel supports local Git workspaces.')}
                   </p>}
-
-                  {editingWsPath && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        setEditingWsPath(false);
-                        void onSaveWorkspacePath(wsPathInput.trim() || null);
-                      }}
-                      className="flex min-w-0 items-center gap-1.5"
-                    >
-                      <Input
-                        nativeInput
-                        size="sm"
-                        type="text"
-                        value={wsPathInput}
-                        onChange={(e) => setWsPathInput(e.target.value)}
-                        placeholder={L('输入目录绝对路径', 'Enter absolute directory path')}
-                        className="min-w-0"
-                      />
-                      <Button type="submit" size="xs">
-                        {L('确定', 'OK')}
-                      </Button>
-                    </form>
-                  )}
 
                   {thread?.workspacePath && (
                     <div className="border-t border-border pt-1.5">

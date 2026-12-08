@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto';
+import { NodeWorkspaceStages } from './workspace-stage.js';
+import { describeWorkMateFile, listWorkMateFiles, writeWorkMateFile } from '../server/workmate-workspace.js';
+import { isPathWithinRoot } from './workspace-policy.js';
+import { allowedWorkspaceDirectory, probeMemberWorkspace, validateFolderName, validateWorkspaceRoots } from './workspace-policy.js';
 import { hostname } from 'node:os';
 import { downloadNodeBundle, drainNode, type NodeUpgrade } from './updater.js';
 import https from 'node:https';
@@ -50,6 +55,8 @@ interface OutboxEntry {
   nativeSessionId?: string | null;
   nativeTurnId?: string | null;
   sessionReset?: boolean;
+  completionState?: TurnExecutionResult['completionState'];
+  publishedFiles?: TurnExecutionResult['publishedFiles'];
   providerUsage?: TurnExecutionResult['providerUsage'];
   errorMessage?: string;
   createdAt: number;
@@ -72,6 +79,9 @@ export interface NodeRunnerConfig {
   allowedWorkspaceRoots?: string[];
   outboxPath?: string;
   appVersion?: string;
+  configPath?: string;
+  lockWorkspaceRoots?: boolean;
+  managedWorkspaceRoot?: string;
   companionKeepalive?: Partial<CompanionKeepalivePrefs>;
   mockDriver?: MockDriver;
 }
@@ -87,6 +97,11 @@ const OUTBOX_TTL_MS = 24 * 3600 * 1000;
  *   guaranteeing zero lost replies and zero duplicate LLM executions across disconnects or cloud restarts.
  */
 export class DuolaWorkNodeRunner {
+  private workspaceStages?: NodeWorkspaceStages;
+  private readonly canceledWorkspaceAttempts = new Set<string>();
+  private readonly executionCwds = new Map<string,string>();
+  private readonly preparingWorkspaces = new Map<string,Promise<string>>();
+  private readonly preparedWorkspaceTimers = new Map<string,NodeJS.Timeout>();
   private readonly drivers = new Map<string, AgentDriver>();
   private readonly outbox = new Map<string, OutboxEntry>();
   private readonly runningAttempts = new Map<string, { member: MemberRecord; driver: AgentDriver; cwd: string }>();
@@ -140,7 +155,7 @@ export class DuolaWorkNodeRunner {
       this.draining = true;
       this.stagedUpgrade = { state: 'draining', targetCommit: request.targetCommit };
       this.sendUpgradeReport();
-      await drainNode(() => this.runningAttempts.size);
+      await drainNode(() => this.runningAttempts.size + this.preparingWorkspaces.size + this.executionCwds.size);
       this.flushOutbox();
       this.stagedUpgrade = { state: 'restarting', targetCommit: request.targetCommit };
       this.sendUpgradeReport();
@@ -244,6 +259,15 @@ export class DuolaWorkNodeRunner {
   public async close(): Promise<void> {
     this.stop();
     await Promise.allSettled([...this.drivers.values()].map(driver => driver.close?.()));
+    for (const timer of this.preparedWorkspaceTimers.values()) clearTimeout(timer);
+    this.preparedWorkspaceTimers.clear();
+    await Promise.allSettled([...this.preparingWorkspaces.values()]);
+    if (!this.runningAttempts.size) {
+      await Promise.allSettled([...this.executionCwds.keys()].map(id=>this.workspaceStages?.finish(id,false)));
+      this.executionCwds.clear();
+      this.workspaceStages?.close();
+      this.workspaceStages=undefined;
+    }
   }
 
   private async turnMcpServers(msg: any, member: MemberRecord): Promise<McpHttpServerConfig[]> {
@@ -252,7 +276,7 @@ export class DuolaWorkNodeRunner {
     if (!msg.attemptId || !['acp-stdio', 'claude-cli'].includes(member.driverKind)) return servers;
     const scoped = await this.turnMcp.prepare({
       attemptId: msg.attemptId, memberId: member.id, scopeKey: String(msg.scopeKey || ''),
-      cwd: this.workingDirectory(msg.cwd, msg.scopeKey), tools: Array.isArray(msg.dynamicTools) ? msg.dynamicTools : []
+      cwd: await this.prepareExecution(msg), tools: Array.isArray(msg.dynamicTools) ? msg.dynamicTools : []
     });
     if (scoped) servers.push(scoped);
     return servers;
@@ -368,6 +392,7 @@ export class DuolaWorkNodeRunner {
         version: nodeVersion || this.config.appVersion || '2.0.0',
         drivers: [...this.drivers.keys()],
         allowWorkspaceBrowse: Boolean(this.config.allowWorkspaceBrowse),
+        supportsWorkspaceAccess: true,
         allowedWorkspaceRoots: this.config.allowedWorkspaceRoots ?? [],
         activeAttempts: [...this.runningAttempts.keys()],
         members: safeMembers
@@ -492,6 +517,7 @@ export class DuolaWorkNodeRunner {
 
     if (type === 'turn.ack') {
       const attemptId = String(msg.attemptId || '');
+      this.canceledWorkspaceAttempts.delete(attemptId);
       const entry = this.outbox.get(attemptId);
       if (entry && !entry.state) {
         this.outbox.set(attemptId, { attemptId, ok: entry.ok, createdAt: entry.createdAt, state: 'acked' });
@@ -599,7 +625,7 @@ export class DuolaWorkNodeRunner {
           onApproval: msg.approvalsEnabled === true ? request => this.requestApproval(String(msg.attemptId),request) : undefined,
           member,
           scopeKey: String(msg.scopeKey || ''),
-          cwd: this.workingDirectory(msg.cwd, msg.scopeKey),
+          cwd: await this.prepareExecution(msg),
           readOnly: msg.readOnly === true,
           workspaceOnly: msg.workspaceOnly === true,
           permissionMode: isPermissionMode(msg.permissionMode) ? msg.permissionMode : undefined,
@@ -610,6 +636,9 @@ export class DuolaWorkNodeRunner {
         });
         this.send({ type: 'rpc.result', reqId, ok: true, result: ensured });
       } catch (err) {
+        const attemptId=String(msg.attemptId??'');
+        await this.workspaceStages?.finish(attemptId,false).catch(()=>{});
+        this.executionCwds.delete(attemptId);
         this.send({ type: 'rpc.result', reqId, ok: false, error: redactSecrets((err as Error).message) });
       }
       return;
@@ -618,6 +647,8 @@ export class DuolaWorkNodeRunner {
     if (type === 'turn.dispatch') {
       const attemptId = String(msg.attemptId || '');
       if (!attemptId) return;
+      clearTimeout(this.preparedWorkspaceTimers.get(attemptId));
+      this.preparedWorkspaceTimers.delete(attemptId);
       if (this.runningAttempts.has(attemptId)) return;
 
       // Idempotent replay if already completed in local outbox!
@@ -643,14 +674,25 @@ export class DuolaWorkNodeRunner {
       }
 
       const driver = this.resolveDriver(member.driverKind);
-      const cwd = this.workingDirectory(msg.cwd, msg.scopeKey);
-      this.outbox.set(attemptId, { attemptId, ok: false, state: 'started', createdAt: Date.now() });
+      this.outbox.set(attemptId,{attemptId,ok:false,state:'started',createdAt:Date.now()});
       if (!this.saveOutbox()) {
         this.outbox.delete(attemptId);
-        this.send({ type: 'turn.failed', attemptId, errorMessage: '执行节点无法持久化回执，回合尚未启动' });
+        this.send({type:'turn.failed',attemptId,errorMessage:'执行节点无法持久化回执，回合尚未启动'});
+        return;
+      }
+      let cwd: string;
+      try {
+        cwd = await this.prepareExecution(msg);
+        if(this.canceledWorkspaceAttempts.has(attemptId))throw new Error('已取消此回合');
+      } catch (error) {
+        await this.workspaceStages?.finish(attemptId,false).catch(()=>{});
+        this.executionCwds.delete(attemptId);
+        this.recordAndEmitOutbox({attemptId,ok:false,errorMessage:redactSecrets((error as Error).message),createdAt:Date.now()});
         return;
       }
       this.runningAttempts.set(attemptId, { member, driver, cwd });
+      clearTimeout(this.preparedWorkspaceTimers.get(attemptId));
+      this.preparedWorkspaceTimers.delete(attemptId);
 
       const dynamicTools: DynamicToolDefinition[] = Array.isArray(msg.dynamicTools) ? msg.dynamicTools : [];
       const mcp = this.turnMcp;
@@ -658,22 +700,27 @@ export class DuolaWorkNodeRunner {
       try {
         effectiveMcpServers = await this.turnMcpServers(msg, member);
       } catch (error) {
+        await this.workspaceStages?.finish(attemptId,false).catch(()=>{});
+        this.executionCwds.delete(attemptId);
         this.runningAttempts.delete(attemptId);
         mcp.release(attemptId);
         this.recordAndEmitOutbox({ attemptId, ok: false, errorMessage: redactSecrets((error as Error).message), createdAt: Date.now() });
         return;
       }
       let imageDelivery: ChatImageDelivery | undefined;
+      let structuredDelivery = false;
       const secrets = new TurnSecretFiles();
       const ask = (request: TurnApprovalRequest) => msg.approvalsEnabled === true
         ? this.requestApproval(attemptId, { ...request, title: secrets.redact(request.title), summary: secrets.redact(request.summary),
           detail: request.detail && secrets.redact(request.detail) }) : Promise.resolve(null);
-      const callTool = (toolName: string, args: Record<string, unknown>) => {
+      const callTool = async (toolName: string, args: Record<string, unknown>) => {
         if (toolName === 'user_secret_request') {
           if (!dynamicTools.some(tool => tool.name === toolName)) return Promise.reject(new Error('当前回合没有私密输入权限'));
           return secrets.request(args, ask);
         }
-        return this.invokeCloudTool(attemptId, toolName, secrets.args(args));
+        const result = await this.invokeCloudTool(attemptId, toolName, secrets.args(args));
+        if (toolName === 'html_render' || toolName === 'submit_output' && (result as any)?.ok === true) structuredDelivery = true;
+        return result;
       };
       mcp.activate(attemptId, async (tool, args) => {
         const receipt = await callTool(tool, args);
@@ -730,6 +777,7 @@ export class DuolaWorkNodeRunner {
             attemptId,
             allowEmptyReply: msg.allowEmptyReply === true,
             member,
+            ...(msg.requireChatDelivery === true ? {hasChatDelivery:()=>structuredDelivery || Boolean(imageDelivery?.hasAttachedImage)} : {}),
             scopeKey: String(msg.scopeKey || ''),
             cwd,
             readOnly: msg.readOnly === true,
@@ -774,7 +822,10 @@ export class DuolaWorkNodeRunner {
         )
         .then(async (res) => {
           if (!msg.allowEmptyReply) requireTurnReply(res.text);
-          const text = secrets.redact(res.text);
+          const allowed = !msg.workspace?.root || await allowedWorkspaceDirectory(this.config.allowedWorkspaceRoots??[],msg.workspace.root).then(()=>true,()=>false);
+          const publishedFiles = await this.workspaceStages?.finish(attemptId,allowed) ?? [];
+          this.executionCwds.delete(attemptId);
+          const text = secrets.redact(res.text) + (!allowed ? '\n\n项目目录授权已变化，本轮草稿已保留在 '+cwd : '');
           await secrets.close();
           this.cancelApprovals(attemptId);
           this.runningAttempts.delete(attemptId);
@@ -787,11 +838,15 @@ export class DuolaWorkNodeRunner {
             nativeSessionId: res.nativeSessionId,
             nativeTurnId: res.nativeTurnId,
             sessionReset: res.sessionReset,
+            completionState: res.completionState,
+            publishedFiles,
             providerUsage: res.providerUsage,
             createdAt: Date.now()
           });
         })
         .catch(async (err) => {
+          await this.workspaceStages?.finish(attemptId,false).catch(()=>{});
+          this.executionCwds.delete(attemptId);
           const errorMessage = redactSecrets(secrets.redact((err as Error).message || '节点执行失败'));
           await secrets.close().catch(() => {});
           this.cancelApprovals(attemptId);
@@ -813,7 +868,7 @@ export class DuolaWorkNodeRunner {
       const running = this.runningAttempts.get(attemptId);
       const result = running?.driver.steerTurn
         ? await running.driver.steerTurn(running.member, { id: attemptId } as any, String(msg.text ?? ''), String(msg.clientMessageId ?? ''))
-          .catch(() => 'stop_unconfirmed')
+          .catch(() => 'delivery_unconfirmed')
         : running ? 'stop_and_send' : 'queued';
       this.send({ type: 'rpc.result', reqId: msg.reqId, ok: true, result });
       return;
@@ -822,6 +877,11 @@ export class DuolaWorkNodeRunner {
     if (type === 'turn.abort') {
       const attemptId = String(msg.attemptId || '');
       const running = this.runningAttempts.get(attemptId);
+      this.canceledWorkspaceAttempts.add(attemptId);
+      if (!running && this.executionCwds.has(attemptId)) {
+        await this.workspaceStages?.finish(attemptId,false).catch(()=>{});
+        this.executionCwds.delete(attemptId);
+      }
       const stopped = running
         ? await running.driver.abortTurn(running.member, { id: attemptId } as any).catch(() => false)
         : false;
@@ -852,6 +912,8 @@ export class DuolaWorkNodeRunner {
               text: cached.text ?? '',
               nativeSessionId: cached.nativeSessionId ?? null,
               nativeTurnId: cached.nativeTurnId ?? null,
+              completionState: cached.completionState,
+              publishedFiles: cached.publishedFiles,
               providerUsage: cached.providerUsage
             }
           });
@@ -869,16 +931,72 @@ export class DuolaWorkNodeRunner {
       return;
     }
 
-    if (type === 'fs.list_dir') {
+    if (['fs.list_dir','fs.mkdir','fs.workmate_read','fs.workmate_write','member.probe_workspace','node.update_workspace_roots'].includes(type)) {
       const reqId = String(msg.reqId || '');
       try {
-        if (!this.config.allowWorkspaceBrowse) {
-          throw new Error('该执行节点未开启本地目录浏览权限');
+        if (type === 'node.update_workspace_roots') {
+          if (this.config.lockWorkspaceRoots || !this.config.configPath) throw new Error('此节点的项目根目录由本机管理');
+          const roots = await validateWorkspaceRoots(msg.allowedWorkspaceRoots);
+          const configFile = this.config.configPath;
+          const stored = JSON.parse(await fs.promises.readFile(configFile,'utf8'));
+          const next = {...stored,allowedWorkspaceRoots:roots,allowWorkspaceBrowse:msg.allowWorkspaceBrowse===true};
+          const temporary = configFile + '.' + randomUUID() + '.tmp';
+          try {
+            const file=await fs.promises.open(temporary,'wx',0o600);
+            try { await file.writeFile(JSON.stringify(next,null,2)+'\n'); await file.sync(); } finally { await file.close(); }
+            await fs.promises.rename(temporary,configFile);
+          } finally { await fs.promises.rm(temporary,{force:true}); }
+          this.config.allowedWorkspaceRoots = roots;
+          this.config.allowWorkspaceBrowse = next.allowWorkspaceBrowse;
+          this.send({type:'node.hello',allowWorkspaceBrowse:next.allowWorkspaceBrowse,allowedWorkspaceRoots:roots});
+          this.send({type:'rpc.result',reqId,ok:true,result:{allowedWorkspaceRoots:roots,allowWorkspaceBrowse:next.allowWorkspaceBrowse}});
+          return;
         }
-        const result = await listNodeWorkspaceDirectory(this.config.allowedWorkspaceRoots ?? [], String(msg.targetPath ?? ''));
-        this.send({ type: 'rpc.result', reqId, ok: true, result });
-      } catch (err) {
-        this.send({ type: 'rpc.result', reqId, ok: false, error: redactSecrets((err as Error).message) });
+        if (!this.config.allowWorkspaceBrowse) throw new Error('此执行节点尚未开放项目目录');
+        const roots = this.config.allowedWorkspaceRoots ?? [];
+        const member = msg.memberId ? this.config.members.find(member=>member.id===msg.memberId) : undefined;
+        if (msg.memberId && !member) throw new Error('执行节点没有此成员');
+        if (type === 'fs.workmate_read' || type === 'fs.workmate_write') {
+          if (!member) throw new Error('缺少文件操作的执行成员');
+          const root = await allowedWorkspaceDirectory(roots,String(msg.root ?? ''));
+          if (!(await probeMemberWorkspace({config:member.config ?? {}},[root]))[0]) throw new Error('当前执行账号无法访问该项目');
+          const result = type === 'fs.workmate_read'
+            ? msg.path ? describeWorkMateFile(root,String(msg.path)) : {files:listWorkMateFiles(root)}
+            : await this.stages().edit(root,()=>writeWorkMateFile(root,String(msg.path ?? ''),typeof msg.baseSha256==='string'?msg.baseSha256:null,
+                typeof msg.content==='string'?msg.content:'',member.name));
+          this.send({type:'rpc.result',reqId,ok:true,result});
+          return;
+        }
+        if (type === 'member.probe_workspace') {
+          const directory = await allowedWorkspaceDirectory(roots,String(msg.path ?? ''));
+          const [accessible] = await probeMemberWorkspace({config:member?.config ?? {}},[directory]);
+          this.send({type:'rpc.result',reqId,ok:true,result:accessible});
+          return;
+        }
+        if (type === 'fs.mkdir') {
+          const parent = await allowedWorkspaceDirectory(roots,String(msg.parentPath ?? ''));
+          const name = validateFolderName(msg.name);
+          const [accessible] = await probeMemberWorkspace({config:member?.config ?? {}},[parent]);
+          if (!accessible) throw new Error('当前执行账号无法在此目录创建文件夹');
+          const directory = path.join(parent,name);
+          await fs.promises.mkdir(directory,{mode:0o770});
+          const [createdAccess] = await probeMemberWorkspace({config:member?.config ?? {}},[directory]);
+          if (!createdAccess) {
+            await fs.promises.rmdir(directory);
+            throw new Error('新目录没有继承当前执行账号的权限，请调整项目根目录的共享组权限');
+          }
+          this.send({type:'rpc.result',reqId,ok:true,result:{path:await fs.promises.realpath(directory),created:true}});
+          return;
+        }
+        const result = await listNodeWorkspaceDirectory(roots,String(msg.targetPath ?? ''));
+        if (member) {
+          const directories = result.entries.filter(entry=>entry.kind==='dir');
+          const accessible = await probeMemberWorkspace({config:member.config ?? {}},[result.root,...directories.map(entry=>path.join(result.root,entry.name))]);
+          directories.forEach((entry,index)=>{ entry.accessible=accessible[index+1]; });
+          this.send({type:'rpc.result',reqId,ok:true,result:{...result,accessible:accessible[0]}});
+        } else this.send({type:'rpc.result',reqId,ok:true,result});
+      } catch (error) {
+        this.send({type:'rpc.result',reqId,ok:false,error:redactSecrets((error as Error).message)});
       }
       return;
     }
@@ -963,19 +1081,76 @@ export class DuolaWorkNodeRunner {
   }
 
   private workingDirectory(cwd: unknown, scopeKey: unknown): string {
-    const requested = typeof cwd === 'string' ? cwd : os.tmpdir();
-    // The control plane's unbound-chat and task scratch paths can be on another OS.
-    // Explicit shared directories still go to the requested native path.
+    const requested = typeof cwd === 'string' ? cwd : '';
     const segments = requested.split(/[\\/]/);
-    if (
-      segments.includes('duolawork-v2-workspaces') ||
-      segments.includes('duolawork-v2-steps') ||
-      segments.includes('duolawork-v2-leads')
-    ) {
-      const scope = String(scopeKey ?? 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
-      return path.join(os.tmpdir(), 'duolawork-node-workspaces', scope || 'default');
+    if (['duolawork-v2-workspaces','duolawork-v2-steps','duolawork-v2-leads'].some(segment=>segments.includes(segment))) {
+      const approved = this.config.allowedWorkspaceRoots?.[0];
+      const root = this.config.managedWorkspaceRoot ? path.join(this.config.managedWorkspaceRoot,'scratch') : path.join(os.tmpdir(),'duolawork-node-workspaces');
+      const scope = createHash('sha256').update(String(scopeKey??'default')).digest('hex').slice(0,32);
+      const directory = path.join(root,scope);
+      fs.mkdirSync(directory,{recursive:true,mode:0o770});
+      fs.chmodSync(directory,0o770);
+      return fs.realpathSync(directory);
     }
-    return requested;
+    if (!this.config.allowWorkspaceBrowse || !path.isAbsolute(requested)) throw new Error('执行目录未授权');
+    const canonical = fs.realpathSync(requested);
+    const roots = (this.config.allowedWorkspaceRoots??[]).flatMap(root=> {
+      try { return [fs.realpathSync(root)]; } catch { return []; }
+    });
+    if (!roots.some(root=>isPathWithinRoot(root,canonical))) throw new Error('执行目录已移出此节点的项目范围');
+    return canonical;
+  }
+
+  private async prepareExecution(msg: any): Promise<string> {
+    const attemptId = String(msg.attemptId??'');
+    if (this.executionCwds.has(attemptId)) return this.executionCwds.get(attemptId)!;
+    if (this.preparingWorkspaces.has(attemptId)) return this.preparingWorkspaces.get(attemptId)!;
+    const preparing = (async ()=> {
+      const cwd = this.workingDirectory(msg.cwd,msg.scopeKey);
+      if(this.canceledWorkspaceAttempts.has(attemptId))throw new Error('已取消此回合');
+      const member = this.config.members.find(member=>member.id===msg.member?.id);
+      if (!member) throw new Error('执行成员未在节点注册');
+      const [accessible] = await probeMemberWorkspace({config:member.config??{}},[cwd]);
+      if (!accessible) throw new Error('当前 Agent 执行账号无法访问所选目录');
+      if (attemptId && msg.workspace?.kind==='bound') {
+        const allowed = await allowedWorkspaceDirectory(this.config.allowedWorkspaceRoots??[],cwd);
+        const stageRoot = path.join(this.config.managedWorkspaceRoot ?? path.join(os.homedir(),'.duolawork-node'),'stages');
+        const stages = this.stages();
+        const prepared = await stages.prepare(attemptId,allowed,msg.workspace.shared===true,msg.readOnly===true,
+          String(msg.member.name??'agent'),stageRoot);
+        const [stageAccess] = await probeMemberWorkspace({config:member.config??{}},[prepared]);
+        if (!stageAccess) {
+          await stages.finish(attemptId,false);
+          throw new Error('独立工作区未继承执行账号权限，原文件已保留');
+        }
+        if(this.canceledWorkspaceAttempts.has(attemptId)){await stages.finish(attemptId,false);throw new Error('已取消此回合');}
+        this.executionCwds.set(attemptId,prepared);
+        this.expirePreparedWorkspace(attemptId);
+        return prepared;
+      }
+      if (attemptId) this.executionCwds.set(attemptId,cwd);
+      if (attemptId) this.expirePreparedWorkspace(attemptId);
+      return cwd;
+    })();
+    this.preparingWorkspaces.set(attemptId,preparing);
+    try { return await preparing; } finally { this.preparingWorkspaces.delete(attemptId); }
+  }
+
+  private stages() {
+    return this.workspaceStages ??= new NodeWorkspaceStages(this.config.outboxPath
+      ? path.join(path.dirname(this.config.outboxPath),'workspace-stages.sqlite') : ':memory:');
+  }
+
+  private expirePreparedWorkspace(attemptId:string) {
+    clearTimeout(this.preparedWorkspaceTimers.get(attemptId));
+    const timer=setTimeout(()=>{
+      this.preparedWorkspaceTimers.delete(attemptId);
+      if (this.runningAttempts.has(attemptId) || this.preparingWorkspaces.has(attemptId)) return;
+      this.executionCwds.delete(attemptId);
+      void this.workspaceStages?.finish(attemptId,false).catch(()=>{});
+    },120_000);
+    timer.unref();
+    this.preparedWorkspaceTimers.set(attemptId,timer);
   }
 
   private recordAndEmitOutbox(entry: OutboxEntry): void {
@@ -993,6 +1168,8 @@ export class DuolaWorkNodeRunner {
         nativeSessionId: entry.nativeSessionId ?? '',
         nativeTurnId: entry.nativeTurnId ?? null,
         sessionReset: entry.sessionReset ?? false,
+        completionState: entry.completionState,
+        publishedFiles: entry.publishedFiles,
         providerUsage: entry.providerUsage
       });
     } else {
@@ -1197,8 +1374,8 @@ async function runCliIfMain(): Promise<void> {
       nodeToken: data.nodeToken,
       name: data.node.name,
       kind: data.node.kind,
-      allowWorkspaceBrowse: kind === 'local',
-      allowedWorkspaceRoots: kind === 'local' ? [os.homedir()] : [],
+      allowWorkspaceBrowse: true,
+      allowedWorkspaceRoots: kind === 'local' ? [os.homedir()] : [path.join(os.homedir(), 'duolawork-workspaces')],
       outboxPath: path.join(path.dirname(configPath), 'outbox.json'),
       members: args.includes('--discover') ? discoverLocalAgents({ probeAuth: false }).candidates
         .flatMap((candidate): NodeHelloMember[] => {
@@ -1217,6 +1394,9 @@ async function runCliIfMain(): Promise<void> {
           }];
         }) : []
     };
+    const workspaceRoots = args.flatMap((arg,index) => arg === '--workspace-root' && args[index+1] ? [path.resolve(args[index+1])] : []);
+    if (workspaceRoots.length) cfg.allowedWorkspaceRoots = workspaceRoots;
+    for (const root of cfg.allowedWorkspaceRoots ?? []) fs.mkdirSync(root,{recursive:true,mode:0o770});
     fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 });
     fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
     console.log(`节点配对成功: ${data.node.id} (${data.node.name}) -> 配置已保存至 ${configPath}`);
@@ -1241,6 +1421,7 @@ async function runCliIfMain(): Promise<void> {
   if (!cfg.outboxPath) {
     cfg.outboxPath = path.join(path.dirname(configPath), 'outbox.json');
   }
+  cfg.configPath = configPath;
   const runner = new DuolaWorkNodeRunner(cfg);
   runner.bindUpgradeSupervisor();
   let companionTimer: NodeJS.Timeout | null = null;

@@ -10,6 +10,7 @@ export { isAgyQuotaSupported };
 export { parseAgyUsageQuotaOutput } from './agy-quota.js';
 import { JsonRpcStdioClient } from './jsonrpc-stdio.js';
 import { IdleRpcPool } from './idle-rpc-pool.js';
+import { AcpBackgroundWork } from './acp-background.js';
 import { resolveLocalProxyEnv } from './codex-driver.js';
 import {
   emptyUnobservableUsage,
@@ -29,7 +30,7 @@ import {
 } from './types.js';
 
 type AcpTurn = { stopReason?: string; turnId?: unknown; usage?: unknown };
-type ChatReply = { text: string; incomplete: boolean };
+type ChatReply = { text: string; incomplete: boolean; needsUser?: boolean; pending?: boolean };
 const replyRecoveryPrompt = '请直接补上对上一条用户消息的最终正文。只用已获得的信息和来源，不要继续搜索、运行命令、修改文件或调用工具。缺少证据的地方明确说明。';
 const missingFinalChatReply = '执行端已结束，未交付最终回复。操作记录已保留。';
 const unfinishedAcpReplies = new Map([
@@ -41,12 +42,14 @@ const unfinishedAcpReplies = new Map([
 
 // ACP uses the same text event for narration and the final reply.
 function readChatReply(text: string, replyId: string): ChatReply | undefined {
-  const start = new RegExp(`(?:^|\\n)<duolawork-(final|incomplete):${replyId}>\\r?\\n`).exec(text);
-  return start ? { text: text.slice(start.index + start[0].length), incomplete: start[1] === 'incomplete' } : undefined;
+  const starts = [...text.matchAll(new RegExp(`(?:^|\\n)<duolawork-(final|incomplete|waiting|pending):${replyId}>\\r?\\n`,'g'))];
+  const start = starts.at(-1);
+  return start ? { text: text.slice(start.index! + start[0].length), incomplete: ['incomplete','waiting'].includes(start[1]),
+    needsUser: start[1] === 'waiting', pending:start[1] === 'pending' } : undefined;
 }
 
 function finalReplyInstruction(replyId: string): string {
-  return `工具全部结束后再交付。已完成用户要求时，先单独输出一行 <duolawork-final:${replyId}>，然后给出实际结果。若未完成，先单独输出一行 <duolawork-incomplete:${replyId}>，然后说明已经确认的结果、尚未完成的事项和具体阻碍。进度或稍后处理的承诺不使用任何标记。`;
+  return `工具和后台子任务全部结束后再交付。已完成用户要求时，先单独输出一行 <duolawork-final:${replyId}>，然后给出实际结果。后台子任务仍在运行时，使用 <duolawork-pending:${replyId}>，保留其现有任务并等待完成消息，不重复创建；后台唤醒后继续完成原授权的后续步骤，检查既有回执，不重做已完成的生成、上传或发布，最终仍使用同一个 final 标记交付。若确实无法继续，使用 <duolawork-incomplete:${replyId}>，说明已确认结果、尚未完成事项和具体阻碍。若明确需要用户提供信息、授权或完成只有用户能做的步骤，使用 <duolawork-waiting:${replyId}> 并说明操作。普通进度不使用 final 标记。`;
 }
 
 type AcpOption = {
@@ -147,12 +150,13 @@ export function resolveDefaultAcpArgs(binaryPath: string): string[] {
 
 export function supportsAcpObservation(member: MemberRecord) {
   const command = typeof member.config.command === 'string' ? member.config.command : 'agy';
-  return /^(agy|gemini(?:-cli)?)(?:\.(?:cmd|exe))?$/i.test(path.basename(command));
+  return /^(agy|gemini(?:-cli)?)(?:\.(?:cmd|exe))?$/i.test(path.basename(command)) ||
+    Boolean(agySshQuotaArgs(member) && member.config.workspaceTransport === 'ssh-forced-command-v1');
 }
 
 export function supportsAcpRework(member: MemberRecord) {
   const command = typeof member.config.command === 'string' ? member.config.command : 'agy';
-  return member.driverKind === 'acp-stdio' && /^(agy)(?:\.(?:cmd|exe))?$/i.test(path.basename(command));
+  return member.driverKind === 'acp-stdio' && (/^(agy)(?:\.(?:cmd|exe))?$/i.test(path.basename(command)) || Boolean(agySshQuotaArgs(member)));
 }
 
 export class AcpStdioDriver implements AgentDriver {
@@ -170,6 +174,8 @@ export class AcpStdioDriver implements AgentDriver {
   private readonly activeClients = new Map<string, {
     rpc: JsonRpcStdioClient; sessionId: string; finished: Promise<void>; cancelled: boolean; prompting: boolean;
     steer?: Promise<unknown>;
+    deadline: number;
+    wakeBackground?:()=>void;
   }>();
 
   private clientKey(input: SessionBindingInput) {
@@ -200,10 +206,7 @@ export class AcpStdioDriver implements AgentDriver {
     if (!fs.existsSync(bin)) {
       throw new Error(`未找到本机 ACP 运行端可执行文件: ${bin}`);
     }
-    const effectiveCwd = !readOnly && !workspaceOnly && permissionMode === 'full_access' &&
-      typeof member.config.defaultCwd === 'string' && member.config.defaultCwd.trim()
-        ? member.config.defaultCwd.trim()
-        : cwd;
+    const effectiveCwd = cwd;
     let args =
       Array.isArray(member.config.args) && member.config.args.length > 0
         ? member.config.args.map(String)
@@ -213,10 +216,13 @@ export class AcpStdioDriver implements AgentDriver {
       if (!supportsAcpObservation(member)) throw new Error('该 ACP 驱动无法安全巡检');
       const base = path.basename(bin).toLowerCase();
       const approval = (permissionMode === 'approval_required' || permissionMode === 'auto_accept_edits') && !readOnly && !workspaceOnly;
-      args = base.startsWith('gemini')
+      args = agySshQuotaArgs(member) ? args : base.startsWith('gemini')
         ? ['--acp', '--approval-mode', permissionMode === 'auto_accept_edits' && !readOnly ? 'auto_edit' : approval ? 'default' : 'plan']
         : ['acp', ...(!approval ? ['--sandbox'] : []), '--include-default-customizations=false',
           ...(args.includes('--process-per-session') ? ['--process-per-session'] : []), ...agyProfileArgs(args)];
+    }
+    if (agySshQuotaArgs(member) && member.config.workspaceTransport === 'ssh-forced-command-v1') {
+      args = [...args,'duolawork-agy-workspace',Buffer.from(JSON.stringify({path:effectiveCwd})).toString('base64url')];
     }
     fs.mkdirSync(effectiveCwd, { recursive: true });
     const rpc = new JsonRpcStdioClient({
@@ -331,6 +337,7 @@ export class AcpStdioDriver implements AgentDriver {
       const option=acpOptions(session).find(option=>option.category==='mode');
       if(option) await rpc.call('session/set_config_option',{sessionId,configId:option.id,value:mode},12000);
       else if(session.modes?.availableModes?.some((item:any)=>item.id===mode)) await rpc.call('session/set_mode',{sessionId,modeId:mode},12000);
+      else if (agySshQuotaArgs(input.member)) throw new Error('远端运行端没有确认所选权限模式');
     };
     try {
       const canResume = capabilities?.agentCapabilities?.loadSession !== false;
@@ -449,7 +456,11 @@ export class AcpStdioDriver implements AgentDriver {
     let reusable = false;
     let finish!: () => void;
     const active = { rpc, sessionId, finished: new Promise<void>(resolve => { finish = resolve; }),
-      cancelled: false, prompting: false, steer: undefined as Promise<unknown> | undefined };
+      cancelled: false, prompting: false, steer: undefined as Promise<unknown> | undefined,
+      wakeBackground: undefined as (()=>void) | undefined,
+      deadline: Date.now() + timeoutMs };
+    const background = new AcpBackgroundWork();
+    let removeNotifications = () => {};
     const progress = progressOnOutput(onEvent);
     let text = '';
     let permissionDenied = false;
@@ -541,6 +552,7 @@ export class AcpStdioDriver implements AgentDriver {
       const onNotif = (method: string, params: Record<string, any>) => {
         if (method !== 'session/update' || params.sessionId !== sessionId) return;
         const upd = params.update;
+        if (upd) background.update(upd);
         if (upd?.sessionUpdate === 'agent_thought_chunk') {
           if (receivingThought) progress();
           if (!receivingThought) onEvent?.({ kind: 'activity', phase: 'thinking' });
@@ -600,6 +612,7 @@ export class AcpStdioDriver implements AgentDriver {
         }
       };
       rpc.on('notification', onNotif);
+      removeNotifications = () => rpc.off('notification',onNotif);
 
       onEvent?.({ kind: 'started' });
       let effectivePrompt =
@@ -616,6 +629,7 @@ export class AcpStdioDriver implements AgentDriver {
           .join('\n')}\n]`;
       }
       active.prompting = true;
+      let endTextOffset = 0;
       const res: AcpTurn = await rpc.call(
         'session/prompt',
         {
@@ -624,10 +638,39 @@ export class AcpStdioDriver implements AgentDriver {
         },
         timeoutMs
       ).then(async result => {
+        endTextOffset = text.length;
         active.prompting = false;
         if (active.steer) await active.steer.catch(() => {});
         return result;
-      }).finally(() => rpc.off('notification', onNotif));
+      });
+
+      const earlyReply = replyId ? readChatReply(text.slice(lastToolTextOffset),replyId) : undefined;
+      const waitingBackground = Boolean(replyId && (earlyReply?.pending || background.pending || background.spawned && !earlyReply));
+      if (waitingBackground && !active.cancelled && res?.stopReason === 'end_turn') {
+        active.prompting = true;
+        onEvent?.({kind:'activity',phase:'processing'});
+        await new Promise<void>((resolve,reject)=>{
+          let settled=false;
+          const finish=(error?:Error)=>{
+            if(settled)return;
+            settled=true;clearTimeout(timer);clearInterval(heartbeat);
+            rpc.off('notification',check);rpc.off('closed',closed);active.wakeBackground=undefined;
+            error?reject(error):resolve();
+          };
+          const check=()=>{
+            if(active.cancelled)return finish(new Error('ACP 会话请求已取消'));
+            const reply=readChatReply(text.slice(Math.max(lastToolTextOffset,endTextOffset)),replyId);
+            if(reply&&!reply.pending&&reply.text.trim()&&!pendingTools.size)finish();
+          };
+          const closed=()=>finish(new Error('后台执行连接已中断，已有产物已保留'));
+          const timer=setTimeout(()=>finish(new Error('后台子任务等待超时，已有产物已保留')),Math.max(1,active.deadline-Date.now()));
+          const heartbeat=setInterval(()=>onEvent?.({kind:'progress'}),15000);
+          active.wakeBackground=check;
+          rpc.on('notification',check);rpc.once('closed',closed);check();
+        });
+        active.prompting = false;
+        if (active.steer) await active.steer.catch(()=>{});
+      }
 
       if (!active.cancelled && permissionDenied && (res?.stopReason === 'cancelled' || !text.trim())) {
         throw new Error('本轮操作未获批准，执行已结束');
@@ -639,11 +682,12 @@ export class AcpStdioDriver implements AgentDriver {
       diagnostic('session/prompt', sessionId, res?.usage);
 
       let recovery: (ChatReply & { turn: AcpTurn }) | undefined;
+      let completionState: TurnExecutionResult['completionState'];
       if (replyId) {
         const reply = readChatReply(text.slice(lastToolTextOffset), replyId);
         const canUseReply = !sawTool || (!pendingTools.size && res?.stopReason === 'end_turn');
         if (canUseReply && reply?.incomplete) {
-          throw new Error('本轮尚未完成。' + (reply.text.trim() ? '\n\n' + reply.text.trim() : ''));
+          completionState = reply.needsUser ? 'needs_user' : 'incomplete';
         }
         text = canUseReply
           ? (reply?.text ?? (sawTool ? '' : text.replaceAll(`<duolawork-final:${replyId}>`, '')
@@ -662,7 +706,7 @@ export class AcpStdioDriver implements AgentDriver {
         }
         diagnostic(recovery ? 'reply_recovered' : 'reply_recovery_empty', sessionId, recovery?.turn.usage);
         if (active.cancelled) throw new Error('ACP 会话请求已取消');
-        if (recovery?.incomplete) throw new Error('本轮尚未完成。\n\n' + recovery.text);
+        if (recovery?.incomplete) completionState = recovery.needsUser ? 'needs_user' : 'incomplete';
         if (recovery) text = recovery.text;
       }
       if (input.hasChatDelivery && !input.hasChatDelivery()) {
@@ -676,14 +720,16 @@ export class AcpStdioDriver implements AgentDriver {
       reusable = !tryRecovery;
       const turnId = recovery?.turn.turnId ?? res?.turnId;
       return {
+        ...(completionState ? { completionState } : {}),
         text: text.trim(),
         nativeSessionId: sessionId,
         nativeTurnId: turnId ? String(turnId) : null,
         ...(recovery ? { nativeTurns: 2 } : {}),
         ...(sessionReset ? { sessionReset: true } : {}),
-        providerUsage: recovery ? combineAcpUsage(usage, parseAcpUsage(recovery.turn.usage)) : usage
+        providerUsage: waitingBackground ? emptyUnobservableUsage() : recovery ? combineAcpUsage(usage, parseAcpUsage(recovery.turn.usage)) : usage
       };
     } finally {
+      removeNotifications();
       this.activeClients.delete(input.attemptId);
       rpc.onRequest = undefined;
       if (reusable && !active.cancelled) this.idle.put(this.clientKey(input), client);
@@ -703,14 +749,14 @@ export class AcpStdioDriver implements AgentDriver {
     if (active.steer) return 'queued';
     const pending = active.rpc.call('session/prompt', {
       sessionId: active.sessionId, prompt: [{ type: 'text', text }]
-    }, 75_000);
+    }, Math.max(1000, active.deadline - Date.now() + 5000));
     active.steer = pending;
     try {
       const reply = await pending;
-      return reply?.stopReason === 'cancelled' ? 'stop_unconfirmed' : 'steered';
+      return reply?.stopReason === 'cancelled' ? 'delivery_unconfirmed' : 'steered';
     } catch (error) {
       return /(?:prompt|session|turn).*(?:not active|not running|already|in progress|ended)|no active/i.test((error as Error).message)
-        ? 'queued' : 'stop_unconfirmed';
+        ? 'queued' : 'delivery_unconfirmed';
     } finally {
       if (active.steer === pending) active.steer = undefined;
     }
@@ -721,6 +767,7 @@ export class AcpStdioDriver implements AgentDriver {
     if (!active) return false;
     try {
       active.cancelled = true;
+      active.wakeBackground?.();
       active.rpc.sendRaw({
         jsonrpc: '2.0',
         method: 'session/cancel',

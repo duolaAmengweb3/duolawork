@@ -443,7 +443,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
         .locator('.material-item-title:has-text("连接器改造说明.md")')
         .isVisible()
     );
-    assert.equal(await page.getByRole('button', { name: /绑定工作目录/ }).count(), 1, 'Coding Agent thread shows 绑定工作目录');
+    assert.equal(await page.getByRole('button', { name: '选择工作目录', exact:true }).count(), 1, 'Coding Agent thread shows 绑定工作目录');
 
     // Hold the second document response so the previous editor cannot receive a quick save.
     const original = app.artifacts.getArtifact(threadA.boundArtifactId!)!;
@@ -524,7 +524,7 @@ test('P4-04 & Audit Pitfall #5: Real Browser E2E verifies unified + 新对话, p
     // 6. Click "发回原对话继续改" while viewing the Scheduled Task -> MUST return to Thread B ("每日早晚报选题"), NOT Thread A!
     await page.getByRole('button', { name: '发回原对话继续改' }).click();
     await page.waitForSelector('h1:has-text("每日早晚报选题")');
-    assert.equal(await page.getByRole('button', { name: /绑定工作目录/ }).count(), 0, 'Non-local agent thread hides 绑定工作目录 when unbound');
+    assert.equal(await page.getByRole('button', { name: '选择工作目录', exact:true }).count(), 0, 'Non-local agent thread hides 绑定工作目录 when unbound');
     const prefilled = await page.getByRole('textbox', { name: '给 Gemini2VPS 发消息…' }).inputValue();
     assert.match(prefilled, /第1期/, 'Input prefilled with exact Run #1 artifact reference in origin Thread B');
 

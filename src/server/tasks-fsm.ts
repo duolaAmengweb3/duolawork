@@ -1,3 +1,4 @@
+import { memberExecutionNodeId } from '../shared/types.js';
 import { deliveryLabel } from '../shared/task-progress.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -15,6 +16,7 @@ import type { SpaceStore } from './space.js';
 import type { ThreadEngine } from './threads.js';
 import type { WorktreeManager } from './worktrees.js';
 import { getWorkMateStage, stageWorkMateWorkspaceAsync, workMateFilesNote } from './workmate-workspace.js';
+import { discoverGitWorkspace } from './git-workspace.js';
 import {
   isExcludedClaudeVps,
   type MemberRecord,
@@ -88,6 +90,7 @@ export class TaskEngine {
       maxReviewRounds?: number;
       stepTimeoutMs?: number;
       workspaceRepoPath?: string | null;
+      workspaceHostKey?: string | null;
       integrationTestCommand?: string | null;
       steps?: Array<{
         outcome?: TaskOutcome;
@@ -202,8 +205,9 @@ export class TaskEngine {
       acceptanceCriteria: rawAcceptance,
       maxReviewRounds: input.spec?.maxReviewRounds ?? existing?.spec.maxReviewRounds ?? 3,
       stepTimeoutMs: input.spec?.stepTimeoutMs ?? existing?.spec.stepTimeoutMs ?? 900_000,
+      workspaceHostKey: input.spec?.workspaceHostKey ?? existing?.spec.workspaceHostKey ?? this.db.workspaces.resolve(thread.id).targetHostKey,
       workspaceRepoPath: input.spec?.workspaceRepoPath === undefined
-        ? existing?.spec.workspaceRepoPath ?? this.workMateWorkspace?.(thread.id) ?? this.stageWorkMatePath?.(thread.id) ?? thread.workspacePath ?? null
+        ? existing?.spec.workspaceRepoPath ?? this.db.workspaces.resolve(thread.id).effectivePath ?? null
         : input.spec.workspaceRepoPath,
       integrationTestCommand: input.spec?.integrationTestCommand === undefined ? existing?.spec.integrationTestCommand ?? null : input.spec.integrationTestCommand,
       steps: normalizedSteps
@@ -644,6 +648,8 @@ export class TaskEngine {
     let workerClaimsToken: string | null = null;
     let staging: Awaited<ReturnType<typeof stageWorkMateWorkspaceAsync>> = null;
     let keepStaging = false;
+    let releaseWorkspace = () => {};
+    let leaseRoot: string | null = null;
 
     try {
       step = this.getStep(stepId);
@@ -668,7 +674,18 @@ export class TaskEngine {
       let worktreePath = step.worktreePath;
       let worktreeBranch = step.worktreeBranch;
 
-      if (step.useWorktree && task.spec.workspaceRepoPath) {
+      const workerHost = memberExecutionNodeId(worker) ?? 'local';
+      const taskHost = task.spec.workspaceHostKey ?? 'local';
+      if (task.spec.workspaceRepoPath) {
+        const source = this.db.workspaces.resolve(task.sourceThreadId,worker.id);
+        if (workerHost!==taskHost || source.compatibility==='root_unavailable' || source.compatibility==='host_offline') {
+          this.pauseRunWaitingUser(runId,task,'项目目录与执行电脑不匹配或已不可用，请关联目录后继续任务。');
+          this.db.sqlite.prepare("UPDATE v2_task_steps SET status='pending' WHERE id=?").run(step.id);
+          return;
+        }
+        if (worker.driverKind==='remote-node') cwd=task.spec.workspaceRepoPath;
+      }
+      if (step.useWorktree && task.spec.workspaceRepoPath && workerHost==='local') {
         const wt = await this.worktrees.ensureStepWorktree({
           repoPath: task.spec.workspaceRepoPath,
           runId: run.id,
@@ -685,8 +702,11 @@ export class TaskEngine {
         ? this.stageWorkMatePath?.(task.sourceThreadId) : null;
       const attemptId = 'att_' + randomUUID().slice(0, 12);
       if (stageRoot) {
-        staging = await stageWorkMateWorkspaceAsync(this.db, attemptId, stageRoot, worker.name, undefined,
-          {worktrees:this.worktrees,projectId:this.threads.getThread(task.sourceThreadId)?.projectId});
+        leaseRoot = await discoverGitWorkspace(stageRoot) ?? stageRoot;
+        releaseWorkspace = await this.db.workspaces.leases.enter(leaseRoot,true);
+        staging = await this.db.workspaces.leases.serialize(leaseRoot,()=>stageWorkMateWorkspaceAsync(this.db, attemptId, stageRoot, worker.name, undefined,
+          {worktrees:this.worktrees,projectId:this.threads.getThread(task!.sourceThreadId)?.projectId}));
+        if (!staging) throw new Error('暂时无法准备独立工作区，原项目文件已保留');
         cwd = staging?.cwd ?? stageRoot;
       }
 
@@ -780,6 +800,7 @@ export class TaskEngine {
         member: worker,
         scopeKey: step.isolatedSessionKey,
         cwd,
+        workspace: {kind:task.spec.workspaceRepoPath ? 'bound' : 'scratch',root:task.spec.workspaceRepoPath??undefined,shared:true},
         existingNativeSessionId: staging ? null : step.nativeSessionId ?? this.scopeNativeSession.get(step.isolatedSessionKey) ?? null,
         existingBridgeMeta: this.scopeBridgeMeta.get(step.isolatedSessionKey) ?? null,
         baseArtifactId: run.finalArtifactId,
@@ -835,7 +856,7 @@ export class TaskEngine {
             : submitted.text;
       if (staging && subStatus === 'submitted') {
         try {
-          const published = await staging.publishAsync();
+          const published = await this.db.workspaces.leases.serialize(leaseRoot!,()=>staging!.publishAsync());
           if (published.length) {
             subContent += workMateFilesNote(published);
             this.threads.emit({ type: 'thread.space_updated', threadId: task.sourceThreadId });
@@ -954,7 +975,8 @@ export class TaskEngine {
       if (workerClaimsToken) {
         this.sandbox.revokeToken(workerClaimsToken);
       }
-      if (!keepStaging) await staging?.clearAsync();
+      try { if (!keepStaging) await staging?.clearAsync(); }
+      finally { releaseWorkspace(); }
       this.activeStepRuns.delete(stepId);
     }
   }

@@ -730,7 +730,7 @@ export class CodexAppServerDriver implements AgentDriver {
       return 'steered';
     } catch (error) {
       return /no active turn|turn.*(?:not found|not active|already|mismatch|does not match)|expected turn/i.test((error as Error).message)
-        ? 'queued' : 'stop_unconfirmed';
+        ? 'queued' : 'delivery_unconfirmed';
     }
   }
 

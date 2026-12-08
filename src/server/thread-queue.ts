@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { QueuedThreadMessage, ThreadMessageRecord, ThreadQueueSnapshot } from '../shared/types.js';
 import type { DuolaWorkDatabase } from './db.js';
 import type { ThreadEngine } from './threads.js';
+import type { SteerResult } from './drivers/types.js';
 
 export function threadControlError(statusCode: number, message: string) {
   return Object.assign(new Error(message), { statusCode });
@@ -10,6 +11,7 @@ export function threadControlError(statusCode: number, message: string) {
 export class ThreadQueue {
   private readonly working = new Set<string>();
   private readonly steering = new Set<string>();
+  private readonly automatic = new Set<string>();
   private closed = false;
 
   constructor(private readonly db: DuolaWorkDatabase, private readonly threads: ThreadEngine) {
@@ -21,7 +23,7 @@ export class ThreadQueue {
       UPDATE v2_thread_queue SET status = CASE WHEN EXISTS (
         SELECT 1 FROM v2_thread_messages m WHERE m.thread_id = v2_thread_queue.thread_id
           AND m.client_request_id = 'queue:' || v2_thread_queue.id
-      ) THEN 'consumed' ELSE 'queued' END WHERE status = 'dispatching';
+      ) THEN 'consumed' ELSE 'uncertain' END WHERE status = 'dispatching';
     `);
   }
 
@@ -33,7 +35,7 @@ export class ThreadQueue {
     const row = this.db.sqlite.prepare('SELECT queue_paused_reason FROM v2_threads WHERE id = ?').get(threadId);
     if (!row) throw threadControlError(404, '对话不存在');
     const items = this.db.sqlite.prepare(
-      "SELECT id, body, position, receipt_member_id AS receiptMemberId FROM v2_thread_queue WHERE thread_id = ? AND status = 'queued' ORDER BY position, id"
+      "SELECT id, body, position, receipt_member_id AS receiptMemberId, status FROM v2_thread_queue WHERE thread_id = ? AND status IN ('queued','dispatching','uncertain') ORDER BY position, id"
     ).all(threadId) as unknown as QueuedThreadMessage[];
     return { items, pausedReason: row.queue_paused_reason as string | null };
   }
@@ -52,7 +54,7 @@ export class ThreadQueue {
     return Boolean(this.db.sqlite.prepare("SELECT 1 FROM v2_pending_approvals WHERE thread_id = ? AND status = 'pending' LIMIT 1").get(threadId));
   }
 
-  enqueue(threadId: string, input: { body?: unknown; receiptMemberId?: unknown; clientRequestId?: unknown }) {
+  enqueue(threadId: string, input: { body?: unknown; receiptMemberId?: unknown; clientRequestId?: unknown; autoDeliver?: unknown }) {
     const { items } = this.snapshot(threadId);
     if (this.threads.getThread(threadId)?.status !== 'active') throw threadControlError(409, '对话已归档');
     const key = typeof input.clientRequestId === 'string' ? input.clientRequestId.trim().slice(0, 160) || null : null;
@@ -69,6 +71,10 @@ export class ThreadQueue {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, threadId, (items.at(-1)?.position ?? 0) + 1, body, recipient, key, now, now);
     this.changed(threadId);
+    if (input.autoDeliver === true) {
+      this.automatic.add(id);
+      this.tryAutomatic(threadId);
+    }
     this.kick(threadId);
     return id;
   }
@@ -108,6 +114,10 @@ export class ThreadQueue {
   }
 
   settled(message: ThreadMessageRecord) {
+    if (message.authorKind === 'agent' && message.turnStatus === 'running') {
+      this.tryAutomatic(message.threadId);
+      return;
+    }
     if (this.closed || message.authorKind !== 'agent' || !['completed', 'failed', 'canceled'].includes(message.turnStatus)) return;
     const { items } = this.snapshot(message.threadId);
     if (!items.length && !this.working.has(message.threadId)) return;
@@ -129,25 +139,41 @@ export class ThreadQueue {
     this.steering.add(threadId);
     this.status(id, 'dispatching');
     this.changed(threadId);
-    let result: 'steered' | 'queued' | 'stop_and_send' | 'stop_unconfirmed' = 'stop_and_send';
+    let result: SteerResult = 'stop_and_send';
     try {
       if (stopAndSend) {
         result = await this.threads.stopForWorkMate(threadId, active.id, true) ? 'queued' : 'stop_unconfirmed';
       } else if (!entry.receiptMemberId || entry.receiptMemberId === active.authorId) {
         result = await this.threads.steerActiveTurn(active, entry.body, id);
       }
+    } catch (error) {
+      result = 'delivery_unconfirmed';
+      console.warn('Message delivery confirmation failed', { threadId, queueId: id, error: (error as Error).message });
     } finally {
       this.steering.delete(threadId);
-      this.status(id, result === 'steered' ? 'consumed' : 'queued');
+      this.status(id, result === 'steered' ? 'consumed' : result === 'delivery_unconfirmed' ? 'uncertain' : 'queued');
+      this.db.setSetting('queue.delivery:' + id, { result, updatedAt: new Date().toISOString(), messageId: active.id });
       if (result === 'queued' || result === 'stop_unconfirmed') this.promote(threadId, id);
-      if (result === 'stop_unconfirmed') this.setPause(threadId, 'stop_unconfirmed');
+      if (result === 'delivery_unconfirmed') { this.changed(threadId); this.kick(threadId); }
+      else if (result === 'stop_unconfirmed') this.setPause(threadId, 'stop_unconfirmed');
       else if (result === 'queued' && stopAndSend) this.resume(threadId);
       else {
         this.changed(threadId);
-        if (result === 'queued') this.kick(threadId);
+        this.kick(threadId);
       }
     }
     return result;
+  }
+
+  private tryAutomatic(threadId: string) {
+    queueMicrotask(() => {
+      if (this.closed || this.steering.has(threadId) || this.hasApproval(threadId) || this.threads.isStopping(threadId)) return;
+      const { items, pausedReason } = this.snapshot(threadId);
+      const next = items.find(item=>item.status==='queued');
+      if (!next || next.status !== 'queued' || pausedReason || !this.automatic.has(next.id) || !this.threads.activeTurnMessage(threadId)) return;
+      this.automatic.delete(next.id);
+      void this.steer(threadId, next.id, false).then(() => this.tryAutomatic(threadId));
+    });
   }
 
   private text(value: unknown) {
@@ -157,14 +183,16 @@ export class ThreadQueue {
 
   private item(threadId: string, id: string) {
     const entry = this.snapshot(threadId).items.find(item => item.id === id);
-    if (entry) return entry;
+    if (entry?.status === 'queued') return entry;
+    if (entry) throw threadControlError(409, '消息正在送达，无法撤回');
     if (this.db.sqlite.prepare('SELECT 1 FROM v2_thread_queue WHERE thread_id = ? AND id = ?').get(threadId, id)) {
       throw threadControlError(409, '消息已发出或已取消');
     }
     throw threadControlError(404, '待发消息不存在');
   }
 
-  private status(id: string, status: 'queued' | 'dispatching' | 'consumed' | 'canceled') {
+  private status(id: string, status: 'queued' | 'dispatching' | 'consumed' | 'canceled' | 'uncertain') {
+    if (status !== 'queued') this.automatic.delete(id);
     this.db.sqlite.prepare('UPDATE v2_thread_queue SET status = ?, updated_at = ? WHERE id = ?').run(status, new Date().toISOString(), id);
   }
 
@@ -182,8 +210,9 @@ export class ThreadQueue {
   private kick(threadId: string) {
     queueMicrotask(() => {
       if (!this.ready(threadId)) return;
-      const { items: [next], pausedReason } = this.snapshot(threadId);
-      if (!next || pausedReason) return;
+      const { items, pausedReason } = this.snapshot(threadId);
+      const next = items.find(item=>item.status==='queued');
+      if (!next || next.status !== 'queued' || pausedReason) return;
       this.working.add(threadId);
       this.status(next.id, 'dispatching');
       this.changed(threadId);

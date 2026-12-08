@@ -58,7 +58,7 @@ export class PreviewWorkspace{
   }
   if(name==='preview_act'){
    if(!['click','type','hover','select','drag','upload','press','scroll'].includes(String(args.action)))throw new Error('不支持的预览操作');
-   if(args.action==='upload'){const root=this.db.sqlite.prepare('SELECT workspace_path FROM v2_threads WHERE id=?').get(threadId)?.workspace_path;
+   if(args.action==='upload'){const workspace=this.db.workspaces.resolve(threadId);const root=workspace.effectiveHostKey==='local'?workspace.effectivePath:null;
     if(!root||!Array.isArray(args.files)||!args.files.length||args.files.length>20)throw new Error('请选择项目内的上传文件');for(const file of args.files){if(typeof file!=='string'||!isPathInWorkspace(String(root),file)||(await fs.stat(path.isAbsolute(file)?file:path.resolve(String(root),file))).isFile()!==true)throw new Error('仅可上传项目内的普通文件');}args={...args,files:args.files.map(file=>path.resolve(String(root),String(file)))};}
    const checked=await invoke('inspect',args);if(!['hover','scroll'].includes(String(args.action)))await confirm(checked.url,'执行网页 '+String(args.action)+' 操作：'+String(checked.label??''));
    return invoke('act',{...args,revision:checked.revision,targetStamp:checked.targetStamp});

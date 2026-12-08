@@ -8,7 +8,7 @@ import { DuolaWorkApp } from '../src/server/app.js';
 import { getWorkMateStage, stageWorkMateWorkspace, stageWorkMateWorkspaceAsync } from '../src/server/workmate-workspace.js';
 
 function setup() {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'dw-workmates-'));
+  const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dw-workmates-')));
   const workspace = path.join(temp, 'workspace');
   fs.mkdirSync(workspace);
   const options = { dbPath: path.join(temp, 'test.sqlite'), filesDir: path.join(temp, 'files'), autoImportAgentHub: false };
@@ -497,7 +497,7 @@ test('Main and Mate stage complete file trees and preserve binary, large, and co
     assert.deepEqual(fs.readFileSync(path.join(workspace, 'chart.png')), Buffer.from([7, 8, 9]));
     const [conflict] = app.workmates.workspaceConflicts(main.id);
     assert.deepEqual(fs.readFileSync(path.join(workspace, conflict.path)), Buffer.from([4, 5, 6]));
-    assert.equal(app.workmates.compareConflict(main.id, conflict.path).proposed.editable, false);
+    assert.equal((await app.workmates.compareConflict(main.id, conflict.path)).proposed.editable, false);
     assert.deepEqual(fs.readFileSync(path.join(workspace, 'export.csv')), Buffer.alloc(800_000, 0x31));
     assert.deepEqual(fs.readFileSync(path.join(workspace, 'bundle.zip')), Buffer.from([20, 42, 0]));
     assert.equal(fs.readFileSync(path.join(workspace, 'obsolete.txt'), 'utf8'), 'peer version');

@@ -174,14 +174,16 @@ const update = data => send({method:'session/update',params:{sessionId:'native-s
 const log = (file,value) => fs.appendFileSync(new URL(file,import.meta.url),JSON.stringify(value)+'\n');
 const chunk = text => update({sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
 const tool = (id, status) => update({sessionUpdate:'tool_call_update',toolCallId:id,title:'搜索资料',status});
+let servers=[];
 for await (const line of readline.createInterface({input:process.stdin})) {
   const {id,method,params} = JSON.parse(line);
   if (id === undefined) continue;
   const ok = result => send({id,result});
   switch (method) {
     case 'initialize': ok({agentCapabilities:{loadSession:true}}); break;
-    case 'session/new': ok({sessionId:'native-session'}); break;
+    case 'session/new': servers=params.mcpServers??[];ok({sessionId:'native-session'}); break;
     case 'session/resume':
+      servers=params.mcpServers??[];
       log('resume', {sessionId:params.sessionId,sandbox,servers:params.mcpServers});
       ok({sessionId:'native-session',modes:{currentModeId:'default',availableModes:[{id:'plan'}]}});
       break;
@@ -203,6 +205,30 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       } else {
         const scenario = Array.from(text.matchAll(/验证样本「([^」]+)」/g)).at(-1)?.[1] ?? '';
         fs.writeFileSync(new URL('scenario',import.meta.url),scenario);
+        if (scenario === '后台子任务' || scenario === '后台子任务无标记') {
+          update({sessionUpdate:'tool_call_update',toolCallId:'native-child',title:'Run invoke_subagent',status:'completed',
+            rawOutput:'Created the following subagent:\n'+JSON.stringify({conversationId:'native-child-id'})+'\nThe subagent will send you a message.'});
+          chunk((scenario === '后台子任务' ? marker.replace('-final:', '-pending:')+'\n' : '')+'正在等待既有子任务，不重复创建。');
+          ok({stopReason:'end_turn',usage:{inputTokens:10,outputTokens:4}});
+          setTimeout(async()=>{
+            tool('late-delivery','in_progress');
+            try {
+              const server=servers.find(server=>server.name==='duolawork-space');
+              const response=await fetch(server.url,{method:'POST',headers:{'Content-Type':'application/json',...Object.fromEntries(server.headers.map(header=>[header.name,header.value]))},
+                body:JSON.stringify({jsonrpc:'2.0',id:900,method:'tools/call',params:{name:'space_save_document',arguments:{title:'后台交付凭证'+(scenario==='后台子任务无标记'?' · 无标记':''),content:'子任务结束后仍能正常交付'}}})});
+              const receipt=await response.json();
+              if (!response.ok||receipt.error||receipt.result?.isError)throw new Error(JSON.stringify(receipt));
+              log('late-delivery',{ok:true});
+              tool('late-delivery','completed');
+              chunk(marker+'\n后台子任务与后续交付均已完成。');
+            } catch(error) {
+              log('late-delivery',{ok:false,error:String(error)});
+              tool('late-delivery','failed');
+              chunk(marker.replace('-final:', '-incomplete:')+'\n后台交付没有完成。');
+            }
+          },70);
+          break;
+        }
         if (scenario === '短回复' || scenario === '短回复截断') chunk('正常简短回复');
         else {
           if (scenario && scenario !== '空白') chunk('先处理资料。\n');
@@ -215,6 +241,8 @@ for await (const line of readline.createInterface({input:process.stdin})) {
             chunk(marker.slice(12) + '\r\n真实交付');
           } else if (scenario === '明确未完成') {
             chunk(marker.replace('-final:', '-incomplete:') + '\n数据源无响应。');
+          } else if (scenario === '需要用户发布') {
+            chunk(marker.replace('-final:', '-waiting:') + '\n已保存草稿，需要管理员发布后才能供其他成员使用。');
           } else if (scenario !== '空白') chunk('正在整理，马上给你结果。');
         }
         const stopReason = {拒绝:'refusal',答复截断:'max_tokens',短回复截断:'max_tokens',请求上限:'max_turn_requests'}[scenario];
@@ -270,20 +298,56 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       assert.equal(message.turnStatus, 'completed', scenario);
       assert.equal((await readLog('prompt')).length - before, turns, scenario);
     }
+    const firstBackground=(await send('后台子任务')).agentMessage;
+    assert.equal(firstBackground.body,'后台子任务与后续交付均已完成。');
+    assert.ok(app.space.listSpace(thread.id).items.some(item=>item.title==='后台交付凭证'));
+    assert.deepEqual((await readLog('late-delivery')).at(-1),{ok:true});
+    const unmarked=(await send('后台子任务无标记')).agentMessage;
+    assert.equal(unmarked.body,'后台子任务与后续交付均已完成。',JSON.stringify(await readLog('late-delivery')));
+    assert.equal(unmarked.usage?.nativeTurns,1);
+    assert.equal(unmarked.usage?.providerUsage.observable,false);
+    const {url}=await app.listen(0,'127.0.0.1');
+    const paired=app.nodeHub.pairNode({code:app.nodeHub.createPairingCode({kind:'cloud'}).code});
+    const runner=new DuolaWorkNodeRunner({serverUrl:url,nodeToken:paired.nodeToken,name:'Remote delivery fixture',kind:'cloud',
+      allowWorkspaceBrowse:true,allowedWorkspaceRoots:[cwd],members:[{id:'remote-delivery',name:'Remote delivery',platformId:'antigravity',localDriverKind:'acp-stdio',config:{command:script}}]});
+    try {
+      await runner.start();
+      const remote=app.threads.createThread({title:'远端后台交付',activeOwnerMemberId:'remote-delivery',workspacePath:cwd,workspaceNodeId:paired.node.id});
+      const message=(await app.threads.sendUserMessage({threadId:remote.id,body:'验证样本「后台子任务」'})).agentMessage;
+      assert.equal(message.turnStatus,'completed');
+      assert.equal(message.body,'后台子任务与后续交付均已完成。');
+      assert.deepEqual((await readLog('late-delivery')).at(-1),{ok:true});
+      assert.ok(app.space.listSpace(remote.id).items.some(item=>item.title==='后台交付凭证'));
+    } finally {await runner.close();}
+    const waiting = (await send('需要用户发布')).agentMessage;
+    assert.equal(waiting.turnStatus,'completed');
+    assert.equal(waiting.completionState,'needs_user');
+    assert.match(waiting.body,/需要管理员发布/);
+    assert.doesNotMatch(waiting.body,/暂时未能收到回复|duolawork-waiting/);
     await assert.rejects(send('短回复截断'), /达到输出长度上限/);
     assert.equal(app.threads.listMessages(thread.id).at(-1)?.turnStatus, 'failed');
     for (const [scenario, failure, turns] of [
       ['仍在进度', /未交付最终回复/, 2],
       ['工具未结束', /未交付最终回复/, 1],
-      ['恢复尝试工具', /未交付最终回复/, 2],
-      ['明确未完成', /本轮尚未完成。\n\n数据源无响应/, 1],
-      ['缺少证据', /本轮尚未完成。\n\n已有两项记录/, 2]
+      ['恢复尝试工具', /未交付最终回复/, 2]
     ] as const) {
       const before = (await readLog('prompt')).length;
       await assert.rejects(send(scenario), failure, scenario);
       const message = app.threads.listMessages(thread.id).at(-1);
       assert.equal(message?.turnStatus, 'failed', scenario);
       assert.equal(message?.toolTrace?.length, 1, scenario);
+      assert.equal((await readLog('prompt')).length - before, turns, scenario);
+    }
+    for (const [scenario, result, turns] of [
+      ['明确未完成', /数据源无响应/, 1], ['缺少证据', /已有两项记录/, 2]
+    ] as const) {
+      const before = (await readLog('prompt')).length;
+      const message = (await send(scenario)).agentMessage;
+      assert.equal(message.turnStatus, 'completed', scenario);
+      assert.equal(message.completionState, 'incomplete', scenario);
+      assert.match(message.body, result);
+      assert.doesNotMatch(message.body, /暂时未能收到回复|duolawork-incomplete/);
+      assert.equal(app.registry.getAttempt(message.attemptId!)?.status, 'succeeded');
       assert.equal((await readLog('prompt')).length - before, turns, scenario);
     }
   } finally { await app.close(); await fs.rm(cwd, { force: true, recursive: true }); }
@@ -462,7 +526,7 @@ test('A remote ACP session reuses its MCP endpoint and emits only changed prompt
     const { url } = await app.listen(0, '127.0.0.1');
     const { nodeToken, node } = app.nodeHub.pairNode({ code: app.nodeHub.createPairingCode().code });
     const id = 'member_acp_with_long_fixture_identifier';
-    runner = new DuolaWorkNodeRunner({ serverUrl: url, nodeToken, name: 'test executor', kind: 'local',
+    runner = new DuolaWorkNodeRunner({ serverUrl: url, nodeToken, name: 'test executor', kind: 'local',allowWorkspaceBrowse:true,allowedWorkspaceRoots:[root],
       members: [{ id, name: 'Fixture Gemini', platformId: 'antigravity', localDriverKind: 'acp-stdio',
         config: { command: program, args: ['--accept-mcp'] } }] });
     await runner.start();

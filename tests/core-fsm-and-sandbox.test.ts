@@ -801,8 +801,9 @@ test('DW2-11: Frontend & prototype have 0 native <select>/<details>/<datalist>, 
     let totalGzipBytes = 0;
     for (const f of jsFiles) {
       const raw = fs.readFileSync(path.join(assetsDir, f));
-      if (/^(xterm|terminal-vendor)-/.test(f)) {
-        assert.ok(!html.includes(f), 'Terminal chunks must load only on demand');
+      if (/^(xterm|terminal-vendor|TurnActivityOrb|WorkspaceDirectoryDialog)-/.test(f)) {
+        assert.ok(!html.includes(f), 'Optional workspace, animation and terminal chunks must load only on demand');
+        if (f.startsWith('WorkspaceDirectoryDialog-')) assert.ok(zlib.gzipSync(raw).length < 10 * 1024, 'Workspace picker stays below 10 KiB');
       } else totalGzipBytes += zlib.gzipSync(raw).length;
     }
     assert.ok(

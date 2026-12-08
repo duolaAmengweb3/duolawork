@@ -50,6 +50,7 @@ export function ensureWorkspaceProject(db: DuolaWorkDatabase, root: string): Pro
   const id = 'project_' + randomUUID();
   db.sqlite.prepare('INSERT INTO v2_projects(id,title,workspace_root,created_at,updated_at) VALUES(?,?,?,?,?)')
     .run(id, (normalized.includes('\\') ? path.win32 : path).basename(normalized) || normalized, normalized, now, now);
+  if (db.workspaces) db.workspaces.setProjectRoot(id, 'local', normalized);
   return getProject(db, id)!;
 }
 

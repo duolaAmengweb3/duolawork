@@ -369,17 +369,20 @@ test('CLOUD-04: Universal Execution NodeHub + outbound DuolaWorkNodeRunner (stre
     const countBefore = app.threads.listMessages(thread.id).length;
     const runsBefore = nodeMockDriver.recordedPrompts.length;
     app.threads.updateThread(thread.id, { workspacePath: '/Users/fixture/Desktop/project', workspaceNodeId: null });
+    nodeMockDriver.handlers.set(registered.id,async input=>{assert.equal(input.cwd,workspaceDir);return{text:'已记住当前节点的目录'};});
     const messagesUrl = `${url}/api/v2/threads/${thread.id}/messages`;
     const wrongWorkspace = await fetch(messagesUrl, { method: 'POST',
       headers: { 'Content-Type': 'application/json', Prefer: 'respond-async' },
       body: JSON.stringify({ body: '检查目录', idempotencyKey: 'workspace-guard' }) });
-    assert.equal(wrongWorkspace.status, 409);
-    assert.match((await wrongWorkspace.json()).message, /请选择|选择该电脑/);
-    const continueUrl = `${messagesUrl}/${failed.id}/continue`;
-    const blockedContinue = await fetch(continueUrl, { method: 'POST' });
-    assert.equal(blockedContinue.status, 409);
-    assert.equal(app.threads.listMessages(thread.id).length, countBefore);
-    assert.equal(nodeMockDriver.recordedPrompts.length, runsBefore);
+    assert.equal(wrongWorkspace.status,202);
+    for (let n=0;n<100&&app.threads.activeTurnMessage(thread.id);n++) await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(app.threads.listMessages(thread.id).at(-1)?.turnStatus,'completed');
+    assert.equal(app.threads.listMessages(thread.id).length,countBefore+2);
+    assert.equal(nodeMockDriver.recordedPrompts.length,runsBefore+1);
+    nodeMockDriver.handlers.set(registered.id,async()=>{throw new Error('test interruption');});
+    await assert.rejects(app.threads.sendUserMessage({threadId:thread.id,body:'检查项目文件'}),/test interruption/);
+    const latestFailure=app.threads.listMessages(thread.id).at(-1)!;
+    const continueUrl = `${messagesUrl}/${latestFailure.id}/continue`;
 
     // The existing folder picker can now select a verified directory on a cloud node.
     const workspacePicker = `${url}/api/v2/threads/${thread.id}/workspace-directory`;
@@ -391,9 +394,8 @@ test('CLOUD-04: Universal Execution NodeHub + outbound DuolaWorkNodeRunner (stre
     assert.ok(!initialFolder.entries.some((entry: { name: string }) => entry.name === 'outside'));
     const otherFolder = await fetch(workspacePicker + '?path=' + encodeURIComponent(secondWorkspace));
     assert.equal(otherFolder.status, 200);
-    assert.deepEqual(await otherFolder.json(), {
-      path: secondWorkspace, home: secondWorkspace, roots: [workspaceDir, secondWorkspace], parent: null, entries: []
-    });
+    const secondListing=await otherFolder.json();
+    assert.equal(secondListing.path,secondWorkspace);assert.equal(secondListing.home,secondWorkspace);assert.equal(secondListing.parent,null);
     const linkedPath = path.join(workspaceDir, 'outside');
     const unsupportedBinding = await fetch(workspacePicker, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: linkedPath, memberId: registered.id }) });

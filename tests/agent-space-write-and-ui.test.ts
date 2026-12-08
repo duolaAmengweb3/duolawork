@@ -272,7 +272,7 @@ test('SPACE-AGENT-03: Remote ExecutionNodeRunner hydrates localPath and transfer
         kind: 'cloud',
         platform: 'linux'
       })
-    }).then((r) => r.json() as Promise<{ nodeToken: string }>);
+    }).then((r) => r.json() as Promise<{ nodeToken: string; node:{id:string} }>);
 
     const uploads: string[] = [];
     app.setExternalMcpCaller(async (tool, payload) => {
@@ -314,6 +314,7 @@ test('SPACE-AGENT-03: Remote ExecutionNodeRunner hydrates localPath and transfer
       nodeToken: paired.nodeToken,
       name: 'VPS-Test-Node',
       kind: 'cloud',
+      allowWorkspaceBrowse:true,allowedWorkspaceRoots:[tmpDir],
       outboxPath: path.join(tmpDir, 'outbox.json'),
       mockDriver: nodeMock,
       members: [
@@ -329,7 +330,7 @@ test('SPACE-AGENT-03: Remote ExecutionNodeRunner hydrates localPath and transfer
     await runner.start();
 
     const thread = app.threads.createThread({
-      title: '远端节点写空间测试', workspacePath:tmpDir,
+      title: '远端节点写空间测试', workspacePath:tmpDir, workspaceNodeId:paired.node.id,
       activeOwnerMemberId: 'mem_remote_space'
     });
     const out = await app.threads.sendUserMessage({

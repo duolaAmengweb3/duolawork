@@ -1,3 +1,4 @@
+import { workspaceScope, workspaceScopeSuffix } from './workspace-service.js';
 import { THREAD_ORCHESTRATION_NAMES, type ThreadTools } from './thread-tools.js';
 import {DEBUG_TOOL_NAMES,type DebugTools} from './debug-tools.js';
 import { actionBlocks } from './action-blocks.js';
@@ -47,6 +48,7 @@ import {
   type ClarificationQuestionItem,
   type HandoffNoticeMeta,
   type MessageRelayKind,
+  type MemberRecord,
   type MessageRelayMeta,
   type PermissionMode,
   type PlanProposal,
@@ -172,6 +174,7 @@ function pendingOwnerSwitch(messages: ThreadMessageRecord[], targetMemberId: str
 }
 
 export class ThreadEngine {
+  private get workspaceLeases() { return this.db.workspaces.leases; }
   public readonly queue: ThreadQueue;
   public readonly approvals: TurnApprovals;
   private readonly listeners = new Set<ServerEventListener>();
@@ -184,6 +187,7 @@ export class ThreadEngine {
   public threadTools?:ThreadTools;
   public preview?: PreviewWorkspace;
   public development?: DevelopmentTools;
+  public probeWorkspace?: (member: MemberRecord, directory: string) => Promise<boolean>;
   public onWorkspaceCreated?: (thread: ThreadRecord) => void;
   private readonly inflightClientRequests = new Map<
     string,
@@ -305,7 +309,7 @@ export class ThreadEngine {
           .run(
             threadId,
             input.projectId && input.projectId !== 'default' ? input.projectId
-              : input.workspacePath ? ensureWorkspaceProject(this.db, input.workspacePath).id : 'default',
+              : input.workspacePath && !input.workspaceNodeId ? ensureWorkspaceProject(this.db, input.workspacePath).id : 'default',
             input.workspacePath ?? null,
             input.title.trim() || '新对话',
             member.id,
@@ -341,6 +345,10 @@ export class ThreadEngine {
           .run(art.id, threadId);
       }
 
+      if (input.workspacePath) this.db.workspaces.set(threadId, input.workspaceNodeId ?? 'local', 'bound', input.workspacePath, {
+        workspaceStrategy: input.workspaceStrategy, worktreePath: input.worktreePath,
+        branchName: input.branchName, baseRef: input.baseRef
+      });
       const created = this.getThread(threadId)!;
       const model=getProject(this.db,created.projectId)?.defaultModel;
       if(model)this.db.setSetting('inference:'+JSON.stringify([threadId,created.activeOwnerMemberId]),model);
@@ -358,7 +366,11 @@ export class ThreadEngine {
     branch?: string; startFromOrigin?: boolean;
   }) {
     const project = input.projectId ? getProject(this.db, input.projectId) : null;
-    const workspacePath = input.workspacePath ?? project?.workspaceRoot ?? null;
+    const owner = this.db.getMember(input.activeOwnerMemberId);
+    const host = owner ? memberExecutionNodeId(owner) ?? 'local' : 'local';
+    const workspacePath = input.workspacePath ?? (project ? this.db.workspaces.projectRoot(project.id, host) : null) ?? null;
+    input = { ...input, workspaceNodeId: workspacePath && host !== 'local' ? host : null };
+
     const strategy = input.workspaceStrategy ?? (project?.defaultEnvMode === 'worktree' ? 'worktree' : 'root');
     if (!this.db.getMember(input.activeOwnerMemberId) || isExcludedClaudeVps(this.db.getMember(input.activeOwnerMemberId)!)) {
       throw threadControlError(400, '请选择可用的成员');
@@ -404,6 +416,7 @@ export class ThreadEngine {
     if (this.activeTurnMessage(threadId) || this.getThread(threadId)?.workspacePath !== original.workspacePath) throw threadControlError(409, '对话状态已变化，请刷新后重试');
     this.db.sqlite.prepare("UPDATE v2_threads SET workspace_path=?,worktree_path=?,workspace_strategy='existing_worktree',branch_name=?,base_ref=?,updated_at=? WHERE id=?")
       .run(selected.path,selected.path,selected.branch,selected.head,new Date().toISOString(),threadId);
+    this.db.workspaces.set(threadId,'local','bound',selected.path,{workspaceStrategy:'existing_worktree',worktreePath:selected.path,branchName:selected.branch,baseRef:selected.head});
     const thread=this.getThread(threadId)!;
     this.emit({type:'thread.updated',threadId,payload:thread});
     return {thread};
@@ -459,6 +472,7 @@ export class ThreadEngine {
     this.db.sqlite.prepare(`UPDATE v2_threads SET workspace_path=?, worktree_path=?, workspace_strategy='worktree',
       branch_name=?, base_ref=?, updated_at=? WHERE id=?`).run(result.worktreePath, result.worktreePath,
         result.branchName, result.baseRef, new Date().toISOString(), threadId);
+    this.db.workspaces.set(threadId,'local','bound',result.worktreePath,{workspaceStrategy:'worktree',worktreePath:result.worktreePath,branchName:result.branchName,baseRef:result.baseRef});
     const thread = this.getThread(threadId)!;
     this.onWorkspaceCreated?.(thread);
     this.emit({ type: 'thread.updated', threadId, payload: thread });
@@ -474,8 +488,7 @@ export class ThreadEngine {
       throw threadControlError(400, '请选择已完成的对话消息');
     }
     const fork = this.db.inTransaction(() => {
-      const workspace = this.getThread(String(this.db.sqlite.prepare('SELECT main_thread_id FROM v2_workmates WHERE thread_id = ?')
-        .get(threadId)?.main_thread_id ?? threadId)) ?? original;
+      const workspace = original;
       const created = this.createThread({
         title: input.title?.trim() || original.title + ' · 分支',
         projectId: original.projectId, workspacePath: workspace.workspacePath, workspaceNodeId: workspace.workspaceNodeId,
@@ -540,7 +553,15 @@ export class ThreadEngine {
     const row = this.db.sqlite
       .prepare(`SELECT * FROM v2_threads WHERE id = ?`)
       .get(id) as Record<string, unknown> | undefined;
-    return row ? mapThreadRow(row) : null;
+    return row ? this.db.workspaces.project(mapThreadRow(row)) : null;
+  }
+
+  public executionThread(threadId: string): ThreadRecord | null {
+    const thread=this.getThread(threadId);
+    if (!thread || thread.workspaceNodeId) return thread;
+    const active=this.activeTurnMessage(threadId);
+    const stage=active?.attemptId ? getWorkMateStage(this.db,active.attemptId) : null;
+    return stage ? {...thread,workspacePath:stage.cwd} : thread;
   }
 
   public listThreads(): ThreadRecord[] {
@@ -552,7 +573,7 @@ export class ThreadEngine {
          ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC, updated_at DESC`
       )
       .all() as Record<string, unknown>[];
-    return rows.map(mapThreadRow);
+    return rows.map(row => this.db.workspaces.project(mapThreadRow(row)));
   }
 
   public listMessages(threadId: string, range?: { fromSeq?: number; toSeq?: number }): ThreadMessageRecord[] {
@@ -718,6 +739,7 @@ export class ThreadEngine {
       });
     }
 
+    this.db.workspaces.refreshFamily(threadId);
     const updated = this.getThread(threadId)!;
     this.emit({ type: 'thread.owner_switched', threadId, payload: updated });
     return updated;
@@ -772,8 +794,7 @@ export class ThreadEngine {
     const nextStatus =
       patch.status === 'active' || patch.status === 'archived' ? patch.status : existing.status;
     const now = new Date().toISOString();
-    const projectId = patch.projectId ?? (patch.workspacePath !== undefined
-      ? nextWorkspace ? ensureWorkspaceProject(this.db, nextWorkspace).id : 'default' : existing.projectId);
+    const projectId = patch.projectId ?? existing.projectId;
     const nextPinnedAt =
       patch.pinned === undefined
         ? existing.pinnedAt
@@ -798,8 +819,13 @@ export class ThreadEngine {
       throw err;
     }
 
+    if (patch.workspacePath !== undefined || patch.workspaceNodeId !== undefined) {
+      const member = this.db.getMember(existing.activeOwnerMemberId)!;
+      this.db.workspaces.set(threadId, patch.workspaceNodeId !== undefined ? nextWorkspaceNodeId ?? 'local' : memberExecutionNodeId(member) ?? 'local',
+        nextWorkspace ? 'bound' : 'unbound', nextWorkspace);
+    }
     const updated = this.getThread(threadId)!;
-    this.emit({ type: 'thread.updated', threadId, payload: updated });
+    this.emit({ type: 'thread.updated' , threadId, payload: updated });
     return updated;
   }
 
@@ -957,6 +983,8 @@ export class ThreadEngine {
     const attempt = message.attemptId ? this.registry.getAttempt(message.attemptId) : null;
     const member = attempt && this.db.getMember(attempt.memberId);
     if (!attempt || !member) return 'queued';
+    // Image attachments need their node-local bytes hydrated by the next dispatch.
+    if (/!\[[^\]]*\]\([^)]*\/api\/v2\/chat-images\//.test(body)) return 'queued';
     const driver = this.registry.getDriver(member.driverKind);
     if (!driver.steerTurn) return 'stop_and_send';
     const result = await driver.steerTurn(member, attempt, body, key);
@@ -1176,8 +1204,11 @@ export class ThreadEngine {
     if (!cleanBody) throw new Error('消息内容不能为空');
     const observing = input.workMate === 'observe';
     const revising = input.workMate === 'rework';
-    const workspace = observing || revising ? undefined
-      : thread.workspacePath ? thread : this.workMateWorkspace?.(thread.id);
+    const resolvedWorkspace = this.db.workspaces.resolve(thread.id, targetMember.id);
+    const workspace = observing ? undefined : {
+      workspacePath: resolvedWorkspace.effectivePath, workspaceNodeId: resolvedWorkspace.effectiveNodeId
+    };
+    let nativeWorkspaceScope = workspaceScope(resolvedWorkspace.targetHostKey, workspace?.workspacePath ?? null);
 
     let reusedUserMsg: ThreadMessageRecord | null = null;
     let reusedAgentMsg: ThreadMessageRecord | null = null;
@@ -1261,21 +1292,6 @@ export class ThreadEngine {
       }
     }
 
-    if (workspace?.workspacePath && canSelectWorkspaceDirectory(targetMember)) {
-      const workspaceNodeId = workspace.workspaceNodeId ?? null;
-      const nodeId = memberExecutionNodeId(targetMember);
-      if (targetMember.driverKind === 'remote-node') {
-        if (!nodeId || workspaceNodeId !== nodeId) {
-          throw threadControlError(409, `当前工作目录不在「${targetMember.name}」的执行电脑上。请通过会话顶部选择该电脑上的项目目录，或切回工作目录所属的 Agent。`);
-        }
-      } else if (workspaceNodeId) {
-        const node = this.db.sqlite.prepare('SELECT kind FROM v2_nodes WHERE id = ?').get(workspaceNodeId);
-        // Desktop versions could tag a directory selected on this Mac with the companion node ID.
-        if (node?.kind !== 'local' || !fs.existsSync(workspace.workspacePath)) {
-          throw threadControlError(409, '当前工作目录在另一台电脑上。请通过会话顶部选择本机项目目录，或切回工作目录所属的 Agent。');
-        }
-      }
-    }
 
     if (reusedAgentMsg) {
       this.db.sqlite.prepare(
@@ -1394,7 +1410,14 @@ export class ThreadEngine {
     let proposedPlan: PlanProposal | null = null;
     let staging: Awaited<ReturnType<typeof stageWorkMateWorkspaceAsync>> = null;
     let keepStaging = false;
+    let releaseWorkspace = () => {};
     try {
+      if (workspace?.workspacePath && this.probeWorkspace && !await this.probeWorkspace(targetMember,workspace.workspacePath).catch(()=>false)) {
+        workspace.workspacePath=null;
+        resolvedWorkspace.effectivePath=null;
+        resolvedWorkspace.compatibility='root_unavailable';
+        nativeWorkspaceScope=workspaceScope(resolvedWorkspace.targetHostKey,null);
+      }
       await Promise.resolve();
 
       const beforeDispatchMsg = this.getMessage(placeholderAgentMsg.id);
@@ -1421,7 +1444,7 @@ export class ThreadEngine {
       const pendingSwitchNotice = pendingOwnerSwitch(priorMessages, targetMember.id);
 
       const protocolVersion = this.getProtocolVersion();
-      const cursor = this.handoff.getCursor(thread.id, targetMember.id);
+      const cursor = this.handoff.getCursor(thread.id, targetMember.id, nativeWorkspaceScope);
       const existingBridgeMeta = cursor?.bridgeMeta ?? null;
       const workspacePath = workspace?.workspacePath ?? null;
       const workspaceNodeId = workspace?.workspaceNodeId ?? null;
@@ -1451,11 +1474,16 @@ export class ThreadEngine {
         full || needsProtocolSync || Boolean(pendingSwitchNotice) || previousState?.[key] !== stateSignatures[key];
 
       const remoteRevision = revising && targetMember.driverKind === 'remote-bridge';
-      const stagedRoot = !readOnly && !observing && (remoteRevision || ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(targetMember.driverKind))
-        ? this.stageWorkMatePath?.(thread.id, { force: revising }) : null;
+      const sharedWorkspace = Boolean(workspacePath && this.db.workspaces.shared(thread.id,workspacePath,resolvedWorkspace.targetHostKey!));
+      const stagedRoot = !readOnly && !observing && workspaceNodeId===null && workspacePath &&
+        (remoteRevision || sharedWorkspace || revising) ? workspacePath : null;
+      if (!readOnly && !observing && workspacePath && !workspaceNodeId) {
+        releaseWorkspace = await this.workspaceLeases.enter(await discoverGitWorkspace(workspacePath) ?? workspacePath,Boolean(stagedRoot));
+      }
       if (stagedRoot) {
-        staging = await stageWorkMateWorkspaceAsync(this.db, attemptId, stagedRoot, thread.title, undefined,
-          {worktrees:this.worktrees,projectId:thread.projectId});
+        staging = await this.workspaceLeases.serialize(await discoverGitWorkspace(stagedRoot) ?? stagedRoot,()=>stageWorkMateWorkspaceAsync(this.db,attemptId,stagedRoot,thread.title,undefined,
+          {worktrees:this.worktrees,projectId:thread.projectId}));
+        if (!staging) throw new Error('项目副本超过当前处理容量，请缩小选定的工作目录后继续；原文件已保留');
       }
       const afterStageMsg = this.getMessage(placeholderAgentMsg.id);
       if (afterStageMsg?.turnStatus === 'canceled') {
@@ -1470,6 +1498,7 @@ export class ThreadEngine {
         observing || revising ? null : this.handoff.buildPromptWithBoundedHandoff({
           threadId: thread.id,
           targetMemberId: targetMember.id,
+          workspaceScopeKey: nativeWorkspaceScope,
           fromMemberId: pendingSwitchNotice?.handoffMeta?.fromMemberId ?? null,
           currentUserSeq: userMsg.seq,
           currentUserBody: input.continuationContext || cleanBody,
@@ -1483,6 +1512,8 @@ export class ThreadEngine {
         });
 
       const protocolBrief = [
+        ...(['host_unconfigured', 'root_unavailable'].includes(resolvedWorkspace.compatibility)
+          ? ['当前执行空间尚未关联项目文件。可继续讨论；涉及原项目的读取或修改时先确认文件确实存在，通过工作区选择关联项目后再操作。'] : []),
         `<duolawork_v2_protocol version="${protocolVersion}">`,
         'DuolaWork 当前对话由你承接。按 <context_handoff> 续接。',
         '资料优先用空间工具；标签兜底：duolawork_folder(path)、duolawork_file(name,folder,encoding)、duolawork_artifact(title,folder)、duolawork_link(title,url,folder)。图片用 chat_attach_image。',
@@ -1625,11 +1656,12 @@ export class ThreadEngine {
         targetId: placeholderAgentMsg.id,
         threadId: thread.id,
         member: targetMember,
-        scopeKey: `thread:${thread.id}:${targetMember.id}`,
+        scopeKey: `thread:${thread.id}:${targetMember.id}:${workspaceScopeSuffix(nativeWorkspaceScope)}`,
         cwd: staging?.cwd ?? cwd,
-        existingNativeSessionId: observing || revising || staging || workspaceChanged
+        workspace: {kind:workspacePath ? 'bound' : 'scratch',root:workspacePath??undefined,shared:sharedWorkspace},
+        existingNativeSessionId: observing || revising || staging || sharedWorkspace || workspaceChanged
           ? null : cursor?.nativeSessionId ?? null,
-        existingBridgeMeta: observing || revising || staging ? null : existingBridgeMeta,
+        existingBridgeMeta: observing || revising || staging || sharedWorkspace ? null : existingBridgeMeta,
         readOnly: observing || readOnly,
         workspaceOnly: revising,
         baseArtifactId: pinnedArtifactId,
@@ -1798,14 +1830,21 @@ export class ThreadEngine {
         if(proposedPlan)cleanedBody=planMarkdown(proposedPlan);
       }
       if (remoteRevision) cleanedBody = this.applyRemoteRevision(cleanedBody, staging, targetMember.name);
-      let published: ReturnType<NonNullable<typeof staging>['publish']> = [];
+      let published: Array<{path:string;conflict:boolean;removed?:boolean;deletionConflict?:boolean}> = [];
       if (staging && this.getMessage(placeholderAgentMsg.id)?.turnStatus !== 'canceled') {
         try {
-          published = await staging.publishAsync();
+          published = await this.workspaceLeases.serialize(await discoverGitWorkspace(staging.root) ?? staging.root,()=>staging!.publishAsync());
         } catch (error) {
           keepStaging = true;
           staging.markFailed();
           throw new Error('共享文件发布失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message);
+        }
+      }
+      if (result.publishedFiles?.length) {
+        published.push(...result.publishedFiles);
+        for (const file of result.publishedFiles.filter(file=>file.conflict || file.deletionConflict)) {
+          this.db.sqlite.prepare(`INSERT OR IGNORE INTO v2_workmate_conflicts(workspace,path,original_path,created_at)
+            VALUES(?,?,?,?)`).run(JSON.stringify([workspaceNodeId,workspacePath]),file.path,file.originalPath ?? file.path,new Date().toISOString());
         }
       }
       if (published.length) {
@@ -1817,7 +1856,7 @@ export class ThreadEngine {
       this.db.sqlite
         .prepare(
           `UPDATE v2_thread_messages
-           SET body = ?, turn_status = 'completed', usage_json = ?, tool_trace_json = ?, updated_at = ?, plan_json = ?,
+           SET body = ?, turn_status = 'completed', usage_json = ?, tool_trace_json = ?, updated_at = ?, plan_json = ?, completion_state = ?,
                inline_actions_applied = CASE WHEN ? THEN 1 ELSE inline_actions_applied END
            WHERE id = ? AND turn_status != 'canceled'`
         )
@@ -1827,6 +1866,7 @@ export class ThreadEngine {
           settledToolTrace.length > 0 ? JSON.stringify(settledToolTrace) : null,
           now,
           proposedPlan ? JSON.stringify(proposedPlan) : null,
+          result.completionState ?? null,
           Number(observing || revising),
           placeholderAgentMsg.id
         );
@@ -1847,7 +1887,8 @@ export class ThreadEngine {
           { ...(result.bridgeMeta ?? existingBridgeMeta), duolaworkPromptState: stateSignatures,
             duolaworkWorkspace: workspacePath, duolaworkWorkspaceNodeId: workspaceNodeId },
           deliveredRevisionsPatch,
-          protocolVersion
+          protocolVersion,
+          nativeWorkspaceScope
         );
 
         const deliveredReason: HandoffNoticeMeta['reason'] =
@@ -1968,6 +2009,7 @@ export class ThreadEngine {
       }
       throw err;
     } finally {
+      releaseWorkspace();
       if (!keepStaging) await staging?.clearAsync();
       if (live && this.liveTurns.get(placeholderAgentMsg.id) === live) this.liveTurns.delete(placeholderAgentMsg.id);
       if (claims) this.sandbox.revokeToken(claims.token);
@@ -2111,14 +2153,28 @@ export class ThreadEngine {
       }
 
       const now = new Date().toISOString();
+      const recoveredFiles = Array.isArray(parsedBridgeMeta?.duolaworkPublishedFiles)
+        ? parsedBridgeMeta.duolaworkPublishedFiles as NonNullable<import('./drivers/types.js').TurnExecutionResult['publishedFiles']> : [];
+      if (recoveredFiles.length) {
+        stagedNote += workMateFilesNote(recoveredFiles);
+        if (typeof parsedBridgeMeta?.duolaworkWorkspace === 'string' && typeof parsedBridgeMeta?.duolaworkWorkspaceNodeId === 'string') {
+          for (const file of recoveredFiles.filter(file=>file.conflict || file.deletionConflict)) {
+            this.db.sqlite.prepare(`INSERT OR IGNORE INTO v2_workmate_conflicts(workspace,path,original_path,created_at)
+              VALUES(?,?,?,?)`).run(JSON.stringify([parsedBridgeMeta.duolaworkWorkspaceNodeId,parsedBridgeMeta.duolaworkWorkspace]),
+                file.path,file.originalPath??file.path,now);
+          }
+        }
+      }
       this.db.sqlite
         .prepare(
           `UPDATE v2_thread_messages
-           SET body = ?, turn_status = 'completed', usage_json = ?, updated_at = ?,
+           SET body = ?, turn_status = 'completed', usage_json = ?, updated_at = ?, completion_state = ?,
                inline_actions_applied = CASE WHEN ? THEN 1 ELSE inline_actions_applied END
            WHERE id = ?`
         )
-        .run(cleanText + stagedNote, String(r.usage_json), now, Number(r.workmate_kind === 'rework'), msgId);
+        .run(cleanText + stagedNote, String(r.usage_json), now,
+          ['incomplete','needs_user'].includes(String(parsedBridgeMeta?.duolaworkCompletionState)) ? String(parsedBridgeMeta?.duolaworkCompletionState) : null,
+          Number(r.workmate_kind === 'rework'), msgId);
 
       const reconciledMsg = this.getMessage(msgId)!;
       if (staging || r.workmate_kind === 'rework') {
@@ -2127,7 +2183,9 @@ export class ThreadEngine {
         updated.push(reconciledMsg);
         continue;
       }
-      if ((this.handoff.getCursor(threadId, memberId)?.lastSeenSeq ?? 0) > seqNum) {
+      const recoveredScope = typeof parsedBridgeMeta?.duolaworkWorkspaceScope === 'string'
+        ? parsedBridgeMeta.duolaworkWorkspaceScope : undefined;
+      if ((this.handoff.getCursor(threadId, memberId,recoveredScope)?.lastSeenSeq ?? 0) > seqNum) {
         // A newer turn already established the native session and its handoff cursor.
         this.emit({ type: 'thread.message_updated', threadId, payload: reconciledMsg });
         updated.push(reconciledMsg);
@@ -2149,7 +2207,8 @@ export class ThreadEngine {
         r.native_session_id ? String(r.native_session_id) : null,
         parsedBridgeMeta,
         deliveredRevisionsPatch,
-        this.getProtocolVersion()
+        this.getProtocolVersion(),
+        recoveredScope
       );
       const pendingNotice = pendingOwnerSwitch(threadMsgs, memberId);
       if (pendingNotice?.handoffMeta) {
@@ -3345,6 +3404,7 @@ function mapMessageRow(row: Record<string, unknown>): ThreadMessageRecord {
       ? (JSON.parse(String(row.task_card_json)) as ThreadMessageRecord['taskCard'])
       : null,
     turnStatus: row.turn_status as ThreadMessageRecord['turnStatus'],
+    ...(row.completion_state === 'incomplete' || row.completion_state === 'needs_user' ? { completionState: row.completion_state } : {}),
     usage: row.usage_json ? (JSON.parse(String(row.usage_json)) as ThreeTierUsage) : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at)

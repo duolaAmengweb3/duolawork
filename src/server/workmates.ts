@@ -8,6 +8,8 @@ import { supportsAcpObservation, supportsAcpRework } from './drivers/acp-driver.
 import { redactSecrets } from './drivers/types.js';
 import { remoteObservationConfig } from './drivers/remote-observation.js';
 import type { ThreadEngine } from './threads.js';
+import type { ExecutionNodeHub } from './node-hub.js';
+import { discoverGitWorkspace } from './git-workspace.js';
 import { describeWorkMateFile, getWorkMateStage, listWorkMateConflicts, listWorkMateFileChanges, listWorkMateFiles, readWorkMateFile, recordWorkMateFileChange, resolveWorkMateConflict, writeWorkMateFile } from './workmate-workspace.js';
 
 type FlowRow = {
@@ -62,7 +64,8 @@ export class WorkMateEngine {
     private readonly db: DuolaWorkDatabase,
     private readonly threads: ThreadEngine,
     private readonly space: SpaceStore,
-    private readonly tasks: TaskEngine
+    private readonly tasks: TaskEngine,
+    private readonly nodes?: ExecutionNodeHub
   ) {}
 
   public close() {
@@ -81,47 +84,19 @@ export class WorkMateEngine {
   }
 
   public workspacePath(threadId: string) {
-    const selected = this.threads.getThread(threadId);
-    if (selected?.worktreePath) return selected.workspacePath;
-    return this.threads.getThread(this.mainThreadId(threadId))?.workspacePath ?? null;
+    const workspace = this.db.workspaces.resolve(threadId);
+    return workspace.effectiveHostKey === 'local' ? workspace.effectivePath : null;
+  }
+
+  public resolveWorkspace(threadId: string) {
+    return this.db.workspaces.resolve(threadId);
   }
 
   public stagingWorkspacePath(threadId: string, opts?: { force?: boolean }): string | null {
-    const workspace = this.workspacePath(threadId);
-    if (!workspace) return null;
-    if (opts?.force || this.membership(threadId)) return workspace;
-
-    const family = this.familyThreadIds(threadId);
-    const placeholders = family.map(() => '?').join(',');
-    const hasActiveCustomMate = this.db.sqlite.prepare(
-      `SELECT 1 FROM v2_workmates w JOIN v2_threads t ON t.id = w.thread_id
-       WHERE w.main_thread_id = ? AND w.is_default = 0 AND t.status = 'active' LIMIT 1`
-    ).get(threadId);
-    if (hasActiveCustomMate) return workspace;
-
-    const hasMateMessages = this.db.sqlite.prepare(
-      `SELECT 1 FROM v2_workmates w JOIN v2_thread_messages m ON m.thread_id = w.thread_id
-       WHERE w.main_thread_id = ? LIMIT 1`
-    ).get(threadId);
-    if (hasMateMessages) return workspace;
-
-    const hasFlows = this.db.sqlite.prepare(
-      `SELECT 1 FROM v2_workmate_flows
-       WHERE source_thread_id IN (${placeholders}) OR target_thread_id IN (${placeholders}) LIMIT 1`
-    ).get(...family, ...family);
-    if (hasFlows) return workspace;
-
-    const hasWatches = this.db.sqlite.prepare(
-      `SELECT 1 FROM v2_workmate_watches
-       WHERE status = 'active' AND (observer_thread_id IN (${placeholders}) OR target_thread_id IN (${placeholders})) LIMIT 1`
-    ).get(...family, ...family);
-    if (hasWatches) return workspace;
-
-    const hasTaskMates = this.db.sqlite.prepare(
-      `SELECT 1 FROM v2_workmate_task_mates m JOIN v2_workmates w ON w.thread_id = m.mate_thread_id
-       WHERE w.main_thread_id = ? LIMIT 1`
-    ).get(threadId);
-    return hasTaskMates ? workspace : null;
+    const workspace = this.resolveWorkspace(threadId);
+    if (!workspace.effectivePath || workspace.effectiveHostKey !== 'local') return null;
+    return opts?.force || this.db.workspaces.shared(threadId, workspace.effectivePath, 'local')
+      ? workspace.effectivePath : null;
   }
 
   public taskThreadId(task: TaskRecord): string {
@@ -616,14 +591,57 @@ export class WorkMateEngine {
   }
 
   public workspaceConflicts(threadId: string) {
+    const workspace = this.resolveWorkspace(threadId);
+    if (workspace.effectivePath && workspace.effectiveHostKey !== 'local') {
+      return this.db.sqlite.prepare(`SELECT path,original_path AS originalPath FROM v2_workmate_conflicts
+        WHERE workspace=? ORDER BY created_at DESC LIMIT 25`)
+        .all(JSON.stringify([workspace.effectiveHostKey,workspace.effectivePath])) as Array<{path:string;originalPath:string}>;
+    }
     return listWorkMateConflicts(this.db, this.workspacePath(threadId));
   }
 
-  public compareConflict(threadId: string, file: string) {
+  public async compareConflict(threadId: string, file: string) {
     const item = this.workspaceConflicts(threadId).find(conflict => conflict.path === file);
     if (!item) throw new Error('此工作区没有该冲突稿');
-    const root = this.workspacePath(threadId)!;
+    const root = this.workspacePath(threadId);
+    if (!root) return {current:await this.readWorkspace(threadId,item.originalPath),proposed:await this.readWorkspace(threadId,item.path)};
     return { current: describeWorkMateFile(root, item.originalPath), proposed: describeWorkMateFile(root, item.path) };
+  }
+
+  public async readWorkspace(threadId: string, file?: string) {
+    const workspace = this.resolveWorkspace(threadId);
+    if (!workspace.effectivePath || workspace.effectiveHostKey === 'local') return this.workspaceRead(threadId,file);
+    const thread = this.threads.getThread(threadId)!;
+    if (!this.nodes) throw new Error('执行节点暂不可用');
+    return this.nodes.workspaceFile(workspace.effectiveHostKey!,thread.activeOwnerMemberId,workspace.effectivePath,'read',{path:file});
+  }
+
+  public async writeWorkspace(threadId: string, file: string, base: string | null, content: string, conflictPath?: string) {
+    const workspace = this.resolveWorkspace(threadId);
+    if (!workspace.effectivePath) throw new Error('此会话尚未关联工作目录');
+    if (workspace.effectiveHostKey === 'local') {
+      const leaseRoot = await discoverGitWorkspace(workspace.effectivePath) ?? workspace.effectivePath;
+      const release = await this.db.workspaces.leases.enter(leaseRoot,true);
+      try { return await this.db.workspaces.leases.serialize(leaseRoot,async()=>{
+        const result = writeWorkMateFile(workspace.effectivePath!,file,base,content,this.threads.getThread(threadId)?.title || 'mate');
+        recordWorkMateFileChange(this.db,workspace.effectivePath!,file,result);
+        if (conflictPath && !result.conflict) resolveWorkMateConflict(this.db,workspace.effectivePath!,conflictPath,file);
+        this.changed(threadId);
+        return result;
+      }); }
+      finally {release();}
+    }
+    const thread = this.threads.getThread(threadId)!;
+    if (!this.nodes) throw new Error('执行节点暂不可用');
+    const result = await this.nodes.workspaceFile(workspace.effectiveHostKey!,thread.activeOwnerMemberId,workspace.effectivePath,
+      'write',{path:file,baseSha256:base,content});
+    const namespace = JSON.stringify([workspace.effectiveHostKey,workspace.effectivePath]);
+    if (result.conflict) this.db.sqlite.prepare(`INSERT OR IGNORE INTO v2_workmate_conflicts(workspace,path,original_path,created_at)
+      VALUES(?,?,?,?)`).run(namespace,result.path,file,new Date().toISOString());
+    else if (conflictPath) this.db.sqlite.prepare('DELETE FROM v2_workmate_conflicts WHERE workspace=? AND path=? AND original_path=?')
+      .run(namespace,conflictPath,file);
+    this.changed(threadId);
+    return result;
   }
 
   public workspaceWrite(threadId: string, file: string, base: string | null, content: string, conflictPath?: string) {

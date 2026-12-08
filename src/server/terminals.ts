@@ -34,7 +34,7 @@ export class Terminals{
  async create(input:Record<string,unknown>){
   if(this.closed)throw error(503,'后台正在退出');if(this.activeCount+this.creating>=12)throw error(409,'最多同时运行 12 个终端，请先关闭一个');
   this.creating++;try{
-  const thread=typeof input.threadId==='string'?this.threads.getThread(input.threadId):null;
+  const thread=typeof input.threadId==='string'?this.threads.executionThread(input.threadId):null;
   if(input.threadId&&!thread)throw error(404,'对话不存在');if(thread?.workspaceNodeId)throw error(409,'请在工作区所在电脑使用终端');
   const project=getProject(this.db,typeof input.projectId==='string'?input.projectId:thread?.projectId??'default');
   const requested=typeof input.cwd==='string'?input.cwd:thread?.workspacePath??project?.workspaceRoot;
@@ -83,7 +83,7 @@ export class Terminals{
   const until=Date.now()+1500;while(!entry.exited&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,30));
   if(!entry.exited)try{if(process.platform!=='win32')process.kill(-entry.pty.pid,'SIGKILL');entry.pty.kill('SIGKILL');}catch{}
   for(const client of entry.clients)client.close(1000,'Terminal closed');this.entries.delete(id);return{ok:true};}
- stopOnSettle(threadId:string){const thread=this.threads.getThread(threadId);const project=thread&&getProject(this.db,thread.projectId);
+ stopOnSettle(threadId:string){const thread=this.threads.executionThread(threadId);const project=thread&&getProject(this.db,thread.projectId);
   for(const entry of this.entries.values())if(entry.threadId===threadId&&project?.scripts.find(script=>script.id===entry.scriptId)?.stopOnSettle)void this.stop(entry.id);}
  issueTicket(id:string,req:http.IncomingMessage,forceAuth=false){this.require(id);const auth=this.auth.checkRequest(req,forceAuth);if(!auth.authenticated)throw error(401,'请重新登录');
   const ticket=randomBytes(32).toString('base64url');for(const[key,value]of this.tickets)if(value.expires<Date.now())this.tickets.delete(key);

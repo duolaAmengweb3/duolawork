@@ -1,3 +1,5 @@
+import { WorkspaceAccess } from './workspace-access.js';
+import { validateWorkspaceRoots } from '../node-runner/workspace-policy.js';
 import { ThreadSearch } from './thread-search.js';
 import { Delegations } from './delegations.js';
 import { ThreadTools, THREAD_ORCHESTRATION_NAMES } from './thread-tools.js';
@@ -58,7 +60,7 @@ import { ProjectScripts } from './project-scripts.js';
 import { WorkMateEngine } from './workmates.js';
 import { ThreadTodosStore } from './thread-todos.js';
 import { listLocalWorkspaceDirectories } from './workspace-directories.js';
-import { EMPTY_TURN_REPLY, redactSecrets } from './drivers/types.js';
+import { EMPTY_TURN_REPLY, redactSecrets, turnReceiptMeta } from './drivers/types.js';
 import { DesktopNodeTunnels, desktopTunnelConfig } from './desktop-node-tunnels.js';
 import { discoverGitWorkspace, gitWorkspaceStatus, gitWorkspaceDiff, discardGitFile, switchGitBranch,
   gitStage, gitCommit, gitPush, gitPull, gitLog } from './git-workspace.js';
@@ -114,6 +116,7 @@ export interface DuolaWorkAppOptions {
 }
 
 export class DuolaWorkApp {
+  public readonly workspaceAccess: WorkspaceAccess;
   public draining = false;
   private activeControls = 0;
   private readonly startedAt = Date.now();
@@ -208,6 +211,7 @@ export class DuolaWorkApp {
     this.db = new DuolaWorkDatabase(dbPath);
     this.auth = new CloudAuthManager(this.db, options.auth);
     this.nodeHub = new ExecutionNodeHub(this.db, this.auth);
+    this.workspaceAccess = new WorkspaceAccess(this.db,this.nodeHub);
     this.desktopNodeTunnels = new DesktopNodeTunnels(this.db, this.nodeHub);
     this.artifacts = new ArtifactStore(this.db);
     this.sandbox = new AuthSandbox(this.db);
@@ -227,6 +231,7 @@ export class DuolaWorkApp {
     this.delegations = new Delegations(this.db,this.threads,this.registry);
     this.threadTools = new ThreadTools(this.db,this.threads,this.search,this.delegations);
     this.threads.threadTools = this.threadTools;
+    this.threads.probeWorkspace = (member,directory) => this.workspaceAccess.probe(member,directory);
     this.preview = new PreviewWorkspace(this.db, options.previewNative, threadId =>
       this.threads.emit({ type: 'thread.preview_updated', threadId }));
     this.threads.preview = this.preview;
@@ -255,7 +260,7 @@ export class DuolaWorkApp {
     );
     this.scheduler = new TaskScheduler(this.db, this.tasks);
     this.space = new SpaceStore(this.db, this.artifacts, options.filesDir, threadId => this.workmates.familyThreadIds(threadId));
-    this.workmates = new WorkMateEngine(this.db, this.threads, this.space, this.tasks);
+    this.workmates = new WorkMateEngine(this.db, this.threads, this.space, this.tasks, this.nodeHub);
     this.threadTodos = new ThreadTodosStore(
       this.db,
       threadId => this.workmates.mainThreadId(threadId),
@@ -367,7 +372,7 @@ export class DuolaWorkApp {
              SET status = 'succeeded', slot_held = 0,
                  native_session_id = COALESCE(?, native_session_id),
                  native_turn_id = COALESCE(?, native_turn_id),
-                 response_text = ?, usage_json = ?, error_message = NULL, settled_at = ?
+                 response_text = ?, usage_json = ?, bridge_meta_json = ?, error_message = NULL, settled_at = ?
              WHERE id = ?`
           )
           .run(
@@ -375,6 +380,7 @@ export class DuolaWorkApp {
             payload.nativeTurnId ?? null,
             payload.text ?? '',
             JSON.stringify(usage),
+            JSON.stringify(turnReceiptMeta(att.bridgeMeta,payload)),
             now,
             payload.attemptId
           );
@@ -394,7 +400,7 @@ export class DuolaWorkApp {
     this.tasks.space = this.space;
     this.threads.space = this.space;
     this.threads.workMateContext = threadId => this.workmates.scopeTools(threadId);
-    this.threads.workMateWorkspace = threadId => this.threads.getThread(this.workmates.mainThreadId(threadId)) ?? undefined;
+    this.threads.workMateWorkspace = threadId => this.threads.getThread(threadId) ?? undefined;
     this.threads.stageWorkMatePath = (threadId, opts) => this.workmates.stagingWorkspacePath(threadId, opts);
     this.tasks.workMateWorkspace = threadId => this.workmates.workspacePath(threadId);
     this.tasks.stageWorkMatePath = threadId => this.workmates.stagingWorkspacePath(threadId);
@@ -883,7 +889,7 @@ export class DuolaWorkApp {
           paths: Array.isArray(args.paths) ? args.paths.map(value => String(value)) : undefined
         });
       }
-      if (toolName === 'workmate_file_read') return this.workmates.workspaceRead(claims.threadId, typeof args.path === 'string' ? args.path : undefined);
+      if (toolName === 'workmate_file_read') return this.workmates.readWorkspace(claims.threadId, typeof args.path === 'string' ? args.path : undefined);
       if (toolName === 'workmate_material_read' && (args.kind === 'document' || args.kind === 'file' || args.kind === 'link')) {
         const id = String(args.id || '');
         const material = this.space.readMaterialForAgent(claims.threadId, args.kind, id);
@@ -891,7 +897,7 @@ export class DuolaWorkApp {
         return material;
       }
       if (toolName === 'workmate_file_write' && (args.baseSha256 === null || typeof args.baseSha256 === 'string') && typeof args.content === 'string') {
-        return this.workmates.workspaceWrite(claims.threadId, String(args.path || ''), args.baseSha256, args.content);
+        return this.workmates.writeWorkspace(claims.threadId, String(args.path || ''), args.baseSha256, args.content);
       }
       throw new Error('无效的 WorkMate 工具参数');
     }
@@ -2190,6 +2196,11 @@ export class DuolaWorkApp {
         const selected = await this.chooseDirectoryHandler(
           typeof body.defaultPath === 'string' ? body.defaultPath : undefined
         );
+        if (selected) {
+          const canonical = await fs.promises.realpath(selected);
+          const roots = this.db.getSetting<string[]>('workspace.local.roots',[]);
+          this.db.setSetting('workspace.local.roots',[...new Set([...roots,canonical])]);
+        }
         sendJson(res, 200, { canceled: !selected, path: selected });
         return;
       }
@@ -2810,7 +2821,7 @@ export class DuolaWorkApp {
           shortId: typeof body.shortId === 'string' ? body.shortId : undefined,
           workspaceNodeId: typeof body.workspaceNodeId === 'string' ? body.workspaceNodeId : null,
           workspacePath: typeof body.workspacePath === 'string' ? body.workspacePath
-            : typeof body.projectId === 'string' ? getProject(this.db, body.projectId)?.workspaceRoot : null
+            : undefined
         });
         this.workmates.create(thread.id, { isDefault: true });
         const artifact = thread.boundArtifactId
@@ -2848,8 +2859,8 @@ export class DuolaWorkApp {
           }
           if (method === 'GET' && action === 'file') {
             const conflict = url.searchParams.get('conflict');
-            return sendJson(res, 200, conflict ? this.workmates.compareConflict(threadId, conflict)
-              : this.workmates.workspaceRead(threadId, url.searchParams.get('path') ?? undefined));
+            return sendJson(res, 200, conflict ? await this.workmates.compareConflict(threadId, conflict)
+              : await this.workmates.readWorkspace(threadId, url.searchParams.get('path') ?? undefined));
           }
           if (method === 'GET' && action === 'flow') {
             return sendJson(res, 200, { flows: this.workmates.flows(threadId).filter(flow => flow.targetThreadId === threadId) });
@@ -2891,7 +2902,7 @@ export class DuolaWorkApp {
               return sendJson(res, 200, { ok: true });
             }
             if (action === 'file' && (body.baseSha256 === null || typeof body.baseSha256 === 'string') && typeof body.content === 'string') {
-              return sendJson(res, 200, this.workmates.workspaceWrite(threadId, String(body.path || ''), body.baseSha256, body.content,
+              return sendJson(res, 200, await this.workmates.writeWorkspace(threadId, String(body.path || ''), body.baseSha256, body.content,
                 typeof body.conflictPath === 'string' ? body.conflictPath : undefined));
             }
           }
@@ -3116,12 +3127,12 @@ export class DuolaWorkApp {
       const gitMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/git\/(status|diff|discard|branch|stage|unstage|commit|push|pull|log)$/);
       if (gitMatch) {
         const selected = this.threads.getThread(decodeURIComponent(gitMatch[1]));
-        const thread = selected?.worktreePath ? selected : this.threads.getThread(this.workmates.mainThreadId(decodeURIComponent(gitMatch[1])));
+        const thread = selected;
         if (!thread) return sendJson(res, 404, { error: '对话不存在' });
         const workspaceStatus = gitMatch[2] === 'status' && method === 'GET';
         const linked = thread.workspaceNodeId ? this.nodeHub.getNode(thread.workspaceNodeId) : null;
         const remote = ['1','true'].includes(process.env.DUOLAWORK_CLOUD_MODE ?? '') ||
-          Boolean(thread.workspaceNodeId && !(this.chooseDirectoryHandler && linked?.kind === 'local'));
+          Boolean(thread.workspaceNodeId);
         const root = remote ? null : await discoverGitWorkspace(thread.workspacePath);
         if (!root) {
           const remoteFolder = remote || (Boolean(thread.workspacePath) && this.db.getMember(thread.activeOwnerMemberId)?.driverKind === 'remote-node');
@@ -3154,73 +3165,81 @@ export class DuolaWorkApp {
         }
       }
 
-      const workspaceDirectoryMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/workspace-directory$/);
-      if (workspaceDirectoryMatch && (method === 'GET' || method === 'PUT')) {
-        const thread = this.threads.getThread(decodeURIComponent(workspaceDirectoryMatch[1]));
-        if (!thread) return sendJson(res, 404, { message: '对话不存在' });
-        const member = this.db.getMember(thread.activeOwnerMemberId);
-        if (!member || !canSelectWorkspaceDirectory(member)) {
-          return sendJson(res, 409, { message: '当前 Agent 不支持绑定工作目录' });
+      const workspaceMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/workspace$/);
+      if (workspaceMatch && method==='GET') {
+        return sendJson(res,200,this.db.workspaces.resolve(decodeURIComponent(workspaceMatch[1])));
+      }
+      const workspaceDirectoryMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/workspace-directory(?:\/(mkdir))?$/);
+      if (workspaceDirectoryMatch && ['GET','PUT','POST'].includes(method)) {
+        const threadId = decodeURIComponent(workspaceDirectoryMatch[1]);
+        const thread = this.threads.getThread(threadId);
+        if (!thread) return sendJson(res,404,{message:'对话不存在'});
+        const initialMemberId = thread.activeOwnerMemberId;
+        const initial = this.db.workspaces.resolve(threadId);
+        const body = method==='GET' ? null : await readJsonBody(req,16*1024);
+        if (body && body.memberId !== initialMemberId) return sendJson(res,409,{message:'当前 Agent 已变化，请重新打开工作区'});
+        if (body?.hostKey && body.hostKey !== initial.targetHostKey) return sendJson(res,409,{message:'执行电脑已变化，请重新选择'});
+        if (method==='POST' && workspaceDirectoryMatch[2]) {
+          return sendJson(res,201,await this.workspaceAccess.mkdir(threadId,String(body?.parentPath??''),body?.name));
         }
-        const workspaceThread = thread.workspacePath ? thread
-          : this.threads.getThread(this.workmates.mainThreadId(thread.id)) ?? thread;
-        const body = method === 'PUT' ? await readJsonBody(req, 16 * 1024) : null;
-        if (method === 'PUT' && (!body || typeof body.path !== 'string' || !body.path.trim() || body.memberId !== member.id)) {
-          return sendJson(res, 400, { message: '会话的当前成员或目录已变化，请重新选择' });
-        }
-        const requested = body ? String(body.path) : url.searchParams.get('path');
-        const nodeId = memberExecutionNodeId(member);
-        if (member.driverKind === 'remote-node' && !nodeId) {
-          return sendJson(res, 409, { message: '该成员尚未绑定执行电脑' });
-        }
-        const bound = (workspaceThread.workspaceNodeId ?? null) === nodeId ? workspaceThread.workspacePath : null;
-        let directory: Awaited<ReturnType<typeof listLocalWorkspaceDirectories>>;
-        try {
-          if (nodeId) {
-            const node = this.nodeHub.getNode(nodeId);
-            if (!node || !this.nodeHub.isNodeOnline(nodeId)) {
-              return sendJson(res, 409, { message: '运行该成员的电脑已离线' });
-            }
-            if (!node.capabilities.allowWorkspaceBrowse || !node.capabilities.allowedWorkspaceRoots?.length) {
-              return sendJson(res, 409, { message: '这台执行电脑还没有开放项目目录。请在节点配置中添加可选的项目根目录。' });
-            }
-            const listing = bound && requested === null
-              ? await this.nodeHub.listNodeDirectory(nodeId, bound).catch(() => this.nodeHub.listNodeDirectory(nodeId, ''))
-              : await this.nodeHub.listNodeDirectory(nodeId, requested ?? '');
-            const paths = /^[A-Za-z]:|^\\\\/.test(listing.root) ? path.win32 : path.posix;
-            const parent = paths.dirname(listing.root);
-            const roots = listing.workspaceRoots ?? node.capabilities.allowedWorkspaceRoots;
-            const home = listing.workspaceRoot ?? roots.filter(root => {
-              const relative = paths.relative(root, listing.root);
-              return !paths.isAbsolute(relative) && !relative.split(paths.sep).includes('..');
-            }).sort((a, b) => b.length - a.length)[0] ?? listing.root;
-            directory = {
-              path: listing.root,
-              home,
-              roots,
-              parent: listing.root === home || parent === listing.root ? null : parent,
-              entries: listing.entries.filter(entry => entry.kind === 'dir')
-                .map(entry => ({ name: entry.name, path: paths.join(listing.root, entry.name) }))
-            };
-          } else {
-            directory = await listLocalWorkspaceDirectories(requested, bound);
+        if (method==='PUT') {
+          const mode = body?.mode ?? 'bound';
+          if (!['bound','unbound','inherit','reset_all'].includes(String(mode))) return sendJson(res,400,{message:'无效的工作区操作'});
+          let directory: string | null = null;
+          if (mode==='bound') {
+            if (typeof body?.path !== 'string' || !body.path.trim()) return sendJson(res,400,{message:'请选择工作目录'});
+            const listing = await this.workspaceAccess.directory(threadId,body.path);
+            const member = this.db.getMember(initialMemberId)!;
+            if (!await this.workspaceAccess.probe(member,listing.path)) return sendJson(res,403,{error:'WORKSPACE_MEMBER_ACCESS_DENIED',message:'当前 Agent 的执行账号没有此目录的读写权限'});
+            directory = listing.path;
           }
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          const message = code === 'ENOENT' ? '找不到这个目录，请返回上一级重选'
-            : code === 'EPERM' || code === 'EACCES' ? '运行工作台的电脑没有这个目录的读取权限'
-              : code ? '无法打开这个目录' : (error as Error).message;
-          return sendJson(res, 400, { message });
+          const latest = this.threads.getThread(threadId);
+          if (!latest || latest.activeOwnerMemberId!==initialMemberId || latest.status!=='active' ||
+            JSON.stringify(this.db.workspaces.resolve(threadId).allBindings)!==JSON.stringify(initial.allBindings)) {
+            return sendJson(res,409,{message:'工作区已变化，请重新选择'});
+          }
+          this.db.inTransaction(()=> {
+            this.db.workspaces.set(threadId,initial.targetHostKey??'local',mode as 'bound'|'unbound'|'inherit'|'reset_all',directory);
+            if (body?.alsoBindProject===true && directory && !initial.isMate) this.db.workspaces.setProjectRoot(thread.projectId,initial.targetHostKey!,directory);
+          });
+          const updated = this.threads.getThread(threadId)!;
+          this.threads.emit({type:'thread.updated',threadId,payload:updated});
+          for (const id of this.workmates.familyThreadIds(threadId)) {
+            if (id!==threadId) this.threads.emit({type:'thread.updated',threadId:id,payload:this.threads.getThread(id)});
+          }
+          return sendJson(res,200,{...this.db.workspaces.resolve(threadId),workspacePath:updated.workspacePath,workspaceNodeId:updated.workspaceNodeId,threadId});
         }
-        if (method === 'GET') return sendJson(res, 200, directory);
-        const latest = this.threads.getThread(thread.id);
-        const latestMember = this.db.getMember(member.id);
-        if (!latest || latest.activeOwnerMemberId !== member.id || latest.status !== 'active' ||
-          !latestMember || memberExecutionNodeId(latestMember) !== nodeId) {
-          return sendJson(res, 409, { message: '会话或当前成员已变化，请重新选择' });
-        }
-        const updated = this.threads.updateThread(workspaceThread.id, { workspacePath: directory.path, workspaceNodeId: nodeId });
-        return sendJson(res, 200, { workspacePath: updated.workspacePath, workspaceNodeId: updated.workspaceNodeId, threadId: updated.id });
+        return sendJson(res,200,await this.workspaceAccess.directory(threadId,url.searchParams.get('path')));
+      }
+
+      const projectRootsMatch = pathname.match(/^\/api\/v2\/projects\/([^/]+)\/workspace-roots$/);
+      if (projectRootsMatch && method==='GET') {
+        const projectId=decodeURIComponent(projectRootsMatch[1]);
+        return sendJson(res,200,{roots:this.db.sqlite.prepare('SELECT host_key AS hostKey,workspace_root AS path FROM v2_project_workspace_roots WHERE project_id=?').all(projectId)});
+      }
+      if (projectRootsMatch && method==='PUT') {
+        const body=await readJsonBody(req,16*1024);
+        const projectId=decodeURIComponent(projectRootsMatch[1]);
+        if (!getProject(this.db,projectId)) return sendJson(res,404,{message:'项目不存在'});
+        const member=this.db.getMember(String(body.memberId??''));
+        if (!member || (memberExecutionNodeId(member)??'local')!==body.hostKey || typeof body.path!=='string') return sendJson(res,400,{message:'请选择执行电脑与项目目录'});
+        if (!await this.workspaceAccess.probe(member,body.path)) return sendJson(res,403,{message:'当前 Agent 无法访问此目录'});
+        if (body.hostKey!=='local') await this.nodeHub.listNodeDirectory(body.hostKey,body.path,member.id);
+        else await fs.promises.realpath(body.path);
+        this.db.workspaces.setProjectRoot(projectId,body.hostKey,body.path);
+        return sendJson(res,200,{ok:true});
+      }
+      const nodeRootsMatch = pathname.match(/^\/api\/v2\/nodes\/([^/]+)\/workspace-roots$/);
+      if (nodeRootsMatch && method==='PATCH') {
+        // Control-plane login sessions and the local desktop can administer nodes. Scoped agent tokens cannot.
+        const auth = this.auth.checkRequest(req,forceAuth);
+        if (!auth.authenticated || /^Bearer /.test(String(req.headers.authorization??'')) && !auth.sessionId) return sendJson(res,403,{message:'请使用工作台管理员登录态修改项目根目录'});
+        const body=await readJsonBody(req,16*1024);
+        const nodeId=decodeURIComponent(nodeRootsMatch[1]);
+        if (!this.nodeHub.isNodeOnline(nodeId)) return sendJson(res,503,{message:'执行节点尚未连接'});
+        const result=await this.nodeHub.updateWorkspaceRoots(nodeId,body.allowedWorkspaceRoots as string[],body.allowWorkspaceBrowse===true)
+          .catch(error=>{throw Object.assign(error,{statusCode:400});});
+        return sendJson(res,200,result);
       }
 
       const threadMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)$/);
@@ -3248,11 +3267,19 @@ export class DuolaWorkApp {
             return sendJson(res, 409, { error: '当前接入方式不支持所选权限档位' });
           }
         }
-        const mainThreadId = this.workmates.mainThreadId(threadId);
-        const workspacePatch = {
-          workspacePath: body.workspacePath === undefined ? undefined : body.workspacePath === null ? null : String(body.workspacePath),
-          workspaceNodeId: body.workspaceNodeId === undefined ? undefined : body.workspaceNodeId === null ? null : String(body.workspaceNodeId)
-        };
+        const selectedThread = this.threads.getThread(threadId);
+        if (!selectedThread) return sendJson(res,404,{message:'对话不存在'});
+        const workspacePatch: {workspacePath?:string|null;workspaceNodeId?:string|null} = {};
+        if (body.workspacePath !== undefined || body.workspaceNodeId !== undefined) {
+          const workspace = this.db.workspaces.resolve(threadId);
+          if ((body.workspaceNodeId ?? null)!==(workspace.effectiveNodeId??null)) return sendJson(res,400,{message:'请通过工作目录选择器绑定目标电脑的目录'});
+          if (body.workspacePath !== null) {
+            const listing=await this.workspaceAccess.directory(threadId,String(body.workspacePath??''));
+            if (!await this.workspaceAccess.probe(this.db.getMember(selectedThread.activeOwnerMemberId)!,listing.path)) return sendJson(res,403,{message:'当前 Agent 无权访问此目录'});
+            workspacePatch.workspacePath=listing.path;
+          } else workspacePatch.workspacePath=null;
+          workspacePatch.workspaceNodeId=workspace.effectiveNodeId;
+        }
         const conversationPatch = {
           projectId: typeof body.projectId === 'string' && getProject(this.db, body.projectId) ? body.projectId : undefined,
           title: typeof body.title === 'string' ? body.title : undefined,
@@ -3262,13 +3289,7 @@ export class DuolaWorkApp {
           permissionMode: isPermissionMode(body.permissionMode) ? body.permissionMode : undefined
           ,interactionMode: body.interactionMode === 'plan' || body.interactionMode === 'default' ? body.interactionMode : undefined
         } as const;
-        const updated = this.db.inTransaction(() => {
-          if (mainThreadId === threadId) return this.threads.updateThread(threadId, { ...conversationPatch, ...workspacePatch });
-          const mate = this.threads.updateThread(threadId, conversationPatch);
-          const main = workspacePatch.workspacePath !== undefined || workspacePatch.workspaceNodeId !== undefined
-            ? this.threads.updateThread(mainThreadId, workspacePatch) : this.threads.getThread(mainThreadId);
-          return { ...mate, workspacePath: main?.workspacePath ?? null, workspaceNodeId: main?.workspaceNodeId ?? null };
-        });
+        const updated = this.threads.updateThread(threadId,{...conversationPatch,...workspacePatch});
         sendJson(res, 200, { thread: updated });
         return;
       }
@@ -3313,6 +3334,15 @@ export class DuolaWorkApp {
       if (msgMatch && method === 'POST') {
         const threadId = decodeURIComponent(msgMatch[1]);
         const body = await readJsonBody(req);
+        const requestKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim().slice(0,160) : '';
+        const queuedRequest = requestKey && this.db.sqlite.prepare('SELECT id FROM v2_thread_queue WHERE thread_id=? AND client_request_id=?').get(threadId,requestKey);
+        if (queuedRequest || !body.clarifyReply && this.threads.activeTurnMessage(threadId) &&
+          (!requestKey || !this.threads.getRequestMessage(threadId,requestKey))) {
+          const queueId = queuedRequest ? String(queuedRequest.id) : this.threads.queue.enqueue(threadId,{
+            body:body.body,clientRequestId:requestKey,receiptMemberId:this.threads.getThread(threadId)?.activeOwnerMemberId,autoDeliver:true
+          });
+          return sendJson(res,202,{queueId,...this.threads.queue.snapshot(threadId)});
+        }
         const rawClarify =
           body.clarifyReply && typeof body.clarifyReply === 'object'
             ? (body.clarifyReply as Record<string, unknown>)
@@ -3803,7 +3833,7 @@ export class DuolaWorkApp {
 
       const workspaceBrowseMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/workspace-files$/);
       if (workspaceBrowseMatch && method === 'GET') {
-        const threadId = this.workmates.mainThreadId(decodeURIComponent(workspaceBrowseMatch[1]));
+        const threadId = decodeURIComponent(workspaceBrowseMatch[1]);
         const thread = this.threads.getThread(threadId);
         if (!thread) return sendJson(res, 404, { error: '对话不存在' });
         if (!thread.workspacePath) {
@@ -3814,17 +3844,7 @@ export class DuolaWorkApp {
         const cleanSub = subpath.replace(/^[/\\]+/, '').replace(/\.\.(\/|\\|$)/g, '');
         const owner = this.db.getMember(thread.activeOwnerMemberId);
         const nodes = this.nodeHub.listNodes();
-        const localNodeCandidate =
-          (thread.workspaceNodeId ? this.nodeHub.getNode(thread.workspaceNodeId) : null) ??
-          (owner?.location === 'local-node' && owner.nodeId ? this.nodeHub.getNode(owner.nodeId) : null) ??
-          nodes.find(
-            (n) =>
-              n.kind === 'local' &&
-              n.capabilities.allowedWorkspaceRoots?.some(
-                (r) => thread.workspacePath === r || thread.workspacePath!.startsWith(r.replace(/\/+$/, '') + '/')
-              )
-          ) ??
-          (!fs.existsSync(thread.workspacePath) ? nodes.find((n) => n.kind === 'local') ?? null : null);
+        const localNodeCandidate = thread.workspaceNodeId ? this.nodeHub.getNode(thread.workspaceNodeId) : null;
 
         if (localNodeCandidate) {
           if (!this.nodeHub.isNodeOnline(localNodeCandidate.id)) {

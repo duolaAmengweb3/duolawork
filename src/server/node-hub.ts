@@ -32,6 +32,7 @@ interface PendingRpc {
 }
 
 interface ActiveNodeTurn {
+  deadline: number;
   nodeId: string;
   attemptId: string;
   onEvent?: (ev: TurnStreamEvent) => void;
@@ -125,6 +126,8 @@ export class ExecutionNodeHub {
     text?: string;
     nativeSessionId?: string | null;
     nativeTurnId?: string | null;
+    completionState?: TurnExecutionResult['completionState'];
+    publishedFiles?: TurnExecutionResult['publishedFiles'];
     providerUsage?: ProviderUsageMetrics;
     errorMessage?: string;
   }) => void;
@@ -549,6 +552,7 @@ export class ExecutionNodeHub {
       const now = new Date().toISOString();
       const node = this.getNode(nodeId);
       const nextCaps = {
+        supportsWorkspaceAccess: Boolean(msg.supportsWorkspaceAccess ?? node?.capabilities.supportsWorkspaceAccess),
         drivers: Array.isArray(msg.drivers) ? msg.drivers.map(String) : node?.capabilities.drivers ?? [],
         allowWorkspaceBrowse: Boolean(msg.allowWorkspaceBrowse ?? node?.capabilities.allowWorkspaceBrowse),
         allowedWorkspaceRoots: Array.isArray(msg.allowedWorkspaceRoots)
@@ -814,6 +818,8 @@ export class ExecutionNodeHub {
           nativeSessionId: String(msg.nativeSessionId || ''),
           nativeTurnId: msg.nativeTurnId ? String(msg.nativeTurnId) : null,
           sessionReset: Boolean(msg.sessionReset),
+          completionState: ['incomplete','needs_user'].includes(msg.completionState) ? msg.completionState : undefined,
+          publishedFiles: Array.isArray(msg.publishedFiles) ? msg.publishedFiles : undefined,
           providerUsage: usage
         });
       } else if (attemptId) {
@@ -824,7 +830,9 @@ export class ExecutionNodeHub {
           text: String(msg.text ?? ''),
           nativeSessionId: msg.nativeSessionId ? String(msg.nativeSessionId) : null,
           nativeTurnId: msg.nativeTurnId ? String(msg.nativeTurnId) : null,
-          providerUsage: usage
+          providerUsage: usage,
+          completionState: ['incomplete','needs_user'].includes(msg.completionState) ? msg.completionState : undefined,
+          publishedFiles: Array.isArray(msg.publishedFiles) ? msg.publishedFiles : undefined
         });
       }
       if (attemptId) this.ackSettled(ws, attemptId);
@@ -936,6 +944,7 @@ export class ExecutionNodeHub {
         },
         scopeKey: input.scopeKey,
         cwd: input.cwd,
+        workspace: input.workspace,
         existingNativeSessionId: input.existingNativeSessionId ?? null,
         existingBridgeMeta: input.existingBridgeMeta ?? null,
         readOnly: input.readOnly,
@@ -972,6 +981,7 @@ export class ExecutionNodeHub {
 
     return new Promise<TurnExecutionResult>((resolve, reject) => {
       this.activeTurns.set(input.attemptId, {
+        deadline: Date.now() + (input.timeoutMs ?? 900_000),
         nodeId,
         attemptId: input.attemptId,
         toolReceipts: new Map(),
@@ -988,6 +998,7 @@ export class ExecutionNodeHub {
         type: 'turn.dispatch',
         attemptId: input.attemptId,
         allowEmptyReply: input.allowEmptyReply,
+        requireChatDelivery: Boolean(input.hasChatDelivery),
         member: {
           id: input.member.id,
           name: input.member.name,
@@ -1002,6 +1013,7 @@ export class ExecutionNodeHub {
         },
         scopeKey: input.scopeKey,
         cwd: input.cwd,
+        workspace: input.workspace,
         nativeSessionId: input.nativeSessionId,
         bridgeMeta: input.bridgeMeta ?? null,
         readOnly: input.readOnly,
@@ -1020,11 +1032,11 @@ export class ExecutionNodeHub {
 
   public async steerTurn(nodeId: string, attemptId: string, text: string, clientMessageId: string): Promise<SteerResult> {
     const live = this.liveSockets.get(nodeId);
-    if (!live?.supportsTurnControls) return live ? 'stop_and_send' : 'stop_unconfirmed';
+    if (!live?.supportsTurnControls) return live ? 'stop_and_send' : 'queued';
     const turn = this.activeTurns.get(attemptId);
     if (turn?.nodeId !== nodeId) return 'queued';
-    return this.sendRpc<SteerResult>(nodeId, 'turn.steer', { attemptId, text, clientMessageId }, 80_000)
-      .catch(() => 'stop_unconfirmed');
+    return this.sendRpc<SteerResult>(nodeId, 'turn.steer', { attemptId, text, clientMessageId }, Math.max(5000,turn.deadline-Date.now()+10000))
+      .catch(() => 'delivery_unconfirmed');
   }
 
   public async abortTurn(nodeId: string, attemptId: string): Promise<boolean> {
@@ -1060,9 +1072,27 @@ export class ExecutionNodeHub {
 
   public async listNodeDirectory(
     nodeId: string,
-    targetPath: string
-  ): Promise<{ root: string; workspaceRoot?: string; workspaceRoots?: string[]; entries: WorkspaceFileEntry[] }> {
-    return this.sendRpc(nodeId, 'fs.list_dir', { targetPath }, 15_000);
+    targetPath: string,
+    memberId?: string
+  ): Promise<{ root: string; accessible?: boolean; workspaceRoot?: string; workspaceRoots?: string[]; entries: WorkspaceFileEntry[] }> {
+    return this.sendRpc(nodeId, 'fs.list_dir', { targetPath, memberId }, 15_000);
+  }
+
+  public probeMemberWorkspace(nodeId: string, memberId: string, directory: string): Promise<boolean> {
+    return this.sendRpc(nodeId,'member.probe_workspace',{memberId,path:directory},15000);
+  }
+
+  public createWorkspaceDirectory(nodeId: string, memberId: string, parentPath: string, name: string): Promise<{path:string;created:boolean}> {
+    return this.sendRpc(nodeId,'fs.mkdir',{memberId,parentPath,name},15000);
+  }
+
+  public workspaceFile(nodeId: string, memberId: string, root: string, operation: 'read' | 'write', input: Record<string,unknown>) {
+    return this.sendRpc<any>(nodeId,'fs.workmate_' + operation,{...input,memberId,root},15000);
+  }
+
+  public updateWorkspaceRoots(nodeId: string, roots: string[], allowWorkspaceBrowse: boolean) {
+    return this.sendRpc<{allowedWorkspaceRoots:string[];allowWorkspaceBrowse:boolean}>(nodeId,'node.update_workspace_roots',
+      {allowedWorkspaceRoots:roots,allowWorkspaceBrowse},15000);
   }
 
   public async checkMemberHealth(
@@ -1140,6 +1170,7 @@ export class ExecutionNodeHub {
       capabilities: {
         drivers: Array.isArray(caps.drivers) ? caps.drivers : [],
         allowWorkspaceBrowse: Boolean(caps.allowWorkspaceBrowse),
+        supportsWorkspaceAccess: Boolean(caps.supportsWorkspaceAccess),
         allowedWorkspaceRoots: Array.isArray(caps.allowedWorkspaceRoots) ? caps.allowedWorkspaceRoots : []
       },
       lastHeartbeatAt: row.last_heartbeat_at ? String(row.last_heartbeat_at) : null,

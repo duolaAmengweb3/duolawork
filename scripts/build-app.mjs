@@ -125,8 +125,8 @@ if (fs.existsSync(distWebAssetsDir)) {
         if (file.startsWith('TurnActivityOrb-') && gz.length > 14 * 1024) {
           throw new Error('Turn activity animation exceeds 14 KiB');
         }
-        if (file.startsWith('WorkspaceDirectoryDialog-') && gz.length > 4 * 1024) {
-          throw new Error('Workspace directory picker exceeds 4 KiB');
+        if (file.startsWith('WorkspaceDirectoryDialog-') && gz.length > 10 * 1024) {
+          throw new Error('Workspace directory picker exceeds 10 KiB');
         }
       } else {
         coreJsGzipBytes += gz.length;

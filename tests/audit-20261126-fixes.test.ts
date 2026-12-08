@@ -1273,7 +1273,8 @@ test('Audit-R3-1: Canceling attempts queued in acquireSlot or blocked in ensureS
     // Give microtasks/timers a chance: Turn 3 MUST still be waiting because Turn 1 still holds the single slot!
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(maxObservedActive, 1, 'Aborting queued Turn 2 must NEVER wake Turn 3 while Turn 1 holds the slot');
-    assert.deepEqual(executedScopes, [`thread:${t1.id}:mem_serial`], 'Turn 2 and Turn 3 have not entered runTurn yet');
+    assert.equal(executedScopes.length,1,'Turn 2 and Turn 3 have not entered runTurn yet');
+    assert.match(executedScopes[0],new RegExp('^thread:'+t1.id+':mem_serial:[a-f0-9]{20}$'));
 
     // Now finish Turn 1 -> Turn 3 must wake up and complete cleanly!
     releaseT1();
@@ -1739,7 +1740,10 @@ test('Audit-R5-1: grok-webhook and dots-events stay ready when verified, and lon
           return {
             left: label.getBoundingClientRect().left,
             gap: detail.getBoundingClientRect().left - text.getBoundingClientRect().right,
-            overflow: item.scrollWidth - item.clientWidth
+            overflow: item.scrollWidth - item.clientWidth,
+            width: item.clientWidth,
+            rowWidth: item.querySelector('.turn-tool-row')?.getBoundingClientRect().width,
+            labelWidth:label.getBoundingClientRect().width
           };
         })
       );
@@ -1747,7 +1751,7 @@ test('Audit-R5-1: grok-webhook and dots-events stay ready when verified, and lon
       assert.ok(Math.max(...rows.map(r => r.left)) - Math.min(...rows.map(r => r.left)) <= 1);
       for (const row of rows) {
         assert.ok(row.gap >= 0 && row.gap <= 8, `Expected adjacent label and detail at ${width}px, gap was ${row.gap}px`);
-        assert.ok(row.overflow <= 1, `Tool row overflowed at ${width}px`);
+        assert.ok(row.overflow <= 1, `Tool row overflowed at ${width}px: ${JSON.stringify(row)}`);
       }
     }
     await page.locator('.turn-tool-row').nth(1).click();
