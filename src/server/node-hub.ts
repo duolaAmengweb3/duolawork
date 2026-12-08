@@ -126,6 +126,7 @@ export class ExecutionNodeHub {
     text?: string;
     nativeSessionId?: string | null;
     nativeTurnId?: string | null;
+    bridgeMeta?: TurnExecutionResult['bridgeMeta'];
     completionState?: TurnExecutionResult['completionState'];
     publishedFiles?: TurnExecutionResult['publishedFiles'];
     providerUsage?: ProviderUsageMetrics;
@@ -818,6 +819,7 @@ export class ExecutionNodeHub {
           nativeSessionId: String(msg.nativeSessionId || ''),
           nativeTurnId: msg.nativeTurnId ? String(msg.nativeTurnId) : null,
           sessionReset: Boolean(msg.sessionReset),
+          bridgeMeta: msg.bridgeMeta && typeof msg.bridgeMeta==='object' && !Array.isArray(msg.bridgeMeta) ? msg.bridgeMeta : undefined,
           completionState: ['incomplete','needs_user'].includes(msg.completionState) ? msg.completionState : undefined,
           publishedFiles: Array.isArray(msg.publishedFiles) ? msg.publishedFiles : undefined,
           providerUsage: usage
@@ -830,6 +832,7 @@ export class ExecutionNodeHub {
           text: String(msg.text ?? ''),
           nativeSessionId: msg.nativeSessionId ? String(msg.nativeSessionId) : null,
           nativeTurnId: msg.nativeTurnId ? String(msg.nativeTurnId) : null,
+          bridgeMeta: msg.bridgeMeta && typeof msg.bridgeMeta==='object' && !Array.isArray(msg.bridgeMeta) ? msg.bridgeMeta : undefined,
           providerUsage: usage,
           completionState: ['incomplete','needs_user'].includes(msg.completionState) ? msg.completionState : undefined,
           publishedFiles: Array.isArray(msg.publishedFiles) ? msg.publishedFiles : undefined

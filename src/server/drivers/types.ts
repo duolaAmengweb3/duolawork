@@ -371,6 +371,7 @@ export interface TurnExecutionResult {
 }
 
 export interface ReconcileResult {
+  bridgeMeta?: TurnExecutionResult['bridgeMeta'];
   publishedFiles?: TurnExecutionResult['publishedFiles'];
   completionState?: TurnExecutionResult['completionState'];
   waitingForReceipt?: boolean;
@@ -383,8 +384,8 @@ export interface ReconcileResult {
   errorMessage?: string;
 }
 
-export function turnReceiptMeta(meta: Record<string,unknown> | null | undefined, receipt: Pick<TurnExecutionResult,'completionState'|'publishedFiles'>) {
-  return {...meta,duolaworkCompletionState:receipt.completionState ?? null,duolaworkPublishedFiles:receipt.publishedFiles ?? []};
+export function turnReceiptMeta(meta: Record<string,unknown> | null | undefined, receipt: Pick<TurnExecutionResult,'completionState'|'publishedFiles'|'bridgeMeta'>) {
+  return {...meta,...receipt.bridgeMeta,duolaworkCompletionState:receipt.completionState ?? null,duolaworkPublishedFiles:receipt.publishedFiles ?? []};
 }
 
 export interface AgentDriver {

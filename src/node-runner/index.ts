@@ -55,6 +55,7 @@ interface OutboxEntry {
   nativeSessionId?: string | null;
   nativeTurnId?: string | null;
   sessionReset?: boolean;
+  bridgeMeta?: TurnExecutionResult['bridgeMeta'];
   completionState?: TurnExecutionResult['completionState'];
   publishedFiles?: TurnExecutionResult['publishedFiles'];
   providerUsage?: TurnExecutionResult['providerUsage'];
@@ -838,6 +839,7 @@ export class DuolaWorkNodeRunner {
             nativeSessionId: res.nativeSessionId,
             nativeTurnId: res.nativeTurnId,
             sessionReset: res.sessionReset,
+            bridgeMeta: res.bridgeMeta ? JSON.parse(secrets.redact(JSON.stringify(res.bridgeMeta))) : undefined,
             completionState: res.completionState,
             publishedFiles,
             providerUsage: res.providerUsage,
@@ -912,6 +914,7 @@ export class DuolaWorkNodeRunner {
               text: cached.text ?? '',
               nativeSessionId: cached.nativeSessionId ?? null,
               nativeTurnId: cached.nativeTurnId ?? null,
+              bridgeMeta: cached.bridgeMeta,
               completionState: cached.completionState,
               publishedFiles: cached.publishedFiles,
               providerUsage: cached.providerUsage
@@ -1168,6 +1171,7 @@ export class DuolaWorkNodeRunner {
         nativeSessionId: entry.nativeSessionId ?? '',
         nativeTurnId: entry.nativeTurnId ?? null,
         sessionReset: entry.sessionReset ?? false,
+        bridgeMeta: entry.bridgeMeta,
         completionState: entry.completionState,
         publishedFiles: entry.publishedFiles,
         providerUsage: entry.providerUsage

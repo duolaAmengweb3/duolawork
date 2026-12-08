@@ -339,6 +339,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       assert.ok(app.space.listSpace(remote.id).items.some(item=>item.title==='后台交付凭证'));
       const replayed=(await app.threads.sendUserMessage({threadId:remote.id,body:'验证样本「后台子任务仅回放」'})).agentMessage;
       assert.equal(replayed.turnStatus,'completed');assert.equal(replayed.body,'后台子任务与后续交付均已完成。');
+      assert.equal(app.registry.listAttempts({threadId:remote.id}).find(attempt=>attempt.id===replayed.attemptId)?.bridgeMeta?.duolaworkBackgroundReplay,true);
       assert.ok(app.space.listSpace(remote.id).items.some(item=>item.title==='后台交付凭证 · 仅回放'));
     } finally {await runner.close();}
     const waiting = (await send('需要用户发布')).agentMessage;

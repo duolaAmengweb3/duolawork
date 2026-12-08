@@ -162,8 +162,10 @@ export class CodexAppServerDriver implements AgentDriver {
   private readonly preparedSessionClients = new IdleRpcPool<{ rpc: JsonRpcStdioClient }>();
 
   private clientKey(input: SessionBindingInput, sessionId: string) {
+    // Keep the RPC that owns this native session across managed private copies.
+    // turn/start supplies each copy's cwd; the original workspace remains its identity.
     return JSON.stringify([input.member.id, this.resolveBinary(input.member), input.member.config.args,
-      input.scopeKey, input.cwd, Boolean(input.readOnly), Boolean(input.workspaceOnly),
+      input.scopeKey, input.workspace?.root ?? input.cwd, Boolean(input.readOnly), Boolean(input.workspaceOnly),
       input.permissionMode ?? 'full_access', toolsetSignature(input.dynamicTools ?? []), sessionId]);
   }
 

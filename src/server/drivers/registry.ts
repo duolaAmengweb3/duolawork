@@ -273,18 +273,21 @@ export class DriverRegistry {
   public recoverLateThreadReply(attempt: DispatchAttemptRecord, receipt: {
     text?: string; nativeSessionId?: string | null; nativeTurnId?: string | null;
     nativeTurns?: number;
+    bridgeMeta?: TurnExecutionResult['bridgeMeta'];
+    completionState?: TurnExecutionResult['completionState'];
+    publishedFiles?: TurnExecutionResult['publishedFiles'];
     providerUsage?: TurnExecutionResult['providerUsage'];
   }): boolean {
     if (attempt.targetKind !== 'thread_message' || !receipt.text?.trim() || this.hasTurnSecret(attempt.id)) return false;
     const usage = { ...attempt.usage, nativeTurns: receipt.nativeTurns ?? 1,
       providerUsage: receipt.providerUsage ?? attempt.usage.providerUsage };
     const saved = this.db.sqlite.prepare(
-      `UPDATE v2_dispatch_attempts SET status='succeeded', response_text=?, usage_json=?, error_message=NULL,
+      `UPDATE v2_dispatch_attempts SET status='succeeded', response_text=?, usage_json=?, bridge_meta_json=?, error_message=NULL,
          native_session_id=COALESCE(?,native_session_id), native_turn_id=COALESCE(?,native_turn_id), settled_at=?
        WHERE id=? AND status IN ('failed','timed_out','late_ignored') AND EXISTS (
          SELECT 1 FROM v2_thread_messages m WHERE m.id=v2_dispatch_attempts.target_id
            AND m.attempt_id=v2_dispatch_attempts.id AND m.turn_status IN ('failed','running'))`
-    ).run(receipt.text, JSON.stringify(usage), receipt.nativeSessionId ?? null, receipt.nativeTurnId ?? null,
+    ).run(receipt.text, JSON.stringify(usage), JSON.stringify(turnReceiptMeta(attempt.bridgeMeta,receipt)), receipt.nativeSessionId ?? null, receipt.nativeTurnId ?? null,
       new Date().toISOString(), attempt.id);
     if (saved.changes) this.onLateThreadReceipt?.();
     return Boolean(saved.changes);

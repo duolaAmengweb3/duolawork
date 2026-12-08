@@ -559,7 +559,8 @@ export class AcpStdioDriver implements AgentDriver {
         if (replay && upd) {
           const append=(chunk:string)=>{
             replay!.text+=chunk;
-            if(replay!.text.length>256*1024){const trim=replay!.text.length-256*1024;replay!.text=replay!.text.slice(trim);replay!.offset=Math.max(0,replay!.offset-trim);}
+            if(replyId&&readChatReply(replay!.text,replyId))replay!.current=true;
+            if(!replay!.current&&replay!.text.length>256*1024){const trim=replay!.text.length-256*1024;replay!.text=replay!.text.slice(trim);replay!.offset=Math.max(0,replay!.offset-trim);}
           };
           if(upd.sessionUpdate==='user_message_chunk')append('\n');
           if(upd.sessionUpdate==='agent_message_chunk'&&upd.content?.type==='text') {
@@ -569,9 +570,11 @@ export class AcpStdioDriver implements AgentDriver {
           if(upd.sessionUpdate==='tool_call'||upd.sessionUpdate==='tool_call_update'){
             append('\n');replay.offset=replay.text.length;
             const id=String(upd.toolCallId??'');
-            if(upd.status==='completed'||upd.status==='failed')replay.pending.delete(id);
-            else if(id)replay.pending.add(id);
-            if(replay.current){replay.tools.push(upd);if(replay.tools.length>512)replay.tools.shift();}
+            if(replay.current){
+              if(upd.status==='completed'||upd.status==='failed')replay.pending.delete(id);
+              else if(id)replay.pending.add(id);
+              replay.tools.push(upd);if(replay.tools.length>512)replay.tools.shift();
+            }
           }
           return;
         }
