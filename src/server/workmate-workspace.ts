@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { DuolaWorkDatabase } from './db.js';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { discoverGitWorkspace, safeFilters } from './git-workspace.js';
+import { discoverGitWorkspace, isGitIgnoredDirectory, safeFilters } from './git-workspace.js';
 import { WorktreeManager } from './worktrees.js';
 
 const maxFileBytes = 512 * 1024;
@@ -399,7 +399,9 @@ export async function stageWorkMateWorkspaceAsync(
 ) {
   const root = await fs.promises.realpath(workspace);
   const repoRoot = await discoverGitWorkspace(root);
-  if (repoRoot) return stageGitWorkspace(db, attemptId, root, repoRoot, writer, context);
+  // An explicitly selected ignored subdirectory is a workspace in its own right.
+  // A Git worktree would omit its entire contents, so snapshot that directory.
+  if (repoRoot && !await isGitIgnoredDirectory(repoRoot,root)) return stageGitWorkspace(db, attemptId, root, repoRoot, writer, context);
   if (await exceedsStageBudgetAsync(root, limits)) return null;
   const drafts = context?.draftsRoot ?? path.join(os.homedir(), '.config', 'duolawork-desktop', 'workspace-drafts');
   const parent = inside(root, drafts) ? os.tmpdir() : drafts;

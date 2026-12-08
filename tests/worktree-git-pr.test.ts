@@ -79,6 +79,22 @@ test('Git-based Mate isolation exceeds the old whole-repository file limit and m
  }finally{await fixture.close();}
 });
 
+test('An explicitly selected ignored directory preserves its real files in an isolated workspace',async()=>{
+ const fixture=await seed();const{app,repo,git}=fixture;
+ try{
+  await fs.writeFile(path.join(repo,'.gitignore'),'private-workspaces/\n');git('add','.gitignore');git('commit','-m','Ignore local workspaces');
+  const workspace=path.join(repo,'private-workspaces','A');await fs.mkdir(workspace,{recursive:true});
+  await fs.writeFile(path.join(workspace,'qa.txt'),'existing local input');
+  const stage=(await stageWorkMateWorkspaceAsync(app.db,'ignored-directory',workspace,'Mate',undefined,{worktrees:app.worktrees}))!;
+  assert.notEqual(stage.cwd,workspace);assert.equal(await fs.readFile(path.join(stage.cwd,'qa.txt'),'utf8'),'existing local input');
+  await fs.writeFile(path.join(stage.cwd,'qa.txt'),'agent edit');await fs.writeFile(path.join(workspace,'qa.txt'),'concurrent original edit');
+  const changes=await getWorkMateStage(app.db,'ignored-directory')!.publishAsync();
+  assert.ok(changes.some(change=>change.conflict));assert.equal(await fs.readFile(path.join(workspace,'qa.txt'),'utf8'),'concurrent original edit');
+  assert.equal(await fs.readFile(path.join(workspace,changes[0].path),'utf8'),'agent edit');
+  await stage.clearAsync();
+ }finally{await fixture.close();}
+});
+
 test('PR writes pin the inspected head, preserve body newlines, and watches wake once for each change',async()=>{
  assert.equal(githubNumber(32650123456),32650123456);
  await assert.rejects(async()=>githubNumber(Number.MAX_SAFE_INTEGER+1));

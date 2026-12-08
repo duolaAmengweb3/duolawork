@@ -46,6 +46,14 @@ export async function discoverGitWorkspace(workspace: string | null) {
   }
 }
 
+export async function isGitIgnoredDirectory(repoRoot: string, directory: string) {
+  const relative = path.relative(repoRoot, directory);
+  if (!relative) return false;
+  // check-ignore accepts file names and does not implement Git pathspec magic.
+  const { stdout } = await runGit(repoRoot, ['--no-literal-pathspecs', 'check-ignore', '--', relative], { allowDifference: true });
+  return stdout.length > 0;
+}
+
 export async function safeFilters(root: string) {
   // Git can execute filters even for a status or a diff. Do not execute repository filter commands.
   const { stdout, truncated } = await runGit(root, ['config', '--null', '--name-only', '--get-regexp',
