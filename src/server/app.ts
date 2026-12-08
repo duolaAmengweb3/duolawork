@@ -401,9 +401,7 @@ export class DuolaWorkApp {
     this.threads.space = this.space;
     this.threads.workMateContext = threadId => this.workmates.scopeTools(threadId);
     this.threads.workMateWorkspace = threadId => this.threads.getThread(threadId) ?? undefined;
-    this.threads.stageWorkMatePath = (threadId, opts) => this.workmates.stagingWorkspacePath(threadId, opts);
     this.tasks.workMateWorkspace = threadId => this.workmates.workspacePath(threadId);
-    this.tasks.stageWorkMatePath = threadId => this.workmates.stagingWorkspacePath(threadId);
     this.tasks.scopedToolExecutor = (claims, toolName, args) =>
       this.executeScopedAgentTool(claims, toolName, args);
 

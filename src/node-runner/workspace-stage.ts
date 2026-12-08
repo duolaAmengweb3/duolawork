@@ -24,25 +24,27 @@ export class NodeWorkspaceStages {
   async prepare(attemptId: string, root: string, shared: boolean, readOnly: boolean, writer: string, stageRoot: string) {
     const existing = this.executions.get(attemptId);
     if (existing) return existing.cwd;
+    if (!shared || readOnly) {
+      this.executions.set(attemptId, { cwd: root, root, leaseRoot: root, release: () => {}, stage: null });
+      return root;
+    }
     const leaseRoot = await discoverGitWorkspace(root) ?? root;
-    const release = readOnly ? ()=>{} : await this.leases.enter(leaseRoot,shared);
+    const release = await this.leases.enter(leaseRoot, true);
     try {
-      let stage: Awaited<ReturnType<typeof stageWorkMateWorkspaceAsync>> = null;
-      if (shared && !readOnly) {
-        await fs.mkdir(stageRoot,{recursive:true,mode:0o770});
-        const manager = new WorktreeManager(stageRoot,stageRoot);
-        stage = await this.leases.serialize(leaseRoot,()=>stageWorkMateWorkspaceAsync(this.db,attemptId,root,writer,undefined,
-          {worktrees:manager,projectId:'stages',draftsRoot:stageRoot,sharedGroup:true}));
-        if (!stage) throw new Error('项目过大，无法准备独立副本，原文件已保留');
+      await fs.mkdir(stageRoot, { recursive: true, mode: 0o770 });
+      const manager = new WorktreeManager(stageRoot, stageRoot);
+      const stage = await this.leases.serialize(leaseRoot, () => stageWorkMateWorkspaceAsync(this.db, attemptId, root, writer, undefined,
+        { worktrees: manager, projectId: 'stages', draftsRoot: stageRoot, sharedGroup: true }));
+      if (stage) {
         // Preserve the shared root's inherited ACL mask for members running under another Unix account.
-        for (let directory=stage.cwd;isPathWithinRoot(stageRoot,directory);directory=path.dirname(directory)) {
-          await fs.chmod(directory,0o770);
-          if (directory===stageRoot) break;
+        for (let directory = stage.cwd; isPathWithinRoot(stageRoot, directory); directory = path.dirname(directory)) {
+          await fs.chmod(directory, 0o770);
+          if (directory === stageRoot) break;
         }
         await sharePrivateCopy(stage.cwd);
       }
       const cwd = stage?.cwd ?? root;
-      this.executions.set(attemptId,{cwd,root,leaseRoot,release,stage});
+      this.executions.set(attemptId, { cwd, root, leaseRoot, release, stage });
       return cwd;
     } catch (error) { release(); throw error; }
   }

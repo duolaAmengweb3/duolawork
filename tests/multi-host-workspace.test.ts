@@ -80,7 +80,7 @@ test('A → B → A restores the native session and its history cursor, survives
   } finally {await reopened?.close();await app.close();fs.rmSync(root,{recursive:true,force:true});}
 });
 
-test('Shared private copies retain the native session and handoff cursor for each original workspace',async()=>{
+test('Shared workspaces run directly on each bound directory and retain native sessions across A → B → A',async()=>{
   const {app,root,a,b,main}=fixture();
   try{
     const mate=app.workmates.create(main.id,{memberId:'two',title:'Shared Mate'}).thread;
@@ -95,7 +95,7 @@ test('Shared private copies retain the native session and handoff cursor for eac
     app.db.workspaces.set(main.id,'local','bound',a);
     await app.threads.sendUserMessage({threadId:main.id,body:'Return A'});
     assert.deepEqual(seen.map(turn=>turn.value),['A','B','A']);
-    assert.notEqual(seen[0].cwd,a);assert.notEqual(seen[0].cwd,seen[2].cwd);
+    assert.deepEqual(seen.map(turn=>turn.cwd),[a,b,a]);
     assert.notEqual(seen[0].session,seen[1].session);assert.equal(seen[0].session,seen[2].session);
     assert.equal(new HandoffEngine(app.db).getCursor(main.id,'one')?.nativeSessionId,seen[0].session);
   }finally{await app.close();fs.rmSync(root,{recursive:true,force:true});}
@@ -196,7 +196,7 @@ test('Workspace policy accepts dot folders and rejects physical symlink escapes 
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
-test('Remote RPCs isolate simultaneous writers, expose real conflicts, persist root edits and keep chat working after revocation',async()=> {
+test('Remote RPCs run simultaneous writers directly on root, expose explicit conflicts, persist root edits and keep chat working after revocation',async()=> {
   const {app,root,a,b}=fixture();
   let runner:DuolaWorkNodeRunner|undefined;
   try {
@@ -219,27 +219,32 @@ test('Remote RPCs isolate simultaneous writers, expose real conflicts, persist r
     const main=app.threads.createThread({title:'远端项目',activeOwnerMemberId:'remote-a',workspacePath:a,workspaceNodeId:node.id});
     mock.handlers.set('remote-a',async input=>{assert.equal(input.cwd,a);return{text:'直接使用原目录'};});
     await app.threads.sendUserMessage({threadId:main.id,body:'单会话'});
-    const mate=app.workmates.create(main.id,{title:'隔离写作',memberId:'remote-b'}).thread;
+    const mate=app.workmates.create(main.id,{title:'并发写作',memberId:'remote-b'}).thread;
     fs.writeFileSync(path.join(a,'same.txt'),'uncommitted source');
     let aDone!:()=>void,bDone!:()=>void;
     const aGate=new Promise<void>(resolve=>{aDone=resolve;}),bGate=new Promise<void>(resolve=>{bDone=resolve;});
     const cwds:string[]=[];
-    for(const [id,value,gate] of [['remote-a','all A bytes',aGate],['remote-b','all B bytes',bGate]] as const) {
+    for(const [id,file,value,gate] of [['remote-a','a.txt','all A bytes',aGate],['remote-b','b.txt','all B bytes',bGate]] as const) {
       mock.handlers.set(id,async input=>{
         cwds.push(input.cwd);
-        assert.notEqual(input.cwd,a);
+        assert.equal(input.cwd,a);
         assert.equal(fs.readFileSync(path.join(input.cwd,'same.txt'),'utf8'),'uncommitted source');
-        fs.writeFileSync(path.join(input.cwd,'same.txt'),value);
+        fs.writeFileSync(path.join(input.cwd,file),value);
         await gate;
-        return{text:'已完成独立修改'};
+        return{text:'已完成共享写入'};
       });
     }
-    const first=app.threads.sendUserMessage({threadId:main.id,body:'改同一个文件'});
-    const second=app.threads.sendUserMessage({threadId:mate.id,body:'也改同一个文件'});
+    const first=app.threads.sendUserMessage({threadId:main.id,body:'并发写 A'});
+    const second=app.threads.sendUserMessage({threadId:mate.id,body:'并发写 B'});
     await eventually(()=>cwds.length===2);
-    assert.notEqual(cwds[0],cwds[1]);
-    assert.equal(fs.readFileSync(path.join(a,'same.txt'),'utf8'),'uncommitted source');
+    assert.deepEqual(cwds,[a,a]);
     aDone();await first;bDone();await second;
+    assert.equal(fs.readFileSync(path.join(a,'a.txt'),'utf8'),'all A bytes');
+    assert.equal(fs.readFileSync(path.join(a,'b.txt'),'utf8'),'all B bytes');
+    assert.equal(fs.existsSync(path.join(root,'managed','stages')),false);
+    const baseline=await request('/threads/'+main.id+'/workmates/file?path='+encodeURIComponent('same.txt'));
+    await request('/threads/'+main.id+'/workmates/file','POST',{path:'same.txt',baseSha256:baseline.baseSha256,content:'all A bytes'});
+    await request('/threads/'+mate.id+'/workmates/file','POST',{path:'same.txt',baseSha256:'stale-sha',content:'all B bytes'});
     const [conflict]=app.workmates.workspaceConflicts(main.id);
     assert.equal(conflict.originalPath,'same.txt');
     const comparison=await request('/threads/'+main.id+'/workmates/file?conflict='+encodeURIComponent(conflict.path));

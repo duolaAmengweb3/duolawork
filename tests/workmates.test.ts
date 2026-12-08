@@ -238,43 +238,46 @@ test('Queued WorkMate transfers survive a restart and an idempotency key starts 
   }
 });
 
-test('Concurrent Mate native-workspace adapters retain a stale draft as a separate file', async () => {
+test('Concurrent Mate turns run directly on the workspace without blocking while explicit stale writes retain conflict drafts', async () => {
   const { app, temp, workspace } = setup();
-  const before = latch();
-  const letSecondPublish = latch();
+  const entered = latch();
+  const release = latch();
   try {
     fs.writeFileSync(path.join(workspace, 'report.md'), 'original\n');
     const main = app.threads.createThread({ title: 'Main', activeOwnerMemberId: 'writer', workspacePath: workspace });
     const first = app.workmates.create(main.id, { title: 'First', memberId: 'reviewer' }).thread;
     const second = app.workmates.create(main.id, { title: 'Second', memberId: 'second' }).thread;
     app.registry.mockDriver.handlers.set('reviewer', async input => {
-      await before.promise;
-      assert.notEqual(input.cwd, workspace);
-      fs.writeFileSync(path.join(input.cwd, 'report.md'), 'first\n');
+      assert.equal(input.cwd, workspace);
+      entered.resolve();
+      await release.promise;
+      fs.writeFileSync(path.join(input.cwd, 'first.md'), 'first\n');
       return { text: 'first draft' };
     });
     app.registry.mockDriver.handlers.set('second', async input => {
-      assert.notEqual(input.cwd, workspace);
-      assert.equal(fs.readFileSync(path.join(input.cwd, 'report.md'), 'utf8'), 'original\n');
-      fs.writeFileSync(path.join(input.cwd, 'report.md'), 'second\n');
-      before.resolve();
-      await letSecondPublish.promise;
+      assert.equal(input.cwd, workspace);
+      fs.writeFileSync(path.join(input.cwd, 'second.md'), 'second\n');
       return { text: 'second draft' };
     });
     const a = app.threads.sendUserMessage({ threadId: first.id, body: '写第一版' });
-    const b = app.threads.sendUserMessage({ threadId: second.id, body: '写第二版' });
+    await entered.promise;
+    await app.threads.sendUserMessage({ threadId: second.id, body: '写第二版' });
+    release.resolve();
     await a;
-    letSecondPublish.resolve();
-    const secondResult = await b;
+    assert.equal(fs.readFileSync(path.join(workspace, 'first.md'), 'utf8'), 'first\n');
+    assert.equal(fs.readFileSync(path.join(workspace, 'second.md'), 'utf8'), 'second\n');
+    const initial = await app.workmates.readWorkspace(first.id, 'report.md');
+    await app.workmates.writeWorkspace(first.id, 'report.md', initial.baseSha256, 'first\n');
+    const stale = await app.workmates.writeWorkspace(second.id, 'report.md', initial.baseSha256, 'second\n');
+    assert.equal(stale.conflict, true);
     assert.equal(fs.readFileSync(path.join(workspace, 'report.md'), 'utf8'), 'first\n');
     const conflict = fs.readdirSync(workspace).find(file => file.startsWith('report.conflict-Second-'));
     assert.ok(conflict);
     assert.equal(fs.readFileSync(path.join(workspace, conflict), 'utf8'), 'second\n');
-    assert.match(secondResult.agentMessage.body, /冲突保留稿/);
     assert.throws(() => app.workmates.workspaceRead(second.id, '../test.sqlite'), /工作目录内/);
   } finally {
-    before.resolve();
-    letSecondPublish.resolve();
+    entered.resolve();
+    release.resolve();
     await app.close();
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -443,7 +446,7 @@ test('Authorized revisions stay in the local drafting scope and stop after three
     app.registry.mockDriver.handlers.set('writer', async input => {
       if (input.workspaceOnly) {
         rounds++;
-        assert.notEqual(input.cwd, workspace);
+        assert.equal(input.cwd, workspace);
         assert.equal(input.mcpServers?.length ?? 0, 0);
         fs.writeFileSync(path.join(input.cwd, 'report.md'), '# 第 ' + rounds + ' 版报告');
       }
@@ -463,47 +466,41 @@ test('Authorized revisions stay in the local drafting scope and stop after three
   } finally { await app.close(); fs.rmSync(temp, { recursive: true, force: true }); }
 });
 
-test('Main and Mate stage complete file trees and preserve binary, large, and concurrent changes', async () => {
+test('Main and Mate run concurrently on large non-Git shared directories without copying or blocking', async () => {
   const { app, temp, workspace } = setup();
   const writerEntered = latch();
   const release = latch();
   let primary: Promise<unknown> | undefined;
   try {
-    for (let i = 0; i < 110; i++) fs.writeFileSync(path.join(workspace, 'input-' + i + '.txt'), String(i));
-    fs.writeFileSync(path.join(workspace, 'chart.png'), Buffer.from([1, 2, 3]));
-    fs.writeFileSync(path.join(workspace, 'obsolete.txt'), 'old');
+    const bulkDir = path.join(workspace, 'bulk');
+    fs.mkdirSync(bulkDir, { recursive: true });
+    for (let i = 0; i < 4050; i++) fs.writeFileSync(path.join(bulkDir, `f-${i}.txt`), String(i));
     const main = app.threads.createThread({ title: 'Main', activeOwnerMemberId: 'writer', workspacePath: workspace });
     const mate = app.workmates.create(main.id, { title: 'Mate', memberId: 'reviewer' });
     app.registry.mockDriver.handlers.set('writer', async input => {
-      assert.notEqual(input.cwd, workspace);
-      assert.equal(fs.readFileSync(path.join(input.cwd, 'input-109.txt'), 'utf8'), '109');
-      fs.writeFileSync(path.join(input.cwd, 'chart.png'), Buffer.from([4, 5, 6]));
-      fs.writeFileSync(path.join(input.cwd, 'export.csv'), Buffer.alloc(800_000, 0x31));
-      fs.writeFileSync(path.join(input.cwd, 'bundle.zip'), Buffer.from([20, 42, 0]));
-      fs.unlinkSync(path.join(input.cwd, 'obsolete.txt'));
+      assert.equal(input.cwd, workspace);
+      fs.writeFileSync(path.join(input.cwd, 'export.csv'), 'ok\n');
       writerEntered.resolve();
       await release.promise;
       return { text: '已交付' };
     });
     app.registry.mockDriver.handlers.set('reviewer', async input => {
-      fs.writeFileSync(path.join(input.cwd, 'chart.png'), Buffer.from([7, 8, 9]));
-      fs.writeFileSync(path.join(input.cwd, 'obsolete.txt'), 'peer version');
+      assert.equal(input.cwd, workspace);
+      fs.writeFileSync(path.join(input.cwd, 'review-notes.txt'), 'reviewed\n');
       return { text: '已交付' };
     });
-    primary = app.threads.sendUserMessage({ threadId: main.id, body: '请生成 CSV 和图表' });
+    primary = app.threads.sendUserMessage({ threadId: main.id, body: '请生成 CSV' });
     await Promise.race([writerEntered.promise, primary]);
-    await app.threads.sendUserMessage({ threadId: mate.thread.id, body: '修订图表' });
+    await app.threads.sendUserMessage({ threadId: mate.thread.id, body: '写审阅记录' });
     release.resolve();
-    await primary;
-    assert.deepEqual(fs.readFileSync(path.join(workspace, 'chart.png')), Buffer.from([7, 8, 9]));
-    const [conflict] = app.workmates.workspaceConflicts(main.id);
-    assert.deepEqual(fs.readFileSync(path.join(workspace, conflict.path)), Buffer.from([4, 5, 6]));
-    assert.equal((await app.workmates.compareConflict(main.id, conflict.path)).proposed.editable, false);
-    assert.deepEqual(fs.readFileSync(path.join(workspace, 'export.csv')), Buffer.alloc(800_000, 0x31));
-    assert.deepEqual(fs.readFileSync(path.join(workspace, 'bundle.zip')), Buffer.from([20, 42, 0]));
-    assert.equal(fs.readFileSync(path.join(workspace, 'obsolete.txt'), 'utf8'), 'peer version');
-    assert.match(app.workmates.execution(main.id)!.body, /已有新改动，保留原件/);
+    const completed = await primary as { agentMessage: { turnStatus: string } };
+    assert.equal(completed.agentMessage.turnStatus, 'completed');
+    assert.equal(fs.readFileSync(path.join(workspace, 'export.csv'), 'utf8'), 'ok\n');
+    assert.equal(fs.readFileSync(path.join(workspace, 'review-notes.txt'), 'utf8'), 'reviewed\n');
+    const stageRow = app.db.sqlite.prepare("SELECT COUNT(*) AS n FROM v2_settings WHERE key LIKE 'workmate.stage:%'").get() as { n: number };
+    assert.equal(stageRow.n, 0);
   } finally {
+    writerEntered.resolve();
     release.resolve();
     await primary?.catch(() => {});
     await app.close();
@@ -670,9 +667,8 @@ test('Solo workspace main thread skips staging, preserves native session resume,
   try {
     fs.writeFileSync(path.join(workspace, 'note.txt'), 'hello\n');
     const main = app.threads.createThread({ title: 'Solo Workspace', activeOwnerMemberId: 'writer', workspacePath: workspace });
-    // Creating the untouched default Mate when viewing the workspace must not enable staging on solo main chats.
+    // Creating the untouched default Mate keeps solo main chats running directly in the bound workspace.
     assert.equal(app.workmates.list(main.id).length, 1);
-    assert.equal(app.workmates.stagingWorkspacePath(main.id), null);
 
     const seen: Array<{ cwd: string; nativeSessionId: string }> = [];
     app.registry.mockDriver.handlers.set('writer', async input => {

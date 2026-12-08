@@ -92,13 +92,6 @@ export class WorkMateEngine {
     return this.db.workspaces.resolve(threadId);
   }
 
-  public stagingWorkspacePath(threadId: string, opts?: { force?: boolean }): string | null {
-    const workspace = this.resolveWorkspace(threadId);
-    if (!workspace.effectivePath || workspace.effectiveHostKey !== 'local') return null;
-    return opts?.force || this.db.workspaces.shared(threadId, workspace.effectivePath, 'local')
-      ? workspace.effectivePath : null;
-  }
-
   public taskThreadId(task: TaskRecord): string {
     const assigned = this.db.sqlite.prepare('SELECT mate_thread_id FROM v2_workmate_task_mates WHERE task_id = ?')
       .get(task.id) as { mate_thread_id: string } | undefined;

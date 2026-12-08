@@ -5,7 +5,7 @@ import path from 'node:path';
 import {test} from 'node:test';
 import {DuolaWorkApp} from '../src/server/app.js';
 
-test('Codex retains a native workspace session while each turn receives a new private copy',async()=>{
+test('Codex retains a native workspace session across A → B → A while running directly in shared workspaces',async()=>{
  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'dw-codex-stage-'))),command=path.join(root,'codex.cjs');
  fs.writeFileSync(command,`#!${process.execPath}
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
@@ -40,6 +40,6 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   const attempts=turns.map(turn=>app.registry.listAttempts({threadId:main.id}).find(attempt=>attempt.id===turn.attemptId)!);
   assert.equal(attempts[0].nativeSessionId,attempts[2].nativeSessionId);assert.notEqual(attempts[0].nativeSessionId,attempts[1].nativeSessionId);
   const cwds=fs.readFileSync(path.join(root,'cwds'),'utf8').trim().split('\n');
-  assert.notEqual(cwds[0],a);assert.notEqual(cwds[0],cwds[2]);
+  assert.deepEqual(cwds,[a,b,a]);
  }finally{await app.close();fs.rmSync(root,{recursive:true,force:true});}
 });

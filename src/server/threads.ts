@@ -36,7 +36,7 @@ import { gitPull, discoverGitWorkspace } from './git-workspace.js';
 import type { WorktreeManager } from './worktrees.js';
 import { DEVELOPMENT_TOOLS, DEVELOPMENT_TOOL_NAMES, type DevelopmentTools } from './development-tools.js';
 import { SUBMIT_PLAN_TOOL, PLAN_INSTRUCTIONS, normalizePlan, parsePlanReply, planMarkdown } from './plans.js';
-import { getWorkMateStage, stageWorkMateWorkspace, stageWorkMateWorkspaceAsync, workMateFilesNote, readWorkMateFile, writeWorkMateFile } from './workmate-workspace.js';
+import { getWorkMateStage, workMateFilesNote, readWorkMateFile, writeWorkMateFile } from './workmate-workspace.js';
 import {
   canSelectWorkspaceDirectory,
   isExcludedClaudeVps,
@@ -174,7 +174,6 @@ function pendingOwnerSwitch(messages: ThreadMessageRecord[], targetMemberId: str
 }
 
 export class ThreadEngine {
-  private get workspaceLeases() { return this.db.workspaces.leases; }
   public readonly queue: ThreadQueue;
   public readonly approvals: TurnApprovals;
   private readonly listeners = new Set<ServerEventListener>();
@@ -200,7 +199,6 @@ export class ThreadEngine {
   public actionHandler?: StructuredActionHandler;
   public workMateContext?: (threadId: string) => string;
   public workMateWorkspace?: (threadId: string) => Pick<ThreadRecord, 'workspacePath' | 'workspaceNodeId'> | undefined;
-  public stageWorkMatePath?: (threadId: string, opts?: { force?: boolean }) => string | null;
 
   constructor(
     private readonly db: DuolaWorkDatabase,
@@ -1408,9 +1406,6 @@ export class ThreadEngine {
     let activePacket: BuiltHandoffPacket | null = null;
     let toolClarificationCard: ClarificationCardData | null = null;
     let proposedPlan: PlanProposal | null = null;
-    let staging: Awaited<ReturnType<typeof stageWorkMateWorkspaceAsync>> = null;
-    let keepStaging = false;
-    let releaseWorkspace = () => {};
     try {
       if (workspace?.workspacePath && this.probeWorkspace && !await this.probeWorkspace(targetMember,workspace.workspacePath).catch(()=>false)) {
         workspace.workspacePath=null;
@@ -1474,17 +1469,6 @@ export class ThreadEngine {
         full || needsProtocolSync || Boolean(pendingSwitchNotice) || previousState?.[key] !== stateSignatures[key];
 
       const remoteRevision = revising && targetMember.driverKind === 'remote-bridge';
-      const sharedWorkspace = Boolean(workspacePath && this.db.workspaces.shared(thread.id,workspacePath,resolvedWorkspace.targetHostKey!));
-      const stagedRoot = !readOnly && !observing && workspaceNodeId===null && workspacePath &&
-        (remoteRevision || sharedWorkspace || revising) ? workspacePath : null;
-      if (!readOnly && !observing && workspacePath && !workspaceNodeId) {
-        releaseWorkspace = await this.workspaceLeases.enter(await discoverGitWorkspace(workspacePath) ?? workspacePath,Boolean(stagedRoot));
-      }
-      if (stagedRoot) {
-        staging = await this.workspaceLeases.serialize(await discoverGitWorkspace(stagedRoot) ?? stagedRoot,()=>stageWorkMateWorkspaceAsync(this.db,attemptId,stagedRoot,thread.title,undefined,
-          {worktrees:this.worktrees,projectId:thread.projectId}));
-        if (!staging) throw new Error('项目副本超过当前处理容量，请缩小选定的工作目录后继续；原文件已保留');
-      }
       const afterStageMsg = this.getMessage(placeholderAgentMsg.id);
       if (afterStageMsg?.turnStatus === 'canceled') {
         return {
@@ -1529,7 +1513,7 @@ export class ThreadEngine {
       const formatPromptForDriver = (packet: BuiltHandoffPacket | null, full = false): string => {
         if (observing) return cleanBody;
         if (remoteRevision) return cleanBody + '\n\n若修订现有共享文本，分别输出 <duolawork_edit>{"path":"原稿相对路径","content":"修订后的完整正文"}</duolawork_edit>。若原稿证据不全，说明缺失内容。';
-        if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径修订，完成后工作台会发布变更。';
+        if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径直接修订。';
         const parts: string[] = [];
         const sync = needsProtocolSync || full;
         if (planning) parts.push(PLAN_INSTRUCTIONS);
@@ -1545,7 +1529,6 @@ export class ThreadEngine {
             : '当前无活跃协作。'));
         }
         if (input.isTaskReceipt) parts.push('这是系统返回的任务交付。请向用户汇总结果，本轮不管理任务。');
-        if (staging) parts.push('本轮从独立副本读取、修改和生成交付文件。使用当前工作目录下的相对路径，完成时工作台会将改动发布到共享目录，保留并发冲突稿。');
         if (packet) parts.push(packet.fullPrompt);
         return parts.join('\n\n');
       };
@@ -1657,8 +1640,8 @@ export class ThreadEngine {
         threadId: thread.id,
         member: targetMember,
         scopeKey: `thread:${thread.id}:${targetMember.id}:${workspaceScopeSuffix(nativeWorkspaceScope)}`,
-        cwd: staging?.cwd ?? cwd,
-        workspace: {kind:workspacePath ? 'bound' : 'scratch',root:workspacePath??undefined,shared:sharedWorkspace},
+        cwd,
+        workspace: {kind:workspacePath ? 'bound' : 'scratch',root:workspacePath??undefined,shared:false},
         existingNativeSessionId: observing || revising || workspaceChanged
           ? null : cursor?.nativeSessionId ?? null,
         existingBridgeMeta: observing || revising ? null : existingBridgeMeta,
@@ -1829,17 +1812,8 @@ export class ThreadEngine {
         proposedPlan ||= parsePlanReply(cleanedBody);
         if(proposedPlan)cleanedBody=planMarkdown(proposedPlan);
       }
-      if (remoteRevision) cleanedBody = this.applyRemoteRevision(cleanedBody, staging, targetMember.name);
-      let published: Array<{path:string;conflict:boolean;removed?:boolean;deletionConflict?:boolean}> = [];
-      if (staging && this.getMessage(placeholderAgentMsg.id)?.turnStatus !== 'canceled') {
-        try {
-          published = await this.workspaceLeases.serialize(await discoverGitWorkspace(staging.root) ?? staging.root,()=>staging!.publishAsync());
-        } catch (error) {
-          keepStaging = true;
-          staging.markFailed();
-          throw new Error('共享文件发布失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message);
-        }
-      }
+      if (remoteRevision) cleanedBody = this.applyRemoteRevision(cleanedBody, workspacePath, targetMember.name);
+      const published: Array<{path:string;conflict:boolean;removed?:boolean;deletionConflict?:boolean}> = [];
       if (result.publishedFiles?.length) {
         published.push(...result.publishedFiles);
         for (const file of result.publishedFiles.filter(file=>file.conflict || file.deletionConflict)) {
@@ -1929,7 +1903,7 @@ export class ThreadEngine {
 
         this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: finalMsg });
       }
-      if ((observing || revising || staging) && finalMsg.turnStatus !== 'canceled') this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: finalMsg });
+      if ((observing || revising) && finalMsg.turnStatus !== 'canceled') this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: finalMsg });
 
       return {
         userMessage: userMsg,
@@ -1947,9 +1921,6 @@ export class ThreadEngine {
         this.emit({ type: 'thread.message_updated', threadId: thread.id, payload: recovering });
         return { userMessage: userMsg, agentMessage: recovering, handoffBytes: activePacket?.handoffBytes ?? 0 };
       }
-      const retained = staging && (keepStaging || await staging.retainDraftAsync()) ? staging.cwd : '';
-      if (retained) keepStaging = true;
-      const draftNote = retained && !errText.includes(retained) ? '\n\n未发布草稿保留在 ' + retained : '';
       if (currentMsg?.turnStatus === 'completed') {
         return { userMessage: userMsg, agentMessage: currentMsg, handoffBytes: activePacket?.handoffBytes ?? 0 };
       }
@@ -1966,13 +1937,12 @@ export class ThreadEngine {
           .prepare(
             `UPDATE v2_thread_messages
              SET turn_status = 'canceled',
-                 body = (CASE WHEN trim(body) = '' THEN '已停止本轮生成' ELSE body END) || ?,
+                 body = CASE WHEN trim(body) = '' THEN '已停止本轮生成' ELSE body END,
                  tool_trace_json = COALESCE(?, tool_trace_json),
                  updated_at = ?
              WHERE id = ?`
           )
           .run(
-            draftNote,
             canceledTrace.length > 0 ? JSON.stringify(canceledTrace) : null,
             now,
             placeholderAgentMsg.id
@@ -1996,8 +1966,8 @@ export class ThreadEngine {
         )
         .run(
           errText === 'ATTEMPT_TIMED_OUT'
-            ? chatTimeoutMessage(this.registry.getAttempt(attemptId)?.errorMessage) + draftNote
-            : `暂时未能收到回复：${errText}` + draftNote,
+            ? chatTimeoutMessage(this.registry.getAttempt(attemptId)?.errorMessage)
+            : `暂时未能收到回复：${errText}`,
           failedTrace.length > 0 ? JSON.stringify(failedTrace) : null,
           now,
           placeholderAgentMsg.id
@@ -2009,8 +1979,6 @@ export class ThreadEngine {
       }
       throw err;
     } finally {
-      releaseWorkspace();
-      if (!keepStaging) await staging?.clearAsync();
       if (live && this.liveTurns.get(placeholderAgentMsg.id) === live) this.liveTurns.delete(placeholderAgentMsg.id);
       if (claims) this.sandbox.revokeToken(claims.token);
     }
@@ -2032,15 +2000,15 @@ export class ThreadEngine {
    * and advances the member's handoff cursor (including `bridge_meta_json` & settled revisions)
    * without re-running the model!
    */
-  private applyRemoteRevision(text: string, staging: ReturnType<typeof stageWorkMateWorkspace> | null, writer: string) {
+  private applyRemoteRevision(text: string, workspaceRoot: string | null, writer: string) {
     const edits = actionBlocks(text, /<duolawork_edit>([\s\S]*?)<\/duolawork_edit>/gi);
-    if (edits.matches.length && !staging) throw new Error('远端返工需要绑定共享工作目录');
+    if (edits.matches.length && !workspaceRoot) throw new Error('远端返工需要绑定工作目录');
     for (const match of edits.matches) {
       const edit = JSON.parse(match[1]) as { path?: string; content?: string };
       if (typeof edit.path !== 'string' || typeof edit.content !== 'string') throw new Error('远端返工返回的文件格式无效');
-      const file = readWorkMateFile(staging!.cwd, edit.path);
+      const file = readWorkMateFile(workspaceRoot!, edit.path);
       if (file.baseSha256 === null) throw new Error('找不到本次返工的原稿：' + edit.path);
-      writeWorkMateFile(staging!.cwd, edit.path, file.baseSha256, edit.content, writer);
+      writeWorkMateFile(workspaceRoot!, edit.path, file.baseSha256, edit.content, writer);
     }
     return edits.cleaned.trim() || '已返回修订稿';
   }
@@ -2102,7 +2070,7 @@ export class ThreadEngine {
       const author = this.db.getMember(memberId);
       try {
         if (r.workmate_kind === 'rework' && author?.driverKind === 'remote-bridge') {
-          rawText = this.applyRemoteRevision(rawText, staging, author.name);
+          rawText = this.applyRemoteRevision(rawText, staging?.cwd ?? this.db.workspaces.resolve(threadId).effectivePath, author.name);
         }
         if (staging) stagedNote = workMateFilesNote(staging.publish());
       } catch (error) {

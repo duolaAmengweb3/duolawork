@@ -15,8 +15,7 @@ import { validateCronExpr } from './scheduler.js';
 import type { SpaceStore } from './space.js';
 import type { ThreadEngine } from './threads.js';
 import type { WorktreeManager } from './worktrees.js';
-import { getWorkMateStage, stageWorkMateWorkspaceAsync, workMateFilesNote } from './workmate-workspace.js';
-import { discoverGitWorkspace } from './git-workspace.js';
+import { getWorkMateStage, workMateFilesNote } from './workmate-workspace.js';
 import {
   isExcludedClaudeVps,
   type MemberRecord,
@@ -44,7 +43,6 @@ export class TaskEngine {
   private readonly checking = new Set<string>();
   public space?: SpaceStore;
   public workMateWorkspace?: (threadId: string) => string | null;
-  public stageWorkMatePath?: (threadId: string) => string | null;
   public scopedToolExecutor?: (
     claims: ScopedTurnClaims,
     toolName: string,
@@ -646,10 +644,6 @@ export class TaskEngine {
     let step: TaskStepRecord | null = null;
     let task: TaskRecord | null = null;
     let workerClaimsToken: string | null = null;
-    let staging: Awaited<ReturnType<typeof stageWorkMateWorkspaceAsync>> = null;
-    let keepStaging = false;
-    let releaseWorkspace = () => {};
-    let leaseRoot: string | null = null;
 
     try {
       step = this.getStep(stepId);
@@ -698,17 +692,7 @@ export class TaskEngine {
           .prepare(`UPDATE v2_task_steps SET worktree_path = ?, worktree_branch = ? WHERE id = ?`)
           .run(worktreePath, worktreeBranch, step.id);
       }
-      const stageRoot = !worktreePath && ['codex-app-server', 'claude-cli', 'acp-stdio', 'mock'].includes(worker.driverKind)
-        ? this.stageWorkMatePath?.(task.sourceThreadId) : null;
       const attemptId = 'att_' + randomUUID().slice(0, 12);
-      if (stageRoot) {
-        leaseRoot = await discoverGitWorkspace(stageRoot) ?? stageRoot;
-        releaseWorkspace = await this.db.workspaces.leases.enter(leaseRoot,true);
-        staging = await this.db.workspaces.leases.serialize(leaseRoot,()=>stageWorkMateWorkspaceAsync(this.db, attemptId, stageRoot, worker.name, undefined,
-          {worktrees:this.worktrees,projectId:this.threads.getThread(task!.sourceThreadId)?.projectId}));
-        if (!staging) throw new Error('暂时无法准备独立工作区，原项目文件已保留');
-        cwd = staging?.cwd ?? stageRoot;
-      }
 
       // Build clean, isolated Worker prompt
       const upstreamSummaries = this.collectAcceptedUpstreamOutputs(run.id, step.dependsOnStepIds);
@@ -725,7 +709,6 @@ export class TaskEngine {
         '请按实际成果提交。交付文件请先保存到约定目录；总目标明确给出完整文本时，在 step_submit_result 的 material 结果中用 expectedText 保留原文供系统读回核对；外部操作请在 step_submit_result 的 outcome 中声明 external，可提供目标资源只读 GET 和预期字段以便系统核对。外部操作结果未知时勿再次执行。无法调用提交工具时，在正文后另起一行用 <duolawork_outcome> 包含同一份 JSON 结果要求，再以 </duolawork_outcome> 结束。',
         ...(this.outcomes.get(step.id) ? ['本步约定的交付要求：'+JSON.stringify(this.outcomes.get(step.id)!.spec)] : [])
       ];
-      if (staging) promptLines.push('本次步骤使用共享目录的独立副本。使用相对路径修改，新产物与冲突稿会在步骤交付后发布到共享目录。');
       const linkedMaterialsDigest =
         this.space?.getTaskLinkedMaterialsDigest(task.id, task.sourceThreadId, {
           includeLocalPaths: worker.location === 'local' || worker.location === 'local-node'
@@ -800,8 +783,8 @@ export class TaskEngine {
         member: worker,
         scopeKey: step.isolatedSessionKey,
         cwd,
-        workspace: {kind:task.spec.workspaceRepoPath ? 'bound' : 'scratch',root:task.spec.workspaceRepoPath??undefined,shared:true},
-        existingNativeSessionId: staging ? null : step.nativeSessionId ?? this.scopeNativeSession.get(step.isolatedSessionKey) ?? null,
+        workspace: {kind:task.spec.workspaceRepoPath ? 'bound' : 'scratch',root:task.spec.workspaceRepoPath??undefined,shared:false},
+        existingNativeSessionId: step.nativeSessionId ?? this.scopeNativeSession.get(step.isolatedSessionKey) ?? null,
         existingBridgeMeta: this.scopeBridgeMeta.get(step.isolatedSessionKey) ?? null,
         baseArtifactId: run.finalArtifactId,
         baseArtifactVersion: run.finalArtifactId ? this.artifacts.getArtifact(run.finalArtifactId)?.headVersion ?? null : null,
@@ -854,23 +837,6 @@ export class TaskEngine {
           : blockedMatch
             ? blockedMatch[1].trim()
             : submitted.text;
-      if (staging && subStatus === 'submitted') {
-        try {
-          const published = await this.db.workspaces.leases.serialize(leaseRoot!,()=>staging!.publishAsync());
-          if (published.length) {
-            subContent += workMateFilesNote(published);
-            this.threads.emit({ type: 'thread.space_updated', threadId: task.sourceThreadId });
-          }
-        } catch (error) {
-          keepStaging = true;
-          staging.markFailed();
-          throw new Error('共享文件发布失败，草稿保留在 ' + staging.cwd + '。' + (error as Error).message);
-        }
-      }
-      if (staging && subStatus === 'blocked' && await staging.retainDraftAsync()) {
-        keepStaging = true;
-        subContent += '\n\n未发布草稿保留在 ' + staging.cwd;
-      }
       const cleanedDeliverable = cleanDeliverableText(subContent);
 
       let commitSha: string | null = null;
@@ -942,11 +908,7 @@ export class TaskEngine {
       // Automatically wake pinned `task.leadMemberId` in per-run `task.leadSessionKey` to review!
       await this.runLeadStepReview(task, run, this.getStep(step.id)!, submission);
     } catch (err) {
-      let msg = (err as Error).message || '执行发生未知错误';
-      if (staging && !keepStaging && await staging.retainDraftAsync()) {
-        keepStaging = true;
-        msg += '\n\n未发布草稿保留在 ' + staging.cwd;
-      }
+      const msg = (err as Error).message || '执行发生未知错误';
       const curRun = this.getRun(runId);
       const curStep = step ? this.getStep(step.id) : this.getStep(stepId);
       if (curRun?.status === 'canceled' || curStep?.status === 'canceled') {
@@ -975,8 +937,6 @@ export class TaskEngine {
       if (workerClaimsToken) {
         this.sandbox.revokeToken(workerClaimsToken);
       }
-      try { if (!keepStaging) await staging?.clearAsync(); }
-      finally { releaseWorkspace(); }
       this.activeStepRuns.delete(stepId);
     }
   }
