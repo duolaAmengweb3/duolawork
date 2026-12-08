@@ -63,7 +63,9 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(sync);
     };
-    const hideFirst = () => {
+    const hideFirst = (e: PointerEvent) => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (e.button !== 2 && !el?.closest('[aria-haspopup],[data-slot=menu],.chat-context-menu')) return;
       bridge.previewVisibility(threadId, false);
       last = '';
       cancelAnimationFrame(frame);
@@ -76,7 +78,6 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
     mutations.observe(document.body, { childList: true, subtree: true, attributes: true,
       attributeFilter: ['class','hidden','open','style','role','aria-modal','data-state','data-slot'] });
     document.addEventListener('pointerdown', hideFirst, true);
-    document.addEventListener('keydown', hideFirst, true);
     document.addEventListener('visibilitychange', sync);
     document.addEventListener('scroll', sync, true);
     window.addEventListener('resize', sync);
@@ -92,7 +93,6 @@ export default function PreviewPane({ threadId }: { threadId: string }) {
       cancelAnimationFrame(frame);
       cancelAnimationFrame(resumeFrame);
       document.removeEventListener('pointerdown', hideFirst, true);
-      document.removeEventListener('keydown', hideFirst, true);
       document.removeEventListener('visibilitychange', sync);
       document.removeEventListener('scroll', sync, true);
       window.removeEventListener('resize', sync);

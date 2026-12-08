@@ -1,15 +1,33 @@
-const {BaseWindow,WebContentsView,session,app}=require('electron');const {randomUUID,createHash}=require('node:crypto');const fs=require('node:fs');const path=require('node:path');
+const {BaseWindow,WebContentsView,session,app}=require('electron');const {randomUUID,createHash}=require('node:crypto');const fs=require('node:fs');const os=require('node:os');const path=require('node:path');
 const CDP=require('./preview-cdp.cjs');
 const PARTITION='persist:duolawork-preview';
 const presets={desktop:[1280,800],mobile:[390,844],tablet:[768,1024],'iphone-se':[375,667],'iphone-16':[402,874],'pixel-9':[412,915],'ipad-pro':[1024,1366]};
+function readPreviewProxyUrl(){
+ const override=typeof process.env.DUOLAWORK_PREVIEW_PROXY_URL==='string'?process.env.DUOLAWORK_PREVIEW_PROXY_URL.trim():'';
+ if(override)return override.replace(/\/+$/,'');
+ if(process.env.DUOLAWORK_V2_TEST_MODE==='1')return '';
+ try{const raw=fs.readFileSync(path.join(os.homedir(),'.config','agent-hub','config.json'),'utf8');const cfg=JSON.parse(raw);
+  const proxy=typeof cfg?.browserProxyUrl==='string'?cfg.browserProxyUrl.trim():'';return proxy.replace(/\/+$/,'');}catch{return '';}
+}
 function createPreviewRuntime({getWindow,getAppUrl,normalizePreviewUrl,previewIsLoopback,shareablePreviewUrl}){
- const entries=new Map();const activeTabs=new Map();const profiles=new Set(['default']);const storages=new Map();let activeThreadId='';let geometry=null;let hiddenHost;
+ const entries=new Map();const activeTabs=new Map();const profiles=new Set(['default']);const storages=new Map();const storageReady=new Map();let activeThreadId='';let geometry=null;let hiddenHost;
  const profilesFile=path.join(app.getPath('userData'),'preview-profiles.json');try{for(const name of JSON.parse(fs.readFileSync(profilesFile,'utf8')))if(typeof name==='string'&&name.length<=64&&!/[\0\r\n]/.test(name))profiles.add(name);}catch{}
  function allow(value){const url=normalizePreviewUrl(value);if(!url)return false;const appUrl=getAppUrl();if(!appUrl)return true;const[target,trusted]=[new URL(url),new URL(appUrl)];return target.origin!==trusted.origin&&!(previewIsLoopback(url)&&previewIsLoopback(appUrl)&&target.port===trusted.port);}
  function storageFor(profileId){if(typeof profileId!=='string'||!profileId.trim()||profileId.length>64||/[\0\r\n]/.test(profileId))throw new Error('登录配置名称无效');if(storages.has(profileId))return storages.get(profileId);
   profiles.add(profileId);try{fs.mkdirSync(path.dirname(profilesFile),{recursive:true});fs.writeFileSync(profilesFile,JSON.stringify([...profiles]),{mode:0o600});}catch{}
   const safe=profileId.replace(/[^\w-]/g,'-').slice(0,32)+'-'+createHash('sha256').update(profileId).digest('hex').slice(0,12);const storage=session.fromPartition(profileId==='default'?PARTITION:PARTITION+'-'+safe);storages.set(profileId,storage);
-  storage.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));storage.setPermissionCheckHandler(()=>false);storage.setDevicePermissionHandler(()=>false);storage.on('will-download',event=>event.preventDefault());
+  const cleanUa=storage.getUserAgent().replace(/\s+(?:Electron|DuolaWork)\/[^\s]+/g,'');if(cleanUa)storage.setUserAgent(cleanUa);
+  const proxyUrl=readPreviewProxyUrl();
+  storageReady.set(profileId,proxyUrl?storage.setProxy({proxyRules:proxyUrl,proxyBypassRules:'localhost,127.0.0.1,::1,<local>'}).catch(()=>{}):Promise.resolve());
+  storage.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));storage.setPermissionCheckHandler(()=>false);storage.setDevicePermissionHandler(()=>false);
+  storage.on('will-download',(event,item)=>{
+   if(process.env.DUOLAWORK_V2_TEST_MODE==='1'){event.preventDefault();return;}
+   try{const dir=app.getPath('downloads');fs.mkdirSync(dir,{recursive:true});
+    const raw=path.basename(item.getFilename()||'download').replace(/[\\/:*?"<>|\0\r\n]+/g,'_').trim()||'download';
+    const parsed=path.parse(raw);let dest=path.join(dir,raw);let idx=1;
+    while(fs.existsSync(dest)&&idx<1000){dest=path.join(dir,`${parsed.name} (${idx++})${parsed.ext}`);}
+    item.setSavePath(dest);}catch{event.preventDefault();}
+  });
   storage.webRequest.onBeforeRequest((request,callback)=>{if(request.resourceType==='mainFrame')return callback({cancel:!allow(request.url)});const target=request.url.replace(/^wss:/,'https:').replace(/^ws:/,'http:');if(/^(data|blob):/.test(target))return callback({cancel:false});
    const entry=[...entries.values()].find(item=>item.view.webContents.id===request.webContentsId);const top=entry?.view.webContents.getURL()||entry?.pendingUrl||'';callback({cancel:!allow(target)||(previewIsLoopback(target)&&!previewIsLoopback(top))});});return storage;
  }
@@ -48,7 +66,7 @@ function createPreviewRuntime({getWindow,getAppUrl,normalizePreviewUrl,previewIs
   contents.on('render-process-gone',()=>{entry.errors.push('预览页已中断');entry.error='请刷新预览页';publish(entry);});layout();return entry;
  }
  async function theme(entry,value){if(!['system','light','dark'].includes(value))throw new Error('无效的预览主题');const debug=wc(entry).debugger;if(!debug.isAttached())debug.attach('1.3');await debug.sendCommand('Emulation.setEmulatedMedia',{features:value==='system'?[]:[{name:'prefers-color-scheme',value}]});entry.theme=value;}
- async function navigate(entry,value){if(!allow(value))throw new Error('此地址无法在预览中打开');entry.pendingUrl=normalizePreviewUrl(value);entry.error='';entry.revision++;publish(entry);const hidden=!entry.view.getVisible();if(hidden)entry.view.setVisible(true);try{const loading=wc(entry).loadURL(entry.pendingUrl);loading.catch(()=>{});await CDP.prepare(entry);await CDP.raceDialog(entry,'navigate',()=>loading);}catch(error){if(error.code!=='ERR_ABORTED'){entry.error='无法加载此地址';entry.pendingUrl='';publish(entry);throw new Error(entry.error);}}finally{if(hidden&&!wc(entry).isDestroyed())entry.view.setVisible(false);}return state(entry);}
+ async function navigate(entry,value){if(!allow(value))throw new Error('此地址无法在预览中打开');entry.pendingUrl=normalizePreviewUrl(value);entry.error='';entry.revision++;publish(entry);const hidden=!entry.view.getVisible();if(hidden)entry.view.setVisible(true);try{await (storageReady.get(entry.profileId)||Promise.resolve());const loading=wc(entry).loadURL(entry.pendingUrl);loading.catch(()=>{});await CDP.prepare(entry);await CDP.raceDialog(entry,'navigate',()=>loading);}catch(error){if(error.code!=='ERR_ABORTED'){entry.error='无法加载此地址';entry.pendingUrl='';publish(entry);throw new Error(entry.error);}}finally{if(hidden&&!wc(entry).isDestroyed())entry.view.setVisible(false);}return state(entry);}
  function resize(entry,args){const preset=args.mode==='fill'?'fill':args.preset??'freeform';if(preset==='fill'){entry.viewport='fit';entry.viewportSpec=null;}else{const original=presets[preset]??[Number(args.width)||728,Number(args.height)||844];let[width,height]=original;if(width<200||width>3840||height<200||height>3840)throw new Error('预览尺寸应在 200–3840 之间');if(args.orientation==='landscape'&&width<height||args.orientation==='portrait'&&width>height)[width,height]=[height,width];entry.viewport=preset;entry.viewportSpec={width:Math.round(width),height:Math.round(height)};}entry.emulation='';layout();publish(entry);return state(entry);}
  async function open(threadId,args){const tabId=args.tabId||(![...entries.values()].some(entry=>entry.threadId===threadId)?'default':'tab_'+randomUUID());const profileId=args.profileId||current(threadId)?.profileId||'default';const entry=entryFor(threadId,tabId,profileId);activeTabs.set(threadId,tabId);if(args.url)await navigate(entry,args.url);layout();publish(entry);return state(entry);}
  async function command(threadId,action,args={}){

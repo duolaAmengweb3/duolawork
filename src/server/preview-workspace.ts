@@ -18,9 +18,11 @@ const definitions:[string,string,Record<string,unknown>,string[]?][]=[
  ['recording_stop','停止录制并导出 WebM。',{...tab}]
 ];
 export const PREVIEW_TOOLS:DynamicToolDefinition[]=definitions.map(([name,description,properties,required])=>({name:'preview_'+name,description,inputSchema:{type:'object',properties,required:required??[],additionalProperties:false}}));
-const options=[{id:'deny',label:'取消',allow:false},{id:'allow',label:'允许这一次',allow:true}];
+const options=[{id:'deny',label:'取消',allow:false},{id:'allow',label:'允许这一次',allow:true},{id:'allow_origin',label:'本对话此站点均允许',allow:true}];
+const originOf=(url:unknown)=>{if(typeof url!=='string')return null;try{return new URL(url).origin;}catch{return null;}};
 export class PreviewWorkspace{
  private snapshots=new Map<string,{bytes:Buffer;id:string}>();private recordings=new Map<string,{id:string;threadId:string;tabId?:string;file:string;complete:boolean}>();
+ private allowedOrigins=new Map<string,Set<string>>();
  private recordingRoot:string;
  constructor(private readonly db:DuolaWorkDatabase,private readonly native?:PreviewNative,private readonly changed?:(threadId:string)=>void){
   this.recordingRoot=db.dbPath===':memory:'?path.join(os.tmpdir(),'dw-preview-recordings-'+process.pid):path.join(path.dirname(db.dbPath),path.parse(db.dbPath).name+'-preview-recordings');
@@ -36,13 +38,18 @@ export class PreviewWorkspace{
  snapshot(threadId:string,id:string|null){const snapshot=this.snapshots.get(threadId);return snapshot?.id===id?snapshot.bytes:undefined;}
  async recording(threadId:string,id:string|null){const record=id&&this.recordings.get(id);if(!record||record.threadId!==threadId||!record.complete)return null;const stat=await fs.stat(record.file).catch(()=>null);return stat&&stat.size<=50*1024*1024?fs.readFile(record.file):null;}
  desktopDisconnected(){for(const[id,record]of this.recordings)if(!record.complete){this.db.sqlite.prepare("UPDATE v2_preview_recordings SET status='failed' WHERE id=?").run(id);this.recordings.delete(id);this.changed?.(record.threadId);}}
- async close(){this.desktopDisconnected();this.recordings.clear();this.snapshots.clear();}
+ async close(){this.desktopDisconnected();this.recordings.clear();this.snapshots.clear();this.allowedOrigins.clear();}
  async tool(threadId:string,name:string,args:Record<string,unknown>,mode:PermissionMode,approve?:(request:TurnApprovalRequest)=>Promise<string|null>,active:()=>boolean=()=>true,manual=false){
   if(!PREVIEW_TOOLS.some(tool=>tool.name===name))throw new Error('未知的预览工具');
   const invoke=async(operation:string,input:Record<string,unknown>={})=>{if(!this.native||!manual&&!this.enabled(threadId)||!active())throw new Error('当前回合没有预览浏览器权限');return this.native(threadId,operation,{...(typeof args.tabId==='string'?{tabId:args.tabId}:{}),...input});};
   if(mode==='read_only'&&name!=='preview_status')throw new Error('只读回合仅可查看预览状态');
   if(name==='preview_status')return invoke('status');
-  const confirm=async(url:unknown,summary:string)=>{if(!manual&&(mode!=='full_access'||typeof url!=='string'||!previewIsLoopback(url))){const choice=await approve?.({kind:'browser',title:'确认网页操作',summary,detail:typeof url==='string'?new URL(url).origin:'当前预览',options});if(choice!=='allow')throw new Error('网页操作未获批准');}};
+  const confirm=async(url:unknown,summary:string)=>{if(manual||mode==='full_access')return;
+   const origin=originOf(url);
+   if(origin&&this.allowedOrigins.get(threadId)?.has(origin))return;
+   const choice=await approve?.({kind:'browser',title:'确认网页操作',summary,detail:origin??'当前预览',options});
+   if(choice==='allow_origin'&&origin){let allowed=this.allowedOrigins.get(threadId);if(!allowed){allowed=new Set();this.allowedOrigins.set(threadId,allowed);}allowed.add(origin);return;}
+   if(choice!=='allow')throw new Error('网页操作未获批准');};
   if(name==='preview_open'||name==='preview_navigate'){
    const url=normalizePreviewUrl(args.url);if(!url)throw new Error('仅支持 HTTPS 或本机回环 HTTP 地址');await confirm(url,'在预览中打开 '+new URL(url).origin);
    const result=await invoke(name==='preview_open'?'open':'navigate',{url,...(name==='preview_open'&&typeof args.profileId==='string'?{profileId:args.profileId}:{})});this.update(threadId,{url:result.url||url});return result;

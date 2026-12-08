@@ -1,17 +1,42 @@
 function inspectPreview(command) {
+  if (window !== window.top && /\/recaptcha\/(?:api2|enterprise)\/anchor/i.test(location.href) &&
+      (/[?&]size=invisible\b/i.test(location.href) || (window.innerWidth <= 265 && window.innerHeight <= 80))) {
+    return command.operation === 'guard' ? { sensitive: false, captureBlocked: false } : { ok: true, skipped: 'invisible-recaptcha-badge' };
+  }
   const clean = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 150);
   const challenge = /captcha|turnstile|challenge-platform|verify(?:ing)? (?:that )?you(?: are|'re) human|checking your browser|^just a moment[.…]*$|人机验证|人机校验|请完成安全验证/i;
   const sensitive = /pass(?:word|code)?|credential|secret|(?:api|access)[-_ ]?key|token|otp|one[-_ ]?time|cvv|cvc|card[-_ ]?(?:number|expiry)|recovery[-_ ]?code|密码|验证码|密钥/i;
   const visible = el => {
     const rect = el.getBoundingClientRect();
     const style = getComputedStyle(el);
-    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
+  };
+  const isInvisibleRecaptcha = el => {
+    if (el.closest?.('.grecaptcha-badge')) return true;
+    const src = el.getAttribute?.('src') || '';
+    if (/\/recaptcha\/(?:api2|enterprise)\/anchor/i.test(src)) {
+      if (/[?&]size=invisible\b/i.test(src)) return true;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 265 && rect.height <= 80) return true;
+    }
+    return false;
+  };
+  const onScreenChallengeFrame = el => {
+    if (!visible(el) || isInvisibleRecaptcha(el)) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.bottom <= 0 || rect.right <= 0) return false;
+    return challenge.test(el.title + ' ' + (el.getAttribute('src') || ''));
   };
   const pageText = () => (document.body?.innerText || '').slice(0, 12_000);
+  const challengeText = pageText()
+    .replace(/(?:this site is )?protected by recaptcha(?:\s+enterprise)?(?:\s+and the google[^.\n]*\.?)?/gi, '')
+    .replace(/受\s*recaptcha\s*保护/gi, '');
   const fields = [...document.querySelectorAll('input,textarea,[contenteditable=true]')];
-  if (challenge.test(document.title) || challenge.test(pageText()) ||
-      [...document.querySelectorAll('iframe')].some(el => challenge.test(el.title + ' ' + el.getAttribute('src'))) ||
-      document.querySelector('.g-recaptcha,.h-captcha,.cf-turnstile,#challenge-form')) {
+  if (challenge.test(document.title) || challenge.test(challengeText) ||
+      [...document.querySelectorAll('iframe')].some(onScreenChallengeFrame) ||
+      [...document.querySelectorAll('.g-recaptcha,.h-captcha,.cf-turnstile,#challenge-form')].some(
+        el => visible(el) && el.getAttribute('data-size') !== 'invisible' && !el.closest('.grecaptcha-badge')
+      )) {
     return { error: '页面要求人机验证。请在预览窗口中手动完成。' };
   }
 

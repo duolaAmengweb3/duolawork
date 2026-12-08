@@ -1733,7 +1733,9 @@ export class ThreadEngine {
           return this.actionHandler.executeTool(activeClaims, toolName, args);
         },
         onEvent: (ev) => {
-          if (ev.kind === 'waiting_for_receipt') {
+          if (ev.kind === 'started') {
+            this.queue.onTurnSteerable(thread.id);
+          } else if (ev.kind === 'waiting_for_receipt') {
             this.markWaitingForReceipt(placeholderAgentMsg.id);
           } else if (ev.kind === 'activity' && ev.phase) {
             // A reasoning block can finish after a tool or text stream has already started.

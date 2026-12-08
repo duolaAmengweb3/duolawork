@@ -1,8 +1,11 @@
 const fs=require('node:fs/promises');const os=require('node:os');const path=require('node:path');const {randomUUID,createHash}=require('node:crypto');
 const {BaseWindow,WebContentsView,session}=require('electron');const {inspectPreview}=require('./preview-dom.cjs');
 const sensitive=/password|passcode|credential|secret|(?:api|access)[-_ ]?key|token|otp|one[-_ ]?time|cvv|cvc|密码|验证码|密钥/i;
+const secretToken=/(?:Bearer\s+|\bsk-|\bghp_|\bgithub_pat_|\bAIza)[A-Za-z0-9_+.=/:-]+|(?:password|secret|api.?key|access.?token|session)\s*[:=]\s*[^\s,;]+/i;
 const challenge=/captcha|turnstile|challenge-platform|人机验证|人机校验/i;
 const redact=text=>String(text??'').replace(/(?:Bearer\s+|\bsk-|\bghp_|\bgithub_pat_|\bAIza)[A-Za-z0-9_+.=/:-]+/gi,'[已隐藏]').replace(/((?:password|secret|api.?key|access.?token|session)\s*[:=]\s*)[^\s,;]+/gi,'$1[已隐藏]').replace(/\b\d{6}\b/g,'[已隐藏]');
+const interactiveRoles=new Set(['button','link','textbox','searchbox','combobox','checkbox','radio','switch','tab','menuitem','menuitemcheckbox','menuitemradio','option','slider','spinbutton','listbox','treeitem','gridcell','menubar','tablist','textarea']);
+const skipRoles=new Set(['InlineTextBox','LineBreak','none','presentation','LayoutTable','LayoutTableRow','LayoutTableCell']);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function cdp(entry){const debug=entry.view.webContents.debugger;if(!debug.isAttached())debug.attach('1.3');return debug;}
 async function send(entry,method,args={},sessionId){return sessionId?cdp(entry).sendCommand(method,args,sessionId):cdp(entry).sendCommand(method,args);}
@@ -18,9 +21,10 @@ async function initialize(entry){if(entry.cdpReady)return;entry.childSessions=ne
  await send(entry,'Page.enable');await send(entry,'Accessibility.enable');await send(entry,'Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true}).catch(()=>{});
 }
 async function contexts(entry){await initialize(entry);const result=[];
- for(const sessionId of [undefined,...entry.childSessions.keys()]){
-  try{const tree=await send(entry,'Page.getFrameTree',{},sessionId);const frames=[];const collect=node=>{frames.push(node.frame);for(const child of node.childFrames??[])collect(child);};collect(tree.frameTree);
-   for(const frame of frames){try{const world=await send(entry,'Page.createIsolatedWorld',{frameId:frame.id,worldName:'duolawork-preview-safe'},sessionId);result.push({sessionId,frameId:frame.id,contextId:world.executionContextId});}catch{}}
+ for(const[sessionId,targetInfo]of[[undefined,undefined],...entry.childSessions.entries()]){
+  if(targetInfo?.url&&/\/recaptcha\/(?:api2|enterprise)\/(?:anchor|bframe)/i.test(targetInfo.url))continue;
+  try{const tree=await send(entry,'Page.getFrameTree',{},sessionId);const mainId=tree.frameTree.frame.id;const frames=[];const collect=node=>{frames.push(node.frame);for(const child of node.childFrames??[])collect(child);};collect(tree.frameTree);
+   for(const frame of frames){if(frame.url&&/\/recaptcha\/(?:api2|enterprise)\/(?:anchor|bframe)/i.test(frame.url))continue;try{const world=await send(entry,'Page.createIsolatedWorld',{frameId:frame.id,worldName:'duolawork-preview-safe'},sessionId);result.push({sessionId,frameId:frame.id,contextId:world.executionContextId,isMainFrame:!sessionId&&frame.id===mainId});}catch{}}
   }catch{}
  }return result;
 }
@@ -34,20 +38,27 @@ async function guards(entry,allowSensitive=false){if(entry.dialog)throw new Erro
 }
 function protectedAx(nodes){return nodes.some(node=>node.properties?.some(item=>item.name==='protected'&&item.value?.value===true)||
  ['textbox','searchbox','combobox'].includes(node.role?.value)&&sensitive.test(node.name?.value??''));}
-async function snapshot(entry,args){const checks=await guards(entry,true);let privatePage=checks.sensitive;const revision=entry.revision;const tree=[];entry.axTargets.clear();
- for(const[index,context]of checks.contexts.entries()){
+async function snapshot(entry,args){const checks=await guards(entry,true);let privatePage=checks.sensitive;const revision=entry.revision;const tree=[];const targets=[];entry.axTargets.clear();
+ const mainFrameId=checks.contexts[0]?.frameId;let contextNodes=0;
+ for(const context of checks.contexts){
   const{nodes}=await send(entry,'Accessibility.getFullAXTree',{frameId:context.frameId},context.sessionId);if(protectedAx(nodes??[]))privatePage=true;
-  for(const node of nodes??[]){if(node.ignored)continue;const ref='a_'+createHash('sha256').update(String(context.sessionId??'main')+context.frameId).digest('hex').slice(0,8)+'_'+String(node.backendDOMNodeId??node.nodeId).replace(/[^\w-]/g,'_');
-   if(node.backendDOMNodeId)entry.axTargets.set(ref,{...context,backendNodeId:node.backendDOMNodeId,revision});
-   tree.push({ref,id:ref,role:String(node.role?.value??''),name:redact(node.name?.value).slice(0,1000),frameId:context.frameId,
-    properties:(node.properties??[]).filter(item=>['checked','selected','disabled','expanded','level','required'].includes(item.name)).map(item=>({name:item.name,value:item.value?.value}))});
+  for(const node of nodes??[]){if(node.ignored)continue;const role=String(node.role?.value??'');if(skipRoles.has(role))continue;
+   const rawName=redact(node.name?.value).trim();const props=(node.properties??[]).filter(item=>['checked','selected','disabled','expanded','level','required'].includes(item.name)).map(item=>({name:item.name,value:item.value?.value}));
+   const isFocusableGeneric=role==='generic'&&Boolean(rawName)&&(node.properties??[]).some(item=>(item.name==='focusable'||item.name==='clickable')&&item.value?.value===true);
+   const isTarget=Boolean(node.backendDOMNodeId)&&(interactiveRoles.has(role)||isFocusableGeneric);
+   if(!isTarget){if(!rawName&&role!=='RootWebArea')continue;if(contextNodes>=250)continue;contextNodes++;}
+   const name=rawName.slice(0,isTarget?300:140);
+   const ref='a_'+createHash('sha256').update(String(context.sessionId??'main')+context.frameId).digest('hex').slice(0,8)+'_'+String(node.backendDOMNodeId??node.nodeId).replace(/[^\w-]/g,'_');
+   const item={ref,id:ref,role,name,...(context.frameId!==mainFrameId?{frameId:context.frameId}:{}),...(props.length?{properties:props}:{})};
+   if(isTarget){entry.axTargets.set(ref,{...context,backendNodeId:node.backendDOMNodeId,revision});targets.push(item);}
+   tree.push(item);
   }
  }
  if(revision!==entry.revision)throw new Error('预览页面已变化，请重新获取快照');
  if(privatePage){entry.axTargets.clear();return{title:'',text:'',tree:[],targets:[],sensitive:true};}
  const main=await inspectContext(entry,checks.contexts[0],'snapshot');let screenshotBase64;
  if(args.screenshot){const image=await entry.view.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true});await guards(entry);if(revision!==entry.revision)throw new Error('预览页面已变化，请重试');if(!image.isEmpty())screenshotBase64=image.toPNG().toString('base64');}
- return{title:main.title,text:main.text,tree,targets:tree.filter(node=>entry.axTargets.has(node.ref)),sensitive:false,screenshotBase64,errors:entry.errors.slice(-20)};
+ return{title:main.title,text:main.text,tree,targets,sensitive:false,screenshotBase64,errors:entry.errors.slice(-20)};
 }
 async function target(entry,id){const target=entry.axTargets?.get(id);if(!target||target.revision!==entry.revision)throw new Error('网页目标已变化，请重新获取快照');
  const result=await send(entry,'DOM.resolveNode',{backendNodeId:target.backendNodeId,executionContextId:target.contextId},target.sessionId);
@@ -64,10 +75,27 @@ async function act(entry,args,inspectOnly=false){await guards(entry);const revis
  if(args.action==='scroll'){if(!inspectOnly)await send(entry,'Runtime.evaluate',{expression:`scrollBy(${Math.max(-2000,Math.min(2000,Number(args.deltaX)||0))},${Math.max(-2000,Math.min(2000,Number(args.deltaY)||0))})`});return{ok:true,label:'滚动页面',targetStamp:'scroll:'+revision};}
  const current=await target(entry,args.targetId);const checked=await inspectTarget(entry,current);if(inspectOnly)return checked;
  if(args.targetStamp!==checked.targetStamp)throw new Error('网页目标已变化，请重新确认');
- if(args.action==='click')await callOn(entry,current,function(){this.scrollIntoView({block:'center',inline:'center'});this.click();});
- else if(args.action==='type'){
-  if(typeof args.text!=='string'||args.text.length>16000||sensitive.test(args.text)||redact(args.text)!==args.text)throw new Error('请手动输入私密内容，普通文本最多 16,000 字符');
-  const ok=await callOn(entry,current,function(text){if(this.readOnly)return false;this.focus();if(this.isContentEditable)this.textContent=text;else if(this instanceof HTMLInputElement||this instanceof HTMLTextAreaElement){const proto=this instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(this,text);}else return false;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return true;},args.text);if(!ok)throw new Error('此控件不支持普通文本输入');
+ if(args.action==='click'){
+  if(current.isMainFrame){
+   const box=await callOn(entry,current,function(){this.scrollIntoView({block:'center',inline:'center'});const r=this.getBoundingClientRect();
+    const x=r.left+r.width/2,y=r.top+r.height/2;return{x,y,inView:r.width>0&&r.height>0&&x>=0&&y>=0&&x<=innerWidth&&y<=innerHeight};});
+   if(box?.inView){
+    const x=Math.round(box.x),y=Math.round(box.y);
+    await send(entry,'Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
+    await send(entry,'Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,x,y});
+    await send(entry,'Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,x,y});
+   }else await callOn(entry,current,function(){this.click();});
+  }else await callOn(entry,current,function(){this.scrollIntoView({block:'center',inline:'center'});this.click();});
+ }else if(args.action==='type'){
+  if(typeof args.text!=='string'||args.text.length>16000||sensitive.test(args.text)||secretToken.test(args.text))throw new Error('请手动输入私密内容，普通文本最多 16,000 字符');
+  const outcome=await callOn(entry,current,function(text){if(this.readOnly||this.getAttribute?.('aria-readonly')==='true')return null;this.scrollIntoView({block:'center',inline:'center'});this.focus();
+   if(this.isContentEditable){const hadText=Boolean(this.textContent);const sel=window.getSelection();if(sel){const r=document.createRange();r.selectNodeContents(this);sel.removeAllRanges();sel.addRange(r);}return{mode:'contenteditable',hadText};}
+   if(this instanceof HTMLInputElement||this instanceof HTMLTextAreaElement){const proto=this instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(this,text);this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return{mode:'input'};}
+   return null;},args.text);if(!outcome)throw new Error('此控件不支持普通文本输入');
+  if(outcome.mode==='contenteditable'){
+   if(outcome.hadText){await send(entry,'Input.dispatchKeyEvent',{type:'keyDown',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8,nativeVirtualKeyCode:8},current.sessionId);await send(entry,'Input.dispatchKeyEvent',{type:'keyUp',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8,nativeVirtualKeyCode:8},current.sessionId);}
+   if(args.text)await send(entry,'Input.insertText',{text:args.text},current.sessionId);
+  }
  }else if(args.action==='select'){const ok=await callOn(entry,current,function(value){if(!(this instanceof HTMLSelectElement))return false;this.value=value;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return this.value===value;},String(args.value??''));if(!ok)throw new Error('无法选择此选项');
  }else if(args.action==='upload'){if(!Array.isArray(args.files)||!args.files.length)throw new Error('请选择上传文件');await send(entry,'DOM.setFileInputFiles',{files:args.files,backendNodeId:current.backendNodeId},current.sessionId);
  }else if(args.action==='press'){const key=String(args.key??'');if(!/^(Enter|Escape|Tab|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown|(?:Control|Meta|Alt|Shift)\+\w|[A-Za-z0-9 ])$/.test(key))throw new Error('不支持的按键');await send(entry,'DOM.focus',{backendNodeId:current.backendNodeId},current.sessionId);const parts=key.split('+');const plain=parts.at(-1);const modifiers=parts.includes('Alt')?1:parts.includes('Control')?2:parts.includes('Meta')?4:parts.includes('Shift')?8:0;await send(entry,'Input.dispatchKeyEvent',{type:'keyDown',key:plain,modifiers,...(plain.length===1&&!modifiers?{text:plain}:{})},current.sessionId);await send(entry,'Input.dispatchKeyEvent',{type:'keyUp',key:plain,modifiers},current.sessionId);
@@ -85,7 +113,7 @@ async function evaluate(entry,args){await guards(entry);const expression=args.ex
 async function waitFor(entry,args){if(![args.text,args.selector,args.url].some(value=>typeof value==='string'&&value))throw new Error('请指定要等待的文本、选择器或地址');if(challenge.test([args.text,args.selector,args.url].join(' ')))throw new Error('人机验证须由用户手动完成，不能自动等待或操作');const until=Date.now()+Math.max(100,Math.min(15000,Number(args.timeoutMs)||5000));
  while(Date.now()<until){const{contexts:list}=await guards(entry);const result=await send(entry,'Runtime.evaluate',{expression:'('+function(input){return(!input.text||(document.body?.innerText??'').includes(input.text))&&(!input.selector||Boolean(document.querySelector(input.selector)))&&(!input.url||location.href.includes(input.url));}.toString()+')('+JSON.stringify({text:args.text,selector:args.selector,url:args.url})+')',contextId:list[0].contextId,returnByValue:true});if(result.exceptionDetails)throw new Error('等待条件格式无效');if(result.result?.value)return{ok:true};await delay(100);}throw new Error('等待网页条件超时');
 }
-async function dialog(entry,args){await initialize(entry);if(!entry.dialog)return{ok:true,pending:false};if(args.promptText&&(sensitive.test(String(args.promptText))||redact(String(args.promptText))!==String(args.promptText)))throw new Error('请手动输入私密内容');const pending=entry.dialog;await send(entry,'Page.handleJavaScriptDialog',{accept:args.accept===true,...(typeof args.promptText==='string'?{promptText:args.promptText.slice(0,2000)}:{})},pending.sessionId);entry.dialog=null;return{ok:true};}
+async function dialog(entry,args){await initialize(entry);if(!entry.dialog)return{ok:true,pending:false};if(args.promptText&&(sensitive.test(String(args.promptText))||secretToken.test(String(args.promptText))))throw new Error('请手动输入私密内容');const pending=entry.dialog;await send(entry,'Page.handleJavaScriptDialog',{accept:args.accept===true,...(typeof args.promptText==='string'?{promptText:args.promptText.slice(0,2000)}:{})},pending.sessionId);entry.dialog=null;return{ok:true};}
 function isolatedView(width,height){const profile=session.fromPartition('duolawork-render-'+randomUUID());profile.setPermissionRequestHandler((_wc,_p,callback)=>callback(false));profile.setPermissionCheckHandler(()=>false);profile.webRequest.onBeforeRequest((request,callback)=>callback({cancel:!request.url.startsWith('data:')&&!request.url.startsWith('blob:')}));
  const window=new BaseWindow({show:false,width,height});const view=new WebContentsView({webPreferences:{session:profile,sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});window.contentView.addChildView(view);view.setBounds({x:0,y:0,width,height});view.webContents.setWindowOpenHandler(()=>({action:'deny'}));return{window,view,close(){if(!window.isDestroyed())window.contentView.removeChildView(view);if(!view.webContents.isDestroyed())view.webContents.close();if(!window.isDestroyed())window.destroy();}};}
 const csp="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";

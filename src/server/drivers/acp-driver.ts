@@ -186,7 +186,7 @@ export class AcpStdioDriver implements AgentDriver {
   }>();
   private readonly activeClients = new Map<string, {
     rpc: JsonRpcStdioClient; sessionId: string; finished: Promise<void>; cancelled: boolean; prompting: boolean;
-    steer?: Promise<unknown>;
+    steer?: { promise: Promise<AcpTurn>; accept: () => void };
     deadline: number;
     wakeBackground?:()=>void;
   }>();
@@ -469,7 +469,7 @@ export class AcpStdioDriver implements AgentDriver {
     let reusable = false;
     let finish!: () => void;
     const active = { rpc, sessionId, finished: new Promise<void>(resolve => { finish = resolve; }),
-      cancelled: false, prompting: false, steer: undefined as Promise<unknown> | undefined,
+      cancelled: false, prompting: false, steer: undefined as { promise: Promise<AcpTurn>; accept: () => void } | undefined,
       wakeBackground: undefined as (()=>void) | undefined,
       deadline: Date.now() + timeoutMs };
     const background = new AcpBackgroundWork();
@@ -705,7 +705,6 @@ export class AcpStdioDriver implements AgentDriver {
       rpc.on('notification', onNotif);
       removeNotifications = () => rpc.off('notification',onNotif);
 
-      onEvent?.({ kind: 'started' });
       let effectivePrompt =
         sessionReset && input.fallbackFullPrompt ? input.fallbackFullPrompt : input.prompt;
       if (replyId) {
@@ -721,19 +720,38 @@ export class AcpStdioDriver implements AgentDriver {
       }
       active.prompting = true;
       let endTextOffset = 0;
-      const res: AcpTurn = await rpc.call(
+      let currentPrompt = rpc.call(
         'session/prompt',
         {
           sessionId,
           prompt: [{ type: 'text', text: effectivePrompt }]
         },
         timeoutMs
-      ).then(async result => {
-        endTextOffset = text.length;
+      ) as Promise<AcpTurn>;
+      onEvent?.({ kind: 'started' });
+      let res!: AcpTurn;
+      try {
+        while (true) {
+          res = await currentPrompt;
+          endTextOffset = text.length;
+          const nextSteer = active.steer;
+          if (!nextSteer) break;
+          active.steer = undefined;
+          if (active.cancelled) {
+            await nextSteer.promise.catch(() => {});
+            break;
+          }
+          nextSteer.accept();
+          currentPrompt = nextSteer.promise;
+        }
+      } finally {
         active.prompting = false;
-        if (active.steer) await active.steer.catch(() => {});
-        return result;
-      });
+        const leftover = active.steer;
+        if (leftover) {
+          active.steer = undefined;
+          await leftover.promise.catch(() => {});
+        }
+      }
 
       const earlyReply = replyId ? readChatReply(text.slice(lastToolTextOffset),replyId) : undefined;
       const waitingBackground = Boolean(replyId && (earlyReply?.pending || background.pending || background.spawned && !earlyReply));
@@ -842,7 +860,17 @@ export class AcpStdioDriver implements AgentDriver {
           rpc.on('notification',check);rpc.once('closed',closed);check();
         });
         active.prompting = false;
-        if (active.steer) await active.steer.catch(()=>{});
+        const bgSteer = active.steer;
+        if (bgSteer) {
+          active.steer = undefined;
+          if (!active.cancelled) {
+            bgSteer.accept();
+            const bgRes = await bgSteer.promise.catch(() => undefined);
+            if (bgRes) res = bgRes;
+          } else {
+            await bgSteer.promise.catch(() => {});
+          }
+        }
       }
 
       if (!active.cancelled && permissionDenied && (res?.stopReason === 'cancelled' || !text.trim())) {
@@ -919,21 +947,29 @@ export class AcpStdioDriver implements AgentDriver {
   public async steerTurn(member: MemberRecord, attempt: DispatchAttemptRecord, text: string): Promise<SteerResult> {
     if (!supportsAcpRework(member)) return 'stop_and_send';
     const active = this.activeClients.get(attempt.id);
-    if (!active?.prompting || active.cancelled || active.rpc.isClosed) return 'queued';
-    if (active.steer) return 'queued';
+    if (!active?.prompting || active.cancelled || active.rpc.isClosed || active.steer) return 'queued';
+    let accept!: () => void;
+    const accepted = new Promise<'accepted'>(resolve => { accept = () => resolve('accepted'); });
     const pending = active.rpc.call('session/prompt', {
       sessionId: active.sessionId, prompt: [{ type: 'text', text }]
-    }, Math.max(1000, active.deadline - Date.now() + 5000));
-    active.steer = pending;
-    try {
-      const reply = await pending;
-      return reply?.stopReason === 'cancelled' ? 'delivery_unconfirmed' : 'steered';
-    } catch (error) {
-      return /(?:prompt|session|turn).*(?:not active|not running|already|in progress|ended)|no active/i.test((error as Error).message)
-        ? 'queued' : 'delivery_unconfirmed';
-    } finally {
-      if (active.steer === pending) active.steer = undefined;
+    }, Math.max(1000, active.deadline - Date.now() + 5000)) as Promise<AcpTurn>;
+    pending.catch(() => {});
+    const steerEntry = { promise: pending, accept };
+    active.steer = steerEntry;
+    const outcome = await Promise.race([
+      accepted.then(() => ({ kind: 'accepted' as const })),
+      pending.then(
+        reply => ({ kind: 'reply' as const, reply }),
+        error => ({ kind: 'error' as const, error })
+      )
+    ]);
+    if (outcome.kind === 'accepted') return 'steered';
+    if (active.steer === steerEntry) active.steer = undefined;
+    if (outcome.kind === 'reply') {
+      return outcome.reply?.stopReason === 'cancelled' ? 'delivery_unconfirmed' : 'steered';
     }
+    return /(?:prompt|session|turn).*(?:not active|not running|already|in progress|ended)|no active/i.test((outcome.error as Error).message)
+      ? 'queued' : 'delivery_unconfirmed';
   }
 
   public async abortTurn(_member: MemberRecord, attempt: DispatchAttemptRecord): Promise<boolean> {

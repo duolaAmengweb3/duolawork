@@ -12,6 +12,8 @@ export class ThreadQueue {
   private readonly working = new Set<string>();
   private readonly steering = new Set<string>();
   private readonly automatic = new Set<string>();
+  private readonly awaitingSteerable = new Set<string>();
+  private readonly steerableTurns = new Set<string>();
   private closed = false;
 
   constructor(private readonly db: DuolaWorkDatabase, private readonly threads: ThreadEngine) {
@@ -132,6 +134,7 @@ export class ThreadQueue {
       return;
     }
     if (this.closed || message.authorKind !== 'agent' || !['completed', 'failed', 'canceled'].includes(message.turnStatus)) return;
+    this.steerableTurns.delete(message.id);
     const { items } = this.snapshot(message.threadId);
     const hasQueued = items.some(item => item.status === 'queued');
     if (!hasQueued && !this.working.has(message.threadId)) return;
@@ -141,7 +144,22 @@ export class ThreadQueue {
     else this.kick(message.threadId);
   }
 
-  async steer(threadId: string, id: string, stopAndSend: boolean) {
+  onTurnSteerable(threadId: string) {
+    if (this.closed) return;
+    const active = this.threads.activeTurnMessage(threadId);
+    if (active) this.steerableTurns.add(active.id);
+    if (!this.awaitingSteerable.size) return;
+    let moved = false;
+    for (const item of this.snapshot(threadId).items) {
+      if (item.status === 'queued' && this.awaitingSteerable.delete(item.id)) {
+        this.automatic.add(item.id);
+        moved = true;
+      }
+    }
+    if (moved) this.tryAutomatic(threadId);
+  }
+
+  async steer(threadId: string, id: string, stopAndSend: boolean, isAuto = false) {
     const entry = this.item(threadId, id);
     if (this.steering.has(threadId) || this.threads.isStopping(threadId)) throw threadControlError(409, '当前对话正在处理插话或停止');
     if (this.working.has(threadId) && !this.threads.activeTurnMessage(threadId)) throw threadControlError(409, '待发消息正在启动');
@@ -152,6 +170,7 @@ export class ThreadQueue {
       this.resume(threadId);
       return 'queued';
     }
+    const alreadySteerable = this.steerableTurns.has(active.id);
     this.steering.add(threadId);
     this.status(id, 'dispatching');
     this.changed(threadId);
@@ -174,6 +193,10 @@ export class ThreadQueue {
       else if (result === 'stop_unconfirmed') this.setPause(threadId, 'stop_unconfirmed');
       else if (result === 'queued' && stopAndSend) this.resume(threadId);
       else {
+        if (result === 'queued' && !stopAndSend && isAuto && this.threads.activeTurnMessage(threadId)?.id === active.id) {
+          if (!alreadySteerable && this.steerableTurns.has(active.id)) this.automatic.add(id);
+          else if (!this.steerableTurns.has(active.id)) this.awaitingSteerable.add(id);
+        }
         this.changed(threadId);
         this.kick(threadId);
       }
@@ -188,7 +211,7 @@ export class ThreadQueue {
       const next = items.find(item=>item.status==='queued');
       if (!next || next.status !== 'queued' || pausedReason || !this.automatic.has(next.id) || !this.threads.activeTurnMessage(threadId)) return;
       this.automatic.delete(next.id);
-      void this.steer(threadId, next.id, false).then(() => this.tryAutomatic(threadId));
+      void this.steer(threadId, next.id, false, true).then(() => this.tryAutomatic(threadId));
     });
   }
 
@@ -209,7 +232,10 @@ export class ThreadQueue {
   }
 
   private status(id: string, status: 'queued' | 'dispatching' | 'consumed' | 'canceled' | 'uncertain') {
-    if (status !== 'queued') this.automatic.delete(id);
+    if (status !== 'queued') {
+      this.automatic.delete(id);
+      this.awaitingSteerable.delete(id);
+    }
     this.db.sqlite.prepare('UPDATE v2_thread_queue SET status = ?, updated_at = ? WHERE id = ?').run(status, new Date().toISOString(), id);
   }
 

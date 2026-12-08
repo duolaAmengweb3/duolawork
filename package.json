@@ -1,6 +1,6 @@
 {
   "name": "duolawork",
-  "version": "4.2.5",
+  "version": "4.2.6",
   "private": true,
   "type": "module",
   "main": "desktop/main.cjs",
