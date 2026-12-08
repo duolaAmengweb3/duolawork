@@ -72,19 +72,19 @@
 #### 可直接发社媒的正文模板
 
 **中文（即刻 / 小红书 / 朋友圈）**
-> 很多人用 AI 干复杂活累，不是 AI 不聪明，是**过程日志把对话炸废了**。  
-> 跑一个调研 + 清洗表格 + 写报告的任务，AI 调工具、报错、重跑，主窗口能刷出十几屏废话，最后你都找不到哪句是真结论。  
-> 我把同一件事按实测跑了一遍对比：过程交给 **DuolaWork** 的副驾（WorkMate）和子任务去消化，主会话只收进进度卡、拍板确认和最终交付，一共只需要看 `[实测 Z]` 条消息（对照组单窗口刷了 `[实测 X]` 屏）。  
+> 很多人用 AI 干复杂活累，不是 AI 不聪明，是**过程日志把对话炸废了**。
+> 跑一个调研 + 清洗表格 + 写报告的任务，AI 调工具、报错、重跑，主窗口能刷出十几屏废话，最后你都找不到哪句是真结论。
+> 我把同一件事按实测跑了一遍对比：过程交给 **DuolaWork** 的副驾（WorkMate）和子任务去消化，主会话只收进进度卡、拍板确认和最终交付，一共只需要看 `[实测 Z]` 条消息（对照组单窗口刷了 `[实测 X]` 屏）。
 > **过程留给副驾，主线只留结论和拍板。** 项目源码与桌面版可自取：`<GitHub 链接>`
 
 **English（X / Twitter Thread 1/N）**
-> Most AI workspaces fail on multi-step work for one simple reason: **execution logs drown out your actual decisions.**  
->  
-> I ran the exact same multi-step research + CSV task twice—once in a normal chat thread, once in **DuolaWork** using a main thread + WorkMate co-pilot.  
->  
-> In the single chat, you scroll past `[X]` screens of tool noise just to find what changed. With WorkMate isolating the grind, the main thread stays down to `[Z]` milestone updates and sign-offs.  
->  
-> **Keep the noise in the co-pilot. Keep your main thread for decisions.**  
+> Most AI workspaces fail on multi-step work for one simple reason: **execution logs drown out your actual decisions.**
+>
+> I ran the exact same multi-step research + CSV task twice—once in a normal chat thread, once in **DuolaWork** using a main thread + WorkMate co-pilot.
+>
+> In the single chat, you scroll past `[X]` screens of tool noise just to find what changed. With WorkMate isolating the grind, the main thread stays down to `[Z]` milestone updates and sign-offs.
+>
+> **Keep the noise in the co-pilot. Keep your main thread for decisions.**
 > Watch the 30s side-by-side clip ↓
 
 ---
@@ -94,14 +94,14 @@
 - **目标受众**：经常在 AI 跑 5–15 分钟长任务时被迫“罚坐干等”或不敢改需求的开发者与产品经理。
 - **30 秒实拍分镜**：
   1. **0–6 秒**：展示主会话正在持续执行代码重构 / 长报告生成，状态条正常推进，不暂停。字幕：`主 AI 还要跑 8 分钟，但你突然想改一个关键方案。`
-  2. **6–20 秒**：不按停止按钮。鼠标点开并排 WorkMate，与另一个成员快速敲定变更边界，生成简洁决定，点击推回主线（展示自动排队或运行时平滑插话）。
+  2. **6–20 秒**：不按停止按钮。鼠标点开独立 WorkMate，与另一个成员快速敲定变更边界，生成简洁决定，点击推回主线（展示自动排队或运行时平滑插话）。
   3. **20–30 秒**：主会话拿到新决定平滑衔接下一步，既没丢掉前面 5 分钟算力，也不用人守在屏幕前干等。大字收尾：`主线继续跑，你在副驾把下一步定好。`
 
 **English（X / Hacker News Show & Tell Draft）**
-> Why do parallel agent UIs still force a terrible tradeoff? Either you interrupt a 10-minute run when a requirement changes, or you open a disconnected new tab and re-explain the whole project.  
->  
-> In **DuolaWork**, your main agent keeps running while you open a side-by-side **WorkMate** in the *same* project space (shared files, shared specs, separate conversation turn). Work out the change with a second model, then push the decision back onto the running main thread cleanly.  
->  
+> Why do parallel agent UIs still force a terrible tradeoff? Either you interrupt a 10-minute run when a requirement changes, or you open a disconnected new tab and re-explain the whole project.
+>
+> In **DuolaWork**, your main agent keeps running while you open a separate **WorkMate** in the *same* project space (shared files, shared specs, separate conversation turn). Work out the change with a second model, then push the decision back onto the running main thread cleanly.
+>
 > Same project state. Two active brains. Zero lost momentum.
 
 ---
@@ -132,3 +132,10 @@
 2. **镜头与标题严格一对一**：写「主线降噪」的文案绝不塞「连接器/手机端」镜头进去凑数；写「跨机」就只证明 Mac ↔ VPS 各自记目录不串台。
 3. **只讲可验证事实**：禁止先写死“降噪 90%”或无证据的倍率数字；每条公开能力陈述需可在 [4.2.1 验收记录](./v4.2.1-acceptance.md) 或实拍录屏中直接复现。
 4. **隐私脱敏**：所有对外截图、录屏与示例文案，严禁露出本机用户名路径、个人业务项目名、真实服务器地址或任何密钥信息。
+
+
+## 2026-12-08 公开素材的实机口径
+
+- 4.2.1 主线与 Mate 为独立会话，通过标签或宽屏侧栏切换；当前界面不是同时显示两路完整聊天记录的双聊天窗。录屏中的分屏是剪辑中的对照，非产品双聊天窗。
+- 首次公开演示使用同一份 18 行虚构 CSV，原生 Codex 的 `gpt-6.1-sol / high` 配置。单会话主线 6 项操作；主线 + WorkMate 中主线 2 项、副驾 5 项，总计 7 项。说明执行细节的位置变化，不宣传总调用减少或节省费用。
+- 真实输出、完整统计口径与限制见 [演示证据](launch/demo-evidence.md)。发布用文件见 [首发文案](launch/social-posts.md)。

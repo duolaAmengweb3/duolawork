@@ -1,0 +1,45 @@
+[
+  {
+    "authorKind": "user",
+    "body": "这是公开演示任务，数据均为虚构示例。请读取 channels.csv 的全部 18 行，按渠道汇总 spend、revenue、orders，计算 ROAS=revenue/spend。用 Python 写 summary.csv，并独立重读输出核对总和。写一份中文预算建议 report.md：根据现有收入/投放比给出下一月 3000 元预算的三个渠道分配，清楚说明这只是历史数据建议。把 report.md 用 space_save_document 保存到协作空间，标题「渠道预算建议」。请自主完成，不启动子 Agent、不上网、不访问任务目录以外文件。过程只发必要的简短进度，不要用等待或轮询。最后报告三项总和以及文件名。",
+    "turnStatus": "completed",
+    "toolTrace": []
+  },
+  {
+    "authorKind": "agent",
+    "body": "已读取全部 18 行，生成文件并独立重读核验通过。\n\n- spend 总和：19,150 元\n- revenue 总和：70,600 元\n- orders 总和：1,136 单\n\n文件：`summary.csv`、`report.md`。报告已保存至协作空间，标题「渠道预算建议」。\n\n下月预算建议：Search 960 元、Social 600 元、Email 1,440 元；仅依据历史数据，不保证未来效果。",
+    "turnStatus": "completed",
+    "toolTrace": [
+      {
+        "name": "执行命令",
+        "summary": "pwd rg --files",
+        "status": "done"
+      },
+      {
+        "name": "执行命令",
+        "summary": "cat channels.csv",
+        "status": "done"
+      },
+      {
+        "name": "执行命令",
+        "summary": "python3 - <<PY",
+        "status": "done"
+      },
+      {
+        "name": "执行命令",
+        "summary": "python3 - <<PY",
+        "status": "done"
+      },
+      {
+        "name": "执行命令",
+        "summary": "cat report.md",
+        "status": "done"
+      },
+      {
+        "name": "dynamicToolCall",
+        "summary": "渠道预算建议",
+        "status": "done"
+      }
+    ]
+  }
+]

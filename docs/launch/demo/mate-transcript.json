@@ -1,0 +1,40 @@
+[
+  {
+    "authorKind": "user",
+    "body": "请自主执行以下原始任务。完成后必须用 workmate_send（hub_workmate_send）一次性将最终结果、三项总和、交付文件名，以及协作空间文档的标识交回本主线 threadId: [demo-thread]。主线保留任务目标和最终结论，执行细节留在你处。不要启动子 Agent，不要上网，不要访问任务目录以外文件；使用当前工作目录下相对路径，从独立副本读取、修改和生成交付文件。过程只发必要的简短进度，不要用等待或轮询。\n\n原始任务：\n这是公开演示任务，数据均为虚构示例。请读取 channels.csv 的全部 18 行，按渠道汇总 spend、revenue、orders，计算 ROAS=revenue/spend。用 Python 写 summary.csv，并独立重读输出核对总和。写一份中文预算建议 report.md：根据现有收入/投放比给出下一月 3000 元预算的三个渠道分配，清楚说明这只是历史数据建议。把 report.md 用 space_save_document 保存到协作空间，标题「渠道预算建议」。请自主完成，不启动子 Agent、不上网、不访问任务目录以外文件。过程只发必要的简短进度，不要用等待或轮询。最后报告三项总和以及文件名。",
+    "turnStatus": "completed",
+    "toolTrace": []
+  },
+  {
+    "authorKind": "agent",
+    "body": "已完成全部 18 行汇总，并独立重读核对通过。\n\n- 总投放：19,150 元\n- 总收入：70,600 元\n- 总订单：1,136 单\n- 下月预算：Search 960 元、Social 600 元、Email 1,440 元，仅为历史数据建议。\n- 文件：`summary.csv`、`report.md`\n- 空间文档「渠道预算建议」：`[demo-document]`\n\n最终结果已通过 workmate_send 一次性排队交回主线。\n\n共享文件\n- report.md\n- summary.csv",
+    "turnStatus": "completed",
+    "toolTrace": [
+      {
+        "name": "执行命令",
+        "summary": "python3 - <<PY",
+        "status": "done"
+      },
+      {
+        "name": "执行命令",
+        "summary": "python3 - <<PY",
+        "status": "done"
+      },
+      {
+        "name": "执行命令",
+        "summary": "python3 - <<PY",
+        "status": "done"
+      },
+      {
+        "name": "dynamicToolCall",
+        "summary": "渠道预算建议",
+        "status": "done"
+      },
+      {
+        "name": "dynamicToolCall",
+        "summary": "",
+        "status": "done"
+      }
+    ]
+  }
+]

@@ -7,11 +7,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Changed
-- **Repository Root Promotion**: Promoted DuolaWork 3.0 from `duolawork2.0/` to the repository root (`npm ci && npm run build && npm run desktop` directly in `duolawork/`). Earlier 1.x sources and the pre-promotion layout remain archived at tag [`archive/v1-legacy`](https://github.com/duolaAmengweb3/duolawork/releases/tag/v3.0.0) (`git checkout archive/v1-legacy`).
+- Refreshed bilingual screenshots, architecture diagrams, social preview, and a standalone product website. A public demo records a real CSV task in a single thread and with Main + WorkMate; its inputs and measurement limits are documented in [demo evidence](docs/launch/demo-evidence.md).
+
+## [4.2.2] - 2026-12-08
+
+### Fixed
+- Existing runtime maintenance commit `72eee2c` fixes the uncertain-queue exit, mobile folder-picker overflow and tagless ACP background settlement. Its deployment and package acceptance are outside this documentation release.
+- The empty-workspace welcome uses the product name without a hard-coded major version. Development builds read their fallback version from `package.json`.
+
+## [4.2.1] - 2026-12-08
 
 ### Added
-- **Public GitHub Actions CI & macOS DMG Workflow**: Added `.github/workflows/ci.yml` (`ubuntu-latest` and `macos-latest` on Node.js 24 running `typecheck`, `build`, and the full automated suite) and `.github/workflows/release-mac.yml`.
-- **Developer ID Signed `.dmg` Packaging & Notarization Support**: Updated `scripts/package-mac.mjs` to output `dist/mac/DuolaWork.app` with optional Hardened Runtime inside-out signing (`desktop/entitlements.mac.plist`), added `scripts/package-dmg.mjs` (`npm run package:dmg`) with compressed UDZO `.dmg` creation, optional Developer ID signing, Apple `notarytool` / `stapler` hooks, and SHA-256 verification.
+- **Dynamic Main / WorkMate:** separate conversations in one project, message handoffs, milestone checks, and optional independent completion reviews. Execution detail can stay in a Mate while the main thread keeps decisions and results.
+- **Host-bound workspaces:** local Mac and remote execution nodes retain their own folder bindings, native sessions, accounts, and project defaults. Choosing a Mate folder does not change the main conversation's folder.
+- **Concurrent work in Git and plain folders:** managed working copies include existing uncommitted content; conflicting writes preserve both full files for comparison and merge.
+
+### Fixed
+- Native session continuation across A → B → A workspace changes; local and remote paths no longer leak into each other's session bindings.
+- Runtime steering and queuing, pre-dispatch cancellation, and uncertain-delivery receipts. An uncertain receipt does not automatically resubmit the original task.
+- ACP background callbacks and final-delivery recovery through supported history replay. Partial tool updates do not revive finished work; yielded background handles do not block foreground completion.
+- Cloud shared-folder permissions for separate execution identities and directory navigation races during folder creation.
+
+### Release & verification
+- Release runtime: source commit `80f0317`, build `20261208043956-ee64396a`. The public `v4.2.1` tag includes subsequent documentation updates without runtime changes.
+- At delivery: **205** root tests and **11** mobile tests passed; typecheck, bundle budgets, signed local Mac package cold-start / persistence / PTY checks, and native Codex / Gemini execution passed.
+- Android **4.2.1 / code 39** retained the prior signing certificate and passed an emulator upgrade with login persistence. No signed iOS download or physical-device installation is claimed.
+- See [4.2.1 acceptance](docs/v4.2.1-acceptance.md) for precise coverage, evidence and remaining limits. The macOS download is **Apple Silicon, ad-hoc signed, not Apple-notarized**.
+
+## [4.0.0] - 2026-12-06
+
+### Added
+- **Project workspace:** project grouping, pinned conversations, a single settings entrance, and bilingual responsive navigation.
+- **Independent background daemon:** HTTP, SQLite, schedules and the relay can continue after the desktop window closes; reopening attaches to the existing process.
+- **Development tools:** Git worktrees and changes, native commits and history, GitHub PR / CI / Issue tools, permission modes, plan approval, and native conversation forks.
+- **Built-in work surfaces:** a real PTY terminal, isolated preview browser, device / simulator controls, development logs, and per-project scripts.
+- **Delegation and search:** bounded isolated agent delegation with progress and review controls, plus persistent FTS5 conversation search with CJK support.
+- Android companion update delivery and secure session persistence. iOS simulator checks are documented separately from signed distribution.
+
+### Verification
+- M1–M5 were delivered and activated. See [v4 acceptance](docs/v4-acceptance.md) for source, package, production and native-account evidence, and explicitly excluded checks.
+
+### Distribution tooling
+- Repository root promotion, public Node.js 24 CI on Linux and macOS, macOS DMG packaging, optional Developer ID signing / notarization, and SHA-256 files were added between 3.0 and 4.0. These are build capabilities; a supplied package's actual signing status is stated in its release notes.
 
 ## [3.0.0] - 2026-11-28
 

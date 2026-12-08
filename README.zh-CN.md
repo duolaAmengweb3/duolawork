@@ -13,9 +13,11 @@
 
 <p align="center">
   <a href="https://github.com/duolaAmengweb3/duolawork/actions/workflows/ci.yml"><img src="https://github.com/duolaAmengweb3/duolawork/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="docs/v4.2.1-acceptance.md"><img src="https://img.shields.io/badge/Version-v4.2.1-06194A?labelColor=FDD628" alt="Version v4.2.1"></a>
+  <a href="https://github.com/duolaAmengweb3/duolawork/releases/tag/v4.2.1"><img src="https://img.shields.io/badge/Version-v4.2.1-06194A?labelColor=FDD628" alt="Version v4.2.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-FDD628?labelColor=06194A" alt="DuolaWork Source-Available License 1.0"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Node.js-24%2B-06194A" alt="Node.js 24+"></a>
+  <a href="https://duolaamengweb3.github.io/duolawork/">官网</a> ·
+  <a href="https://github.com/duolaAmengweb3/duolawork/releases/tag/v4.2.1">下载 4.2.1</a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
   <a href="docs/v4.2.1-acceptance.md">4.2.1 验收记录</a> ·
   <a href="https://github.com/duolaAmengweb3/duolawork/issues">反馈问题</a> ·
@@ -25,10 +27,12 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/duolawork-3.0-workbench-zh.png" alt="DuolaWork 中文三栏工作台界面：左侧会话与 WorkMate 树、中间主会话协同、右侧协作空间" width="100%">
+  <img src="docs/assets/duolawork-4.2-workbench-zh.png" alt="DuolaWork 中文三栏工作台界面：左侧会话与 WorkMate 树、中间主会话协同、右侧协作空间" width="100%">
 </p>
 
 <p align="center"><sub>DuolaWork 中英双语工作台（左下角 <code>EN / 中</code> 一键切换并持久化）。主线聚焦决策与结论，副驾与子任务承接执行过程，右侧实时聚合资料、任务与工作区状态。</sub></p>
+
+[看 30 秒真实记录演示](https://duolaamengweb3.github.io/duolawork/#demo) · [输入与统计口径](docs/launch/demo-evidence.md)
 
 ## 为什么选择 DuolaWork
 
@@ -57,7 +61,7 @@ DuolaWork 围绕 **项目全状态底座 × 动态主副驾（Main ↔ WorkMate�
 右侧协作空间聚合「资料 / 任务 / 资源」，项目资产不沉没在聊天楼层里。任务状态严格区分 **「本轮已交付 / 尚未完成 / 等你处理」**，绝不用进度说明冒充完成；普通非 Git 目录与 Git 仓库均支持独立工作副本并发防覆写；本机 Mac 与云端 VPS 按宿主与账号各自记忆工作目录和原生会话，切换负责人互不覆盖；DuolaBase 统一管理外部连接器与零明文 Vault 凭证。多标签独立阅读器集中审阅各类交付物并保存修订版本：
 
 <p align="center">
-  <img src="docs/assets/duolawork-3.0-reader.png" alt="DuolaWork 多标签独立阅读器（护眼纸张主题）：支持目录大纲、Markdown 表格、代码语法高亮与多格式标签页" width="100%">
+  <img src="docs/assets/duolawork-4.2-reader.png" alt="DuolaWork 多标签独立阅读器（护眼纸张主题）：支持目录大纲、Markdown 表格、代码语法高亮与多格式标签页" width="100%">
 </p>
 
 <p align="center"><sub>多标签独立阅读器：支持浅色 / 护眼 / 深色纸张主题、自动提取目录大纲、分屏/编辑模式、修订版本历史、冲突完整保留对比合并与全格式（Markdown / CSV / JSON / 代码 / 图片 / PDF）预览。</sub></p>

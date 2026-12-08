@@ -1,0 +1,116 @@
+{
+  "sourceCommit": "cb5b5c3",
+  "version": "4.2.1",
+  "recordingMode": "condensed replay of real native conversation records",
+  "input": "18 synthetic CSV rows; identical bytes",
+  "counts": {
+    "baseline": {
+      "messages": 2,
+      "agentReplies": 1,
+      "toolTraceItems": 6,
+      "commandItems": 5
+    },
+    "main": {
+      "messages": 4,
+      "agentReplies": 2,
+      "toolTraceItems": 2,
+      "commandItems": 0
+    },
+    "mate": {
+      "messages": 2,
+      "agentReplies": 1,
+      "toolTraceItems": 5,
+      "commandItems": 3
+    }
+  },
+  "outputs": {
+    "single-thread": {
+      "rows": 18,
+      "totals": {
+        "spend": 19150,
+        "revenue": 70600,
+        "orders": 1136
+      },
+      "channels": {
+        "Search": {
+          "spend": 9200,
+          "revenue": 36800,
+          "orders": 460
+        },
+        "Social": {
+          "spend": 7400,
+          "revenue": 18500,
+          "orders": 370
+        },
+        "Email": {
+          "spend": 2550,
+          "revenue": 15300,
+          "orders": 306
+        }
+      },
+      "files": {
+        "channels.csv": "d1f202a43b60b06c32db4db2996ba72af6b0878a0cdfd6ea343ac00286ffa483",
+        "summary.csv": "d46c02662acb18d26141787a713dcc6a70619b8e643bc14f754f52aad9b91b9e",
+        "report.md": "1e27bf34dc710463149a8a3e0a7b83150ab5216e0c1be5c37bd145e5901249ed"
+      }
+    },
+    "main-and-workmate": {
+      "rows": 18,
+      "totals": {
+        "spend": 19150,
+        "revenue": 70600,
+        "orders": 1136
+      },
+      "channels": {
+        "Search": {
+          "spend": 9200,
+          "revenue": 36800,
+          "orders": 460
+        },
+        "Social": {
+          "spend": 7400,
+          "revenue": 18500,
+          "orders": 370
+        },
+        "Email": {
+          "spend": 2550,
+          "revenue": 15300,
+          "orders": 306
+        }
+      },
+      "files": {
+        "channels.csv": "d1f202a43b60b06c32db4db2996ba72af6b0878a0cdfd6ea343ac00286ffa483",
+        "summary.csv": "53f4c333ab58d7206f9804991a179b374c18379094fa5245f1c90ac5a21a2d84",
+        "report.md": "5ea9deb12429bf94c7ea1d297f74b741a970fd322b57ba60e3ac258ddc6a1077"
+      }
+    }
+  },
+  "attemptMetadata": [
+    {
+      "status": "succeeded",
+      "usage_json": "{\"workbenchDispatches\":1,\"nativeTurns\":1,\"providerUsage\":{\"observable\":true,\"modelRequests\":5,\"inputTokens\":205385,\"cachedInputTokens\":163712,\"uncachedInputTokens\":41673,\"outputTokens\":2173,\"totalTokens\":207558}}"
+    },
+    {
+      "status": "succeeded",
+      "usage_json": "{\"workbenchDispatches\":1,\"nativeTurns\":1,\"providerUsage\":{\"observable\":true,\"modelRequests\":2,\"inputTokens\":80187,\"cachedInputTokens\":39936,\"uncachedInputTokens\":40251,\"outputTokens\":432,\"totalTokens\":80619}}"
+    },
+    {
+      "status": "succeeded",
+      "usage_json": "{\"workbenchDispatches\":1,\"nativeTurns\":1,\"providerUsage\":{\"observable\":true,\"modelRequests\":5,\"inputTokens\":201067,\"cachedInputTokens\":160896,\"uncachedInputTokens\":40171,\"outputTokens\":2598,\"totalTokens\":203665}}"
+    },
+    {
+      "status": "succeeded",
+      "usage_json": "{\"workbenchDispatches\":1,\"nativeTurns\":1,\"providerUsage\":{\"observable\":true,\"modelRequests\":2,\"inputTokens\":78629,\"cachedInputTokens\":38784,\"uncachedInputTokens\":39845,\"outputTokens\":217,\"totalTokens\":78846}}"
+    }
+  ],
+  "limits": [
+    "One illustrative run per workflow; routing instructions differ.",
+    "Native provider defaults used; do not infer identical total token consumption from same configuration.",
+    "No claim about general speed, cost, accuracy or total compute reduction."
+  ],
+  "nativeModelConfiguration": {
+    "model": "gpt-6.1-sol",
+    "reasoningEffort": "high",
+    "verifiedNativeTurns": 4
+  }
+}

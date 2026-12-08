@@ -13,9 +13,11 @@
 
 <p align="center">
   <a href="https://github.com/duolaAmengweb3/duolawork/actions/workflows/ci.yml"><img src="https://github.com/duolaAmengweb3/duolawork/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="docs/v4.2.1-acceptance.md"><img src="https://img.shields.io/badge/Version-v4.2.1-06194A?labelColor=FDD628" alt="Version v4.2.1"></a>
+  <a href="https://github.com/duolaAmengweb3/duolawork/releases/tag/v4.2.1"><img src="https://img.shields.io/badge/Version-v4.2.1-06194A?labelColor=FDD628" alt="Version v4.2.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-FDD628?labelColor=06194A" alt="DuolaWork Source-Available License 1.0"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Node.js-24%2B-06194A" alt="Node.js 24+"></a>
+  <a href="https://duolaamengweb3.github.io/duolawork/?lang=en">Website</a> ·
+  <a href="https://github.com/duolaAmengweb3/duolawork/releases/tag/v4.2.1">Download 4.2.1</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="docs/v4.2.1-acceptance.md">4.2.1 Acceptance</a> ·
   <a href="https://github.com/duolaAmengweb3/duolawork/issues">Report an issue</a> ·
@@ -25,10 +27,12 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/duolawork-3.0-workbench-en.png" alt="DuolaWork desktop three-column workbench: sidebar navigation, multi-agent main thread, and shared Collaboration Space" width="100%">
+  <img src="docs/assets/duolawork-4.2-workbench-en.png" alt="DuolaWork desktop three-column workbench: sidebar navigation, multi-agent main thread, and shared Collaboration Space" width="100%">
 </p>
 
 <p align="center"><sub>DuolaWork bilingual workbench (<code>EN / 中</code> instant toggle). Keep your main thread clean for decisions and sign-offs while WorkMate and isolated subtasks handle execution, with docs, tasks, and workspace state tracked on the right.</sub></p>
+
+[Watch the 30-second real-record demo](https://duolaamengweb3.github.io/duolawork/?lang=en#demo) · [Inputs and measurement limits](docs/launch/demo-evidence.md)
 
 ## Why DuolaWork
 
@@ -51,13 +55,13 @@ DuolaWork is built around **Full Project State Management × Dynamic Main & Co-P
 ## Three core workflows
 
 ### 1. Dynamic Co-Pilot (`Main ↔ WorkMate`): Isolate execution noise, keep the main line clear
-Keep the main thread focused on intent, milestones, and final sign-offs while **WorkMate** and isolated subtasks carry heavy execution and iteration. While the main thread keeps running, you never have to sit idle or abort work just to change plans—discuss next steps side-by-side in WorkMate and steer or queue decisions back cleanly (in-flight messages automatically steer or queue, with cancellation before dispatch). You can also schedule another model to inspect real workspace artifacts at checkpoints or run independent verification upon completion.
+Keep the main thread focused on intent, milestones, and final sign-offs while **WorkMate** and isolated subtasks carry heavy execution and iteration. While the main thread keeps running, you never have to sit idle or abort work just to change plans—discuss next steps in a separate WorkMate and steer or queue decisions back cleanly (in-flight messages automatically steer or queue, with cancellation before dispatch). You can also schedule another model to inspect real workspace artifacts at checkpoints or run independent verification upon completion.
 
 ### 2. Full-State Project Space: Docs, tasks, host folders, and secrets stay anchored
 The right-hand **Collaboration Space** unifies **Docs / Tasks / Resources** so real project assets never sink into scrolling chat. Task outcomes explicitly separate **delivered vs. incomplete vs. needs user action** instead of masking partial progress as completion. Both plain non-Git folders and Git repositories run concurrent writes in managed copies with conflict preservation; local Mac and remote VPS hosts store separate directory bindings and native agent sessions per host and account without overwriting each other. External integrations route through DuolaBase connectors and Vault proxies so agents act without ever seeing plaintext keys. Open any deliverable in the multi-tab editorial reader:
 
 <p align="center">
-  <img src="docs/assets/duolawork-3.0-reader.png" alt="DuolaWork Multi-Tab Editorial Reader in Sepia paper theme showing Markdown table, TypeScript code block, and table of contents outline" width="100%">
+  <img src="docs/assets/duolawork-4.2-reader.png" alt="DuolaWork Multi-Tab Editorial Reader in Sepia paper theme showing Markdown table, TypeScript code block, and table of contents outline" width="100%">
 </p>
 
 <p align="center"><sub>Multi-Tab Editorial Reader: side-by-side Markdown (Light / Sepia / Dark paper themes + clickable outline + split edit), CSV preview, syntax-highlighted code, revision history, and conflict-preserving comparison & merge.</sub></p>
