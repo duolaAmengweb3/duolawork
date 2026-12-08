@@ -466,6 +466,8 @@ export class AcpStdioDriver implements AgentDriver {
     const progress = progressOnOutput(onEvent);
     let text = '';
     let permissionDenied = false;
+    const backgroundTools = new Set<string>();
+    const toolLabels = new Map<string,string>();
     const recoverableChat = input.hasChatDelivery && input.member.location === 'local' &&
       input.member.platformId === 'antigravity' && supportsAcpRework(input.member);
     const replyId = recoverableChat ? randomUUID() : '';
@@ -572,7 +574,7 @@ export class AcpStdioDriver implements AgentDriver {
             const id=String(upd.toolCallId??'');
             if(replay.current){
               if(upd.status==='completed'||upd.status==='failed')replay.pending.delete(id);
-              else if(id&&(upd.status||upd.sessionUpdate==='tool_call'))replay.pending.add(id);
+              else if(id&&!backgroundTools.has(id)&&(upd.status||upd.sessionUpdate==='tool_call'))replay.pending.add(id);
               replay.tools.push(upd);if(replay.tools.length>512)replay.tools.shift();
             }
           }
@@ -605,6 +607,8 @@ export class AcpStdioDriver implements AgentDriver {
             progress();
           }
         } else if (upd?.sessionUpdate === 'tool_call' || upd?.sessionUpdate === 'tool_call_update') {
+          const toolId=String(upd.toolCallId??'');
+          if(upd.title&&toolId)toolLabels.set(toolId,String(upd.title));
           const toolStatus: 'running' | 'done' | 'error' =
             upd.status === 'failed' ? 'error' : upd.status === 'completed' ? 'done' : 'running';
           if (replyId) {
@@ -613,7 +617,7 @@ export class AcpStdioDriver implements AgentDriver {
             if (toolStatus !== 'running') {
               settledTool = true;
               if (upd.toolCallId) pendingTools.delete(String(upd.toolCallId));
-            } else if (upd.toolCallId && (upd.status || upd.sessionUpdate === 'tool_call')) {
+            } else if (upd.toolCallId && !backgroundTools.has(toolId) && (upd.status || upd.sessionUpdate === 'tool_call')) {
               pendingTools.add(String(upd.toolCallId));
             }
           }
@@ -673,6 +677,13 @@ export class AcpStdioDriver implements AgentDriver {
       const earlyReply = replyId ? readChatReply(text.slice(lastToolTextOffset),replyId) : undefined;
       const waitingBackground = Boolean(replyId && (earlyReply?.pending || background.pending || background.spawned && !earlyReply));
       if (waitingBackground && !active.cancelled && res?.stopReason === 'end_turn') {
+        const terminalCount=(value:string)=>[...value.matchAll(new RegExp(`<duolawork-(?:final|incomplete|waiting):${replyId}>`,'g'))].length;
+        const terminalsBeforeYield=terminalCount(text);
+        // The prompt has yielded. Outstanding handles belong to background work,
+        // not to its next foreground continuation. Some runtimes keep timers in
+        // RUNNING state even after their callback has delivered a final receipt.
+        for(const id of pendingTools)backgroundTools.add(id);
+        pendingTools.clear();
         active.prompting = true;
         onEvent?.({kind:'activity',phase:'processing'});
         await new Promise<void>((resolve,reject)=>{
@@ -686,7 +697,10 @@ export class AcpStdioDriver implements AgentDriver {
           const check=()=>{
             if(active.cancelled)return finish(new Error('ACP 会话请求已取消'));
             const reply=readChatReply(text.slice(Math.max(lastToolTextOffset,endTextOffset)),replyId);
-            if(reply&&!reply.pending&&reply.text.trim()&&!pendingTools.size)finish();
+            if(reply&&!reply.pending&&reply.text.trim()&&!pendingTools.size){
+              for(const id of backgroundTools)onEvent?.({kind:'tool',toolId:id,toolName:toolLabels.get(id)||'后台任务',toolStatus:'done'});
+              finish();
+            }
           };
           const closed=()=>finish(new Error('后台执行连接已中断，已有产物已保留'));
           const timer=setTimeout(()=>finish(new Error('后台子任务等待超时，已有产物已保留')),Math.max(1,active.deadline-Date.now()));
@@ -704,7 +718,7 @@ export class AcpStdioDriver implements AgentDriver {
                 replay=undefined;
                 if(settled||active.cancelled)return;
                 const reply=readChatReply(snapshot.text.slice(snapshot.offset),replyId);
-                if(!reply||reply.pending||!reply.text.trim()||snapshot.pending.size)return;
+                if(!reply||reply.pending||!reply.text.trim()||snapshot.pending.size||terminalCount(snapshot.text)<=terminalsBeforeYield)return;
                 for(const update of snapshot.tools)onNotif('session/update',{sessionId,update});
                 text+='\n';
                 const status=reply.needsUser?'waiting':reply.incomplete?'incomplete':'final';
