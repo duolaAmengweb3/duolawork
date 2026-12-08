@@ -230,6 +230,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
               if (!response.ok||receipt.error||receipt.result?.isError)throw new Error(JSON.stringify(receipt));
               log('late-delivery',{ok:true});
               lateTool('completed');
+              if(onlyReplay)replayUpdates.push({sessionUpdate:'tool_call_update',toolCallId:'late-delivery',rawOutput:'saved'});
               lateChunk(marker+'\n后台子任务与后续交付均已完成。');
             } catch(error) {
               log('late-delivery',{ok:false,error:String(error)});

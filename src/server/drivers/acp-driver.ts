@@ -572,7 +572,7 @@ export class AcpStdioDriver implements AgentDriver {
             const id=String(upd.toolCallId??'');
             if(replay.current){
               if(upd.status==='completed'||upd.status==='failed')replay.pending.delete(id);
-              else if(id)replay.pending.add(id);
+              else if(id&&(upd.status||upd.sessionUpdate==='tool_call'))replay.pending.add(id);
               replay.tools.push(upd);if(replay.tools.length>512)replay.tools.shift();
             }
           }
