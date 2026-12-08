@@ -9,8 +9,8 @@
 - 新版中英工作台截图、阅读器截图、浅深色中英架构 / 工作流 SVG 与 PNG、1280 × 640 分享图。
 - 30 秒 MP4 + 两段 GIF；真实会话记录回看，隐藏账号额度，未重写聊天内容。
 - 双语静态官网；1440 / 390 / 320 像素检查、语言切换和刷新保持、资源加载与视频跳转播放检查。
-- 相关既有后台 / 侧栏 / BYOS 欢迎页回归 15/15 通过，无跳过。使用隔离 4.2.1 源码并应用两处文案 / 版本兜底修改；不将其当作 4.2.2 的全量验收。
-- Mac 安装包内部签名、DMG 校验和与 Apple Silicon 架构核实；ad-hoc 签名、无 Apple 公证。Android APK 与已发布 code 39 的 SHA-256 完全相同。
+- 相关既有后台 / 侧栏 / BYOS 欢迎页回归 15/15 通过，无跳过。桌面版本兜底另验证缺失、损坏与有效元数据三种情况。使用隔离 4.2.1 源码并应用两处文案 / 版本兜底修改；不将其当作 4.2.2 的全量验收。
+- Mac 安装包内部签名、DMG 校验和与 Apple Silicon 架构核实；ad-hoc 签名、无 Apple 公证。Android APK 与已发布 code 39 的 SHA-256 完全相同，apksigner 与包版本读取通过。
 - GitHub Settings 已上传新版 Social Preview；界面显示新图，GraphQL `usesCustomOpenGraphImage=true`。
 
 ## 外部发布状态
@@ -18,8 +18,13 @@
 - 主干材料提交 `92d5c18` 已推送。
 - [GitHub 4.2.1 Release](https://github.com/duolaAmengweb3/duolawork/releases/tag/v4.2.1) 已公开，含 Mac Apple Silicon DMG、Android APK 与两份 SHA-256。标签 `v4.2.1` 绑定 `cb5b5c3`。
 - GitHub Social Preview 已保存，仓库 GraphQL 返回自定义图片 URL；[官网](https://duolaamengweb3.github.io/duolawork/) 的同版 Open Graph / Twitter 大卡片已配置。
-- 首次 Pages 上传成功但 deploy-pages v4 的即时列表返回 0 个产物。现改用已核实的官方 v5 上传 / 部署动作，并将构建、部署设为有依赖的两个 job；等待这一版本的实际部署核验。
-- 社媒首发文案、封面与 30 秒 MP4 已就绪，实际发送回执尚未取得。
+- [官网部署](https://github.com/duolaAmengweb3/duolawork/actions/runs/47995236063) 的 build / publish 均成功。首轮旧版动作未读到已上传产物；改用官方 v5 上传 / 部署动作与依赖明确的两个 job 后部署通过。
+- 公网实机验证：中文桌面与英文手机页面均返回 200、无横向溢出或页面错误，图片正常加载，30 秒视频可跳转并播放；MP4、两段 GIF 和分享图的公网字节 SHA-256 与本地产物一致。仓库 Homepage 已指向官网。
+- 从 GitHub Release 重新完整下载 DMG（133,826,606 字节）和 APK（4,339,497 字节），均与同批 SHA-256 文件匹配。Mac 下载为已验收 .app 的 DMG 封装，没有重新生成不同的应用构建。
+- 标签解析为 `cb5b5c3bd26682a2ff5f657b2ad1d7eb6091b579`；GitHub Latest 为 `v4.2.1`。
+- 社媒文案、封面与 30 秒 MP4 已就绪；用户随后明确要求不发 X，已停止该操作，没有提交发帖。其余社媒未发送。
+
+- 仓库全量 CI（主干 `8e16ac5`）仍在执行 Linux / macOS 全量测试；本轮已完成的 15 项回归与官网、安装包检查独立记录，不将运行中的检查报为通过。
 
 ## 维护方式
 

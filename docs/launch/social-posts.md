@@ -39,4 +39,4 @@ Use this as one long post only if the account supports it; otherwise split after
 
 ## 发布状态
 
-GitHub Release、README、官网及 Social Preview 的实际发布状态见 [交付记录](delivery.md)。本文件是可发布文案，不是社媒发布回执；当前连接器没有 X / 即刻 / 小红书 / B 站发布能力。
+按用户最新要求，不发布 X。本文件保留为可选文案和素材包；没有提交 X 发帖，也没有向即刻、小红书、B 站发送内容。GitHub Release、README、官网及 Social Preview 的实际状态见 [交付记录](delivery.md)。

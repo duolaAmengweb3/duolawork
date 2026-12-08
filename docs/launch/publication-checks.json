@@ -1,0 +1,99 @@
+{
+  "site": {
+    "base": "https://duolaamengweb3.github.io/duolawork/",
+    "findings": [
+      {
+        "width": 1440,
+        "lang": "zh",
+        "title": "DuolaWork · 让多 AI 项目持续向前",
+        "video": {
+          "duration": 30,
+          "width": 1680,
+          "height": 1080,
+          "ready": 4
+        },
+        "errors": [],
+        "failed": [],
+        "links": [
+          "https://github.com/duolaAmengweb3/duolawork/releases/tag/v4.2.1",
+          "https://github.com/duolaAmengweb3/duolawork/releases/tag/v4.2.1"
+        ]
+      },
+      {
+        "width": 390,
+        "lang": "en",
+        "title": "DuolaWork · The Stateful Multi-Agent Workspace",
+        "video": {
+          "duration": 30,
+          "width": 1680,
+          "height": 1080,
+          "ready": 4
+        },
+        "errors": [],
+        "failed": [],
+        "links": [
+          "https://github.com/duolaAmengweb3/duolawork/releases/tag/v4.2.1",
+          "https://github.com/duolaAmengweb3/duolawork/releases/tag/v4.2.1"
+        ]
+      }
+    ],
+    "hashes": {
+      "social-preview.png": "c94c6da86ad77c18a341424ef77b3842a827727cdaa8c2c797fa76719814b94d",
+      "main-workmate-demo.mp4": "51b52b8306b83a093c04b3867418a87e637400a5d1966592b311309f782c4719",
+      "workmate.gif": "50fa5fb8d60414f4ef6dd9cdeec1042a1c8aa96e02395300b130a32e907d3a49",
+      "space.gif": "bc338176bbc5231d47f727f09395bcb164966d56b2f395e812d270251df5a93b"
+    }
+  },
+  "responsiveChecks": {
+    "layouts": 6,
+    "widths": [
+      1440,
+      390,
+      320
+    ],
+    "locales": [
+      "zh",
+      "en"
+    ],
+    "errors": 0
+  },
+  "downloads": {
+    "DuolaWork-4.2.1-arm64.dmg": {
+      "bytes": 133826606,
+      "sha256": "9627804f81924ef58d1c6c6e51aa7c0defe3394cc44859ad45256f6e05a3c458"
+    },
+    "DuolaWork-4.2.1-android.apk": {
+      "bytes": 4339497,
+      "sha256": "0c525107d40270525675dfa4799f11b47e78a6150b970787c6a0a3a9bcc1a3a4"
+    }
+  },
+  "tagCommit": "cb5b5c3bd26682a2ff5f657b2ad1d7eb6091b579",
+  "relatedLocalRegression": {
+    "passed": 15,
+    "failed": 0,
+    "skipped": 0
+  },
+  "xPublishing": "Cancelled by user before post submission",
+  "githubSocialPreview": {
+    "custom": true,
+    "downloadedSha256": "c94c6da86ad77c18a341424ef77b3842a827727cdaa8c2c797fa76719814b94d",
+    "matchesLocal": true
+  },
+  "repositoryCIAtHandoff": {
+    "status": "in_progress",
+    "conclusion": "",
+    "url": "https://github.com/duolaAmengweb3/duolawork/actions/runs/47995236070",
+    "jobs": [
+      {
+        "name": "Verify (macos-latest)",
+        "status": "in_progress",
+        "conclusion": ""
+      },
+      {
+        "name": "Verify (ubuntu-latest)",
+        "status": "in_progress",
+        "conclusion": ""
+      }
+    ]
+  }
+}
