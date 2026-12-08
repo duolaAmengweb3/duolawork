@@ -34,6 +34,12 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
   const workspace = thread.workspace;
   const hostKey = directory?.hostKey ?? workspace?.targetHostKey;
   const hostLabel = directory?.hostLabel ?? workspace?.targetHostLabel ?? L('执行电脑', 'Execution computer');
+  const navigate = (next: string) => {
+    setLoading(true);
+    setCreating(false);
+    if (next === target) setRetry(value=>value+1);
+    setTarget(next);
+  };
 
   useEffect(() => {
     const request = new AbortController();
@@ -66,7 +72,7 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
   };
 
   const createFolder = async () => {
-    if (!directory || !folderName.trim() || saving) return;
+    if (!directory || !folderName.trim() || saving || loading) return;
     setSaving(true);
     setError('');
     try {
@@ -74,7 +80,7 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
         body:JSON.stringify({memberId:thread.activeOwnerMemberId,hostKey,parentPath:directory.path,name:folderName.trim()})});
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || L('未能创建文件夹', 'Could not create folder'));
-      setTarget(result.path);
+      navigate(result.path);
       setCreating(false);
       setFolderName('');
     } catch (cause) { setError((cause as Error).message); }
@@ -86,7 +92,7 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
       const response = await fetch('/api/v2/desktop/choose-directory',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({defaultPath:directory?.path})});
       const result = await response.json();
-      if (result.path) setTarget(result.path);
+      if (result.path) navigate(result.path);
     } catch (cause) { setError((cause as Error).message); }
   };
 
@@ -107,7 +113,7 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
         {directory?.roots && directory.roots.length>1 && <label className="block space-y-1.5 text-[13px] text-muted-foreground">
           <span>{L('项目根目录','Workspace root')}</span>
           <Menu><MenuTrigger render={<Button type="button" variant="outline" disabled={loading||saving}>{directory.home}</Button>}/>
-            <MenuPopup align="start">{directory.roots.map(root=><MenuItem key={root} onClick={()=>setTarget(root)}>{root}</MenuItem>)}</MenuPopup>
+            <MenuPopup align="start">{directory.roots.map(root=><MenuItem key={root} onClick={()=>navigate(root)}>{root}</MenuItem>)}</MenuPopup>
           </Menu>
         </label>}
         <p className="m-0 rounded-xl bg-muted/75 px-3 py-2 font-mono text-[12px] leading-relaxed text-muted-foreground break-all">
@@ -115,29 +121,29 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
         </p>
         <div className="flex flex-wrap gap-2">
           {directory?.parent && <Button type="button" variant="secondary" size="sm" disabled={loading||saving}
-            onClick={()=>setTarget(directory.parent!)}><ArrowLeft className="size-3.5"/>{L('上一级','Parent folder')}</Button>}
-          {directory && directory.path!==directory.home && <Button type="button" variant="secondary" size="sm" disabled={saving}
-            onClick={()=>setTarget(directory.home)}><Home className="size-3.5"/>{L('根目录','Root folder')}</Button>}
-          {directory?.canCreateFolder && <Button type="button" variant="ghost" size="sm" disabled={saving}
+            onClick={()=>navigate(directory.parent!)}><ArrowLeft className="size-3.5"/>{L('上一级','Parent folder')}</Button>}
+          {directory && directory.path!==directory.home && <Button type="button" variant="secondary" size="sm" disabled={saving||loading}
+            onClick={()=>navigate(directory.home)}><Home className="size-3.5"/>{L('根目录','Root folder')}</Button>}
+          {directory?.canCreateFolder && <Button type="button" variant="ghost" size="sm" disabled={saving||loading}
             onClick={()=>setCreating(value=>!value)}><Plus className="size-3.5"/>{L('新建文件夹','New folder')}</Button>}
-          {hostKey==='local' && <Button type="button" variant="ghost" size="sm" disabled={saving}
+          {hostKey==='local' && <Button type="button" variant="ghost" size="sm" disabled={saving||loading}
             onClick={()=>void chooseNativeFolder()}>{L('用系统窗口选择','Choose with system dialog')}</Button>}
         </div>
         {creating && <form className="flex gap-2" onSubmit={event=>{event.preventDefault();void createFolder();}}>
           <input className="h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-3" autoFocus
-            aria-label={L('文件夹名称','Folder name')} value={folderName} onChange={event=>setFolderName(event.target.value)} disabled={saving}/>
-          <Button type="submit" disabled={saving||!folderName.trim()}>{L('创建','Create')}</Button>
+            aria-label={L('文件夹名称','Folder name')} value={folderName} onChange={event=>setFolderName(event.target.value)} disabled={saving||loading}/>
+          <Button type="submit" disabled={saving||loading||!folderName.trim()}>{L('创建','Create')}</Button>
         </form>}
         {error && <div className="flex items-center gap-2 rounded-xl bg-destructive/8 px-3 py-2 text-[12.5px] text-destructive-foreground">
           <p role="alert" className="m-0 min-w-0 flex-1 break-words">{error}</p>
           <Button type="button" variant="ghost" size="xs" disabled={saving} onClick={()=>setRetry(value=>value+1)}>{L('重试','Retry')}</Button>
-          <Button type="button" variant="ghost" size="xs" disabled={saving} onClick={()=>{setTarget('');setRetry(value=>value+1);}}>{L('根目录','Root folder')}</Button>
+          <Button type="button" variant="ghost" size="xs" disabled={saving} onClick={()=>navigate('')}>{L('根目录','Root folder')}</Button>
         </div>}
         {loading ? <div className="flex items-center justify-center gap-2 py-8 text-[13px] text-muted-foreground" role="status">
           <Spinner className="size-4"/>{L('正在读取目录…','Loading folders…')}
         </div> : directory && <ul className="m-0 max-h-[35vh] list-none divide-y divide-border overflow-auto rounded-2xl border border-border bg-card p-0" aria-label={L('子目录','Subfolders')}>
           {directory.entries.map(entry=><li key={entry.path}>
-            <button type="button" aria-label={entry.name} disabled={saving||entry.accessible===false} onClick={()=>setTarget(entry.path)}
+            <button type="button" aria-label={entry.name} disabled={saving||entry.accessible===false} onClick={()=>navigate(entry.path)}
               title={entry.accessible===false?L('当前 Agent 无权访问','This Agent cannot access this folder'):undefined}
               className="flex min-h-11 w-full items-center gap-3 px-3.5 py-3 text-left text-[14px] hover:bg-accent disabled:opacity-40">
               <FolderOpen className="size-4 shrink-0 text-warning-foreground"/><span className="min-w-0 flex-1 truncate">{entry.name}</span>

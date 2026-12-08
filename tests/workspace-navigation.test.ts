@@ -45,6 +45,35 @@ test('A late response cannot undo an invalidation or repopulate a revoked resour
   assert.equal(cache.peek('thread'), undefined);
 });
 
+test('A delayed directory navigation cannot create a folder in the previous directory',async()=>{
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'dw-picker-navigation-')));
+  const initial=path.join(dir,'initial');fs.mkdirSync(initial);
+  const app=new DuolaWorkApp({dbPath:path.join(dir,'db'),filesDir:path.join(dir,'files'),staticWebDir:path.resolve('dist/web'),autoImportAgentHub:false,enableRemoteAccess:false});
+  const member=app.db.upsertMember({id:'picker',name:'Picker',platformId:'fixture',driverKind:'mock',location:'local',config:{},
+    capabilities:{supportsIsolatedSessions:true,supportsSessionResume:true,supportsCancel:true,maxConcurrentRuns:1},status:'ready',statusMessage:''});
+  app.db.setSetting('workspace.local.roots',[dir]);
+  const thread=app.threads.createThread({title:'Picker fixture',activeOwnerMemberId:member.id,workspacePath:initial});
+  const{url}=await app.listen(0,'127.0.0.1');let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined;let release=()=>{};
+  try{
+    browser=await chromium.launch({channel:process.env.DUOLAWORK_TEST_BROWSER||'chromium'});
+    const page=await browser.newPage({viewport:{width:390,height:844}});page.setDefaultTimeout(8000);
+    await page.goto(url+'/?thread='+thread.id);await page.getByRole('button',{name:'选择工作目录',exact:true}).first().click();
+    const dialog=page.getByRole('dialog');await dialog.getByText(initial,{exact:true}).waitFor();
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    await page.route('**/workspace-directory?path=*',async route=>{await gate;await route.continue();});
+    const pending=page.waitForRequest(request=>request.url().includes('/workspace-directory?path='));
+    await dialog.getByRole('button',{name:'根目录',exact:true}).click();await pending;
+    const create=dialog.getByRole('button',{name:'新建文件夹',exact:true});assert.equal(await create.isDisabled(),true);
+    release();await dialog.getByText(dir,{exact:true}).waitFor();await create.click();
+    await dialog.getByRole('textbox',{name:'文件夹名称'}).fill('created-in-new-directory');
+    await dialog.getByRole('button',{name:'创建',exact:true}).click();
+    const selected=path.join(dir,'created-in-new-directory');await dialog.getByText(selected,{exact:true}).waitFor();
+    await dialog.getByRole('button',{name:'使用此目录',exact:true}).click();await dialog.waitFor({state:'hidden'});
+    assert.equal(app.threads.getThread(thread.id)?.workspacePath,selected);
+    assert.equal(fs.existsSync(path.join(initial,'created-in-new-directory')),false);
+  }finally{release();await browser?.close();await app.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+
 test('Revisits show the right conversation and materials, including while live changes are delayed', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dw-revisit-'));
   const app = new DuolaWorkApp({
