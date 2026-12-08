@@ -7,66 +7,73 @@
   </picture>
 </p>
 
-<h3 align="center">DuolaWork 3.0 — The Multi-Model Cowork Workbench for Your Own AI Subscriptions</h3>
+<h3 align="center">DuolaWork — The Stateful Multi-Agent Workspace</h3>
 
-<p align="center">Stop paying credit markups on subscriptions you already own. Put <strong>Codex, Claude Code, Gemini, and Grok</strong> on one desk across specs, code worktrees, CSV data, and scheduled runs with built-in lead verification.</p>
+<p align="center">Turn chaotic multi-AI chat logs into one stateful project desk. Bring your existing <strong>Codex, Claude Code, and Gemini</strong> subscriptions across your Mac and remote VPS—keep specs, file versions, task states, host-bound folders, connectors, and zero-plaintext Vault secrets in one project space, while <strong>WorkMate</strong> absorbs execution noise so your main thread stays clear for decisions.</p>
 
 <p align="center">
   <a href="https://github.com/duolaAmengweb3/duolawork/actions/workflows/ci.yml"><img src="https://github.com/duolaAmengweb3/duolawork/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/duolaAmengweb3/duolawork/releases/tag/v3.0.0"><img src="https://img.shields.io/badge/Release-v3.0.0-06194A?labelColor=FDD628" alt="Release v3.0.0"></a>
+  <a href="docs/v4.2.1-acceptance.md"><img src="https://img.shields.io/badge/Version-v4.2.1-06194A?labelColor=FDD628" alt="Version v4.2.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-FDD628?labelColor=06194A" alt="DuolaWork Source-Available License 1.0"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Node.js-24%2B-06194A" alt="Node.js 24+"></a>
   <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="docs/v4.2.1-acceptance.md">4.2.1 Acceptance</a> ·
   <a href="https://github.com/duolaAmengweb3/duolawork/issues">Report an issue</a> ·
   <a href="#getting-started">Get started</a> ·
-  <a href="#why-duolawork-30">Why DuolaWork 3.0</a> ·
+  <a href="#why-duolawork">Why DuolaWork</a> ·
   <a href="#license">License</a>
 </p>
 
 <p align="center">
-  <img src="docs/assets/duolawork-3.0-workbench-en.png" alt="DuolaWork 3.0 desktop workbench: single-thread model handoff between Gemini and Codex alongside the Collaboration Space" width="100%">
+  <img src="docs/assets/duolawork-3.0-workbench-en.png" alt="DuolaWork desktop three-column workbench: sidebar navigation, multi-agent main thread, and shared Collaboration Space" width="100%">
 </p>
 
-<p align="center"><sub>DuolaWork 3.0 bilingual workbench (<code>EN / 中</code> instant toggle). Switch active agents mid-thread with deterministic 12 KiB bounded delta handoffs and track shared deliverables on the right.</sub></p>
+<p align="center"><sub>DuolaWork bilingual workbench (<code>EN / 中</code> instant toggle). Keep your main thread clean for decisions and sign-offs while WorkMate and isolated subtasks handle execution, with docs, tasks, and workspace state tracked on the right.</sub></p>
 
-## Why DuolaWork 3.0
+## Why DuolaWork
 
-When real work spans research, design specs, code changes, CSV data analysis, and recurring ops checks, single-vendor workspaces hit walls: locked models, 5-hour rate caps, or steep credit markups that burn out whenever an autonomous run drifts.
+Chat boxes were designed for one person chatting with one model for five minutes. When real work spans multi-day research, specs, coding, cross-machine runs, and recurring reviews, stateless chat breaks down in two places:
 
-DuolaWork 3.0 is built around **Bring Your Own Subscriptions (BYOS First)** and **Local-First execution** — no middleman token billing, no lock-in:
+1. **Scattered project state**: Revised drafts, folder paths, task status, and API credentials get buried across hundreds of turns—come back the next day, switch models, or change machines, and you have to re-explain everything.
+2. **Flooded main thread**: Tool calls, retries, and verbose logs drown out outcomes while long runs freeze the conversation—yet tiling a dozen parallel windows turns you into a babysitter copying context around.
 
-| Capability | Claude Cowork | Manus / Lindy | OpenClaw / Paperclip | T3 Code | **DuolaWork 3.0** |
+DuolaWork is built around **Full Project State Management × Dynamic Main & Co-Pilot (`Main ↔ WorkMate`) × Bring Your Own Subscriptions across Hosts (BYOS)**—no middleman credit markups, and no trapping project assets inside disposable chat history.
+
+| Capability | Claude Cowork / Codex App | Cursor / Conductor / Superset / T3 Code | WorkBuddy / Doubao Work / Manus | OpenClaw | **DuolaWork** |
 | --- | --- | --- | --- | --- | --- |
-| **Own subscriptions / zero credit tax** | Anthropic only | ❌ Credit markup | ✅ | ✅ | **✅ Local CLIs + remote nodes in one team** |
-| **Specs + code + data in one thread** | Mostly file/chat | ❌ Black-box sandbox | Heavy setup / tickets | Code-focused | **✅ 12 KiB bounded delta handoff across roles** |
-| **Lead-reviewed task FSM** | ❌ | ❌ Hard to steer mid-run | Partial custom setup | ❌ | **✅ Decompose → isolated worker → auto-review** |
-| **Isolated recurring cron slots** | Fixed windows, rate-limited | Burns credits on retries | Daemon ops overhead | ❌ | **✅ Fresh session per slot; one failure never stalls the next** |
-| **Multi-tab editorial reader** | Basic single preview | Exported cards only | ❌ | Code diffs only | **✅ Multi-tab Markdown/CSV/Code/Media + conflict branch** |
+| **Focus & co-pilot model** | Single thread floods with logs; long runs block input | Flat tiled threads cause window sprawl & fragmented context | Single chat stream or black-box cloud runs | Message-stream / script-ops heavy | **✅ Dynamic Main ↔ WorkMate co-pilot: noise stays with WorkMate; main thread keeps decisions & sign-offs, roles swap anytime** |
+| **Full project state** | Chat-first; deliverables & task status drift apart | Focused on Git branches & code diffs | Cloud/vendor-bound; lacks local controllable ledger | Cross-session amnesia without custom memory files | **✅ Specs, multi-tab versioned reader, explicit task states, folders & receipts unified per project** |
+| **Shared-folder concurrent safety** | No dual-AI conflict-preserving merge | Tied to Git worktrees; breaks on plain folders | Coarse whole-turn rollbacks or silent overwrites | DIY workspace isolation | **✅ Managed execution copies for both Git repos and plain folders; conflicts keep both edits intact for diff/merge** |
+| **Compute & cross-host BYOS** | Single-vendor caps (5h / weekly rate walls) | Multiple CLIs, mostly tied to local codebases | Platform credits / metered API tax / IM lock-in | High setup & plugin maintenance overhead | **✅ Native official subscriptions with zero markup; Mac + remote VPS in one project, remembering host paths & accounts separately** |
+| **Connectors & secret governance** | Vendor built-in integrations | Developer tools / MCP focused | Bound to enterprise IM or hosted cloud storage | Config files & plugin scopes are brittle | **✅ DuolaBase connectors + zero-plaintext Vault proxy (agents act without ever reading plaintext secrets)** |
+| **Built-in dev surfaces & away-from-desk flow** | Missing full dev surface or mobile sign-off | Desktop developer consoles | Mobile tied to vendor IM | Relies on third-party chat gateways | **✅ Embedded PTY terminal, isolated preview browser, iOS/Android simulators, Git/PR/CI + persistent daemon & mobile sign-off** |
 
 ## Three core workflows
 
-### 1. Spec first → switch owner in the same thread to code
-Start a thread with **Gemini** or **Claude Code** to hammer out architecture decisions and write a structured Markdown spec into the Collaboration Space. Open it in the popout reader to inspect or refine manually with optimistic locking, then switch the bottom owner pill to **Codex**: DuolaWork passes only the bounded `<= 12 KiB` unseen delta plus pointers to your finalized spec so Codex implements directly in an isolated git worktree.
+### 1. Dynamic Co-Pilot (`Main ↔ WorkMate`): Isolate execution noise, keep the main line clear
+Keep the main thread focused on intent, milestones, and final sign-offs while **WorkMate** and isolated subtasks carry heavy execution and iteration. While the main thread keeps running, you never have to sit idle or abort work just to change plans—discuss next steps side-by-side in WorkMate and steer or queue decisions back cleanly (in-flight messages automatically steer or queue, with cancellation before dispatch). You can also schedule another model to inspect real workspace artifacts at checkpoints or run independent verification upon completion.
 
-### 2. Multi-agent research, CSV output & lead-reviewed schedules
-Click **Assign Task** (`指派任务`) for a one-off or cron-scheduled workflow in plain language. If schedule timing is underspecified, the lead agent asks via an inline clarification card before dispatching. Workers run in isolated sessions or worktrees, submissions automatically wake the lead agent for review, and recurring cron slots execute independently so a timeout on Monday never stalls next week.
-
-### 3. Multi-tab editorial reader for final sign-off
-Open any spec, CSV/TSV table, JSON/JSONL, syntax-highlighted code file, image, or PDF together inside one reusable popout reader window:
+### 2. Full-State Project Space: Docs, tasks, host folders, and secrets stay anchored
+The right-hand **Collaboration Space** unifies **Docs / Tasks / Resources** so real project assets never sink into scrolling chat. Task outcomes explicitly separate **delivered vs. incomplete vs. needs user action** instead of masking partial progress as completion. Both plain non-Git folders and Git repositories run concurrent writes in managed copies with conflict preservation; local Mac and remote VPS hosts store separate directory bindings and native agent sessions per host and account without overwriting each other. External integrations route through DuolaBase connectors and Vault proxies so agents act without ever seeing plaintext keys. Open any deliverable in the multi-tab editorial reader:
 
 <p align="center">
-  <img src="docs/assets/duolawork-3.0-reader.png" alt="DuolaWork 3.0 Multi-Tab Editorial Reader in Sepia paper theme showing Markdown table, TypeScript code block, and table of contents outline" width="100%">
+  <img src="docs/assets/duolawork-3.0-reader.png" alt="DuolaWork Multi-Tab Editorial Reader in Sepia paper theme showing Markdown table, TypeScript code block, and table of contents outline" width="100%">
 </p>
 
-<p align="center"><sub>Multi-Tab Editorial Reader: side-by-side Markdown (Light / Sepia / Dark paper themes + clickable outline + split edit), CSV preview, syntax-highlighted code, revision history, and conflict-safe optimistic locking.</sub></p>
+<p align="center"><sub>Multi-Tab Editorial Reader: side-by-side Markdown (Light / Sepia / Dark paper themes + clickable outline + split edit), CSV preview, syntax-highlighted code, revision history, and conflict-preserving comparison & merge.</sub></p>
 
-## Key capabilities in 3.0
+### 3. Embedded engineering tools + independent daemon + mobile sign-off
+Inside the same workbench you get a real `node-pty` interactive terminal (raw output never pollutes chat), an isolated partition preview browser (actions, screen recording, and human-only CAPTCHA/login boundaries), iOS / Android simulator screenshots & control, Git staging/commit/PR/CI watches, and millisecond cross-thread search via SQLite FTS5. The HTTP, scheduler, and relay backend runs as an independent daemon—closing the desktop window never kills active work, and you can inspect progress, preview deliverables, and handle `needs_user` approvals from Android or web on mobile.
 
-- **Local-First boot (zero login wall)**: Opening the desktop app starts directly on a local SQLite workspace unless you explicitly opt in to a Cloud Control Plane.
-- **3-minute BYOS auto-discovery**: Open **Members & Usage** to scan locally installed & authenticated `codex`, `claude`, and `gemini` CLIs (read-only — never edits existing CLI auth/config files) and activate them in one click.
-- **Per-app companion keepalive controls**: Background relaunch switches for desktop-bridged apps (`DeepSeek Harness`, `Grok Bot`) are **off by default** and synced live to connected local execution nodes.
-- **Connectors & Vault proxy**: Connect external services via DuolaBase connectors and encrypted Vault storage under scoped turn permissions (worker tool calls cannot reveal plaintext secrets or alter Vault config).
-- **Optional Cloud Control Plane & Cross-Machine Nodes**: Self-host [deploy](deploy) with TLS reverse proxy + Node 24 `node:sqlite` hot backups, and pair local Mac or remote Linux VPS execution nodes over outbound WebSocket with durable outbox replay.
+## Key capabilities in v4.2.1
+
+- **Local-First boot (zero login wall)**: Opening `DuolaWork.app` or running from source boots straight into a local SQLite workspace, with optional self-hosted Cloud Control Plane and remote relay.
+- **3-minute read-only BYOS discovery**: Scan installed & authenticated `codex`, `claude`, and `gemini` / `agy` CLIs from **Members & Usage** (read-only—never alters existing CLI configs/credentials) and swap active owners mid-project via bounded delta handoffs when one vendor hits rate limits.
+- **Independent daemon & draining upgrades**: Server, SQLite, recurring schedules, and mobile relay persist in an independent background process with draining-mode upgrades, reconnect recovery, and unsent draft preservation.
+- **Multi-host workspaces & managed shared copies**: Host bindings `(hostKey, canonicalPath)` and native sessions stay isolated between your Mac and Linux VPS nodes; concurrent turns in Git or non-Git folders start from current uncommitted files (preserving selected ignored subdirectories) and keep full conflict copies for review.
+- **Connectors & Vault proxy**: Scoped turn permissions keep plaintext secrets and Vault config off-limits to agent tool calls, paired with readback checks on external writes.
+- **Opt-in companion keepalive**: Background relaunch switches for desktop-bridged apps (`DeepSeek Harness`, `Grok Bot`) are disabled by default and configurable per app.
+- **Cross-platform companion & bundle budgets**: Includes [mobile](mobile) (Capacitor Android / iOS companion shell with session-preserving updates), [deploy](deploy) self-hosting + SQLite hot backups, and build-time bundle budgets with lazy loading for heavy dev surfaces.
 
 <details>
 <summary>Architecture & delivery flow diagrams (Vector SVG / PNG)</summary>
@@ -92,17 +99,19 @@ Open any spec, CSV/TSV table, JSON/JSONL, syntax-highlighted code file, image, o
 
 ```text
 src/
-  server/          HTTP/SSE server, Cloud Auth Gate, NodeHub, Task FSM, Scheduler, BYOS Discovery
-  server/drivers/  Codex app-server, Claude CLI, ACP stdio, Remote Node, Webhook & Bridge drivers
-  node-runner/     Outbound cross-machine execution daemon with durable outbox & opt-in keepalive
+  server/          HTTP/SSE control plane, WorkMate collaboration & managed copies, host workspace leases, Task FSM, Scheduler, FTS5 search, dev tools
+  server/drivers/  Codex app-server, Claude CLI, ACP stdio, Remote Node, Webhook, Bridge & remote inspection drivers
+  node-runner/     Outbound cross-machine execution daemon (durable outbox replay, cross-account probe/launch, opt-in keepalive)
+  relay/           Public TLS relay & mobile/remote session routing
   shared/          FSM state helpers, file-format detection, shared types & progress formatters
-  web/             React + Coss UI workbench, Collaboration Space, Popout Reader, EN/ZH i18n
-desktop/           Electron Local-First / Cloud dual-mode shell & macOS entitlements
+  web/             React + Coss UI three-column workbench, side-by-side WorkMate panel, Collaboration Space, Popout Reader, terminal/preview & EN/ZH i18n
+mobile/            Capacitor Android / iOS mobile companion shell (project status, approvals & deliverable preview)
+desktop/           Electron daemon bridge, isolated preview browser & macOS entitlements
 deploy/            Systemd services (`duolawork-cloud`, `duolawork-node`, `backup-sqlite.mjs`) & Nginx config
-scripts/           Build, bundle budget check, macOS `.app` / `.dmg` packaging & local activation
+scripts/           Build, bundle budget check, macOS `.app` / `.dmg` packaging, Android release & local activation
 tests/             Automated unit, FSM, sandbox, i18n & Playwright browser E2E suite
 .github/workflows/ GitHub Actions CI (`ubuntu-latest` + `macos-latest`) & macOS DMG release build
-docs/assets/       Screenshots, architecture diagrams & brand assets
+docs/              v4.x architecture & acceptance specs, positioning & messaging playbook, screenshots & diagrams
 ```
 
 </details>
@@ -123,10 +132,10 @@ npm run desktop
 
 1. **Zero login wall**: The desktop window opens directly into your local workspace.
 2. **Discover local agents**: Click **Discover Local Agents** (`发现本机 Agent`) to detect installed `codex`, `claude`, and `gemini` CLIs and activate them without altering your original CLI settings.
-3. **Start collaborating**: Pick a starter scenario card or bind a local folder, iterate on deliverables in the multi-tab reader, or schedule recurring multi-step tasks.
+3. **Start collaborating**: Pick a starter scenario card or bind a local folder, iterate on deliverables in the multi-tab reader, or coordinate complex/recurring work across your main thread and WorkMate.
 
 <details>
-<summary>Optional: package `DuolaWork.app` / `.dmg` (Developer ID + notarization supported) or pair a node</summary>
+<summary>Optional: package <code>DuolaWork.app</code> / <code>.dmg</code> (Developer ID + notarization supported) or pair a node</summary>
 
 ```sh
 # Build local macOS desktop bundle (`dist/mac/DuolaWork.app`) & compressed DMG (`dist/mac/DuolaWork-<version>-<arch>.dmg`)
@@ -162,9 +171,9 @@ For an Antigravity native bridge member, open its Mate and choose **Remote wake-
 ## Current scope & honest boundaries
 
 - **Single-workspace primary storage**: Designed for individual developers, small teams, and self-hosted single-tenant SQLite deployments (`node:sqlite` + local file store), not multi-tenant SaaS clusters.
-- **macOS desktop primary target**: Desktop packaging (`DuolaWork.app` / `.dmg`) and Electron automation are validated on macOS; Node runner supports macOS and Linux.
+- **Multi-device target coverage**: Desktop packaging (`DuolaWork.app` / `.dmg`) and Electron automation are validated on macOS; `node-runner` supports macOS and Linux; the Android companion client supports signed upgrades, while iOS currently aligns version metadata only without signed device release validation.
 - **Original agent runtime dependency**: Task quality, auth validity, rate limits, and sandbox rules continue to depend on your underlying CLI subscriptions and external connectors.
-- **Human verification stays in the loop**: Versioned artifacts, bounded handoffs, and readback checks help verify execution steps, while code correctness and published business outputs still merit review.
+- **Human verification stays in the loop**: Versioned artifacts, managed-copy conflict branches, bounded handoffs, and readback checks help verify execution steps, while code correctness and published business outputs still merit human review.
 
 ## Development & tests
 
