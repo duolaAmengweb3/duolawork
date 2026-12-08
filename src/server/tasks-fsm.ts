@@ -677,7 +677,8 @@ export class TaskEngine {
           this.db.sqlite.prepare("UPDATE v2_task_steps SET status='pending' WHERE id=?").run(step.id);
           return;
         }
-        if (worker.driverKind==='remote-node') cwd=task.spec.workspaceRepoPath;
+        // Bound tasks run in their project on either host; an explicit worktree overrides this below.
+        cwd = task.spec.workspaceRepoPath;
       }
       if (step.useWorktree && task.spec.workspaceRepoPath && workerHost==='local') {
         const wt = await this.worktrees.ensureStepWorktree({
