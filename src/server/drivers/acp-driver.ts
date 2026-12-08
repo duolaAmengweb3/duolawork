@@ -48,6 +48,19 @@ function readChatReply(text: string, replyId: string): ChatReply | undefined {
     needsUser: start[1] === 'waiting', pending:start[1] === 'pending' } : undefined;
 }
 
+function stripAcpMarkers(text: string, replyId: string): string {
+  return text.replace(new RegExp(`(?:^|\\n)<duolawork-(?:final|incomplete|waiting|pending):${replyId}>\\r?\\n?`, 'g'), '').trim();
+}
+
+function extractTaglessBackgroundReply(raw: string, replyId: string, preYieldText: string): string | undefined {
+  if (!replyId || !raw.trim()) return undefined;
+  if (readChatReply(raw, replyId)) return undefined;
+  const candidate = stripAcpMarkers(raw, replyId);
+  if (!candidate || candidate === preYieldText) return undefined;
+  if ([...unfinishedAcpReplies.values()].includes(candidate)) return undefined;
+  return candidate;
+}
+
 function finalReplyInstruction(replyId: string): string {
   return `工具和后台子任务全部结束后再交付。已完成用户要求时，先单独输出一行 <duolawork-final:${replyId}>，然后给出实际结果。后台子任务仍在运行时，使用 <duolawork-pending:${replyId}>，保留其现有任务并等待完成消息，不重复创建；后台唤醒后继续完成原授权的后续步骤，检查既有回执，不重做已完成的生成、上传或发布，最终仍使用同一个 final 标记交付。若确实无法继续，使用 <duolawork-incomplete:${replyId}>，说明已确认结果、尚未完成事项和具体阻碍。若明确需要用户提供信息、授权或完成只有用户能做的步骤，使用 <duolawork-waiting:${replyId}> 并说明操作。普通进度不使用 final 标记。`;
 }
@@ -461,7 +474,24 @@ export class AcpStdioDriver implements AgentDriver {
       deadline: Date.now() + timeoutMs };
     const background = new AcpBackgroundWork();
     let replayedBackground = false;
-    let replay: { text:string; offset:number; current:boolean; tools:Record<string,any>[]; pending:Set<string> } | undefined;
+    let lastLiveActivityAt = Date.now();
+    let replay: {
+      text: string;
+      offset: number;
+      current: boolean;
+      tools: Record<string, any>[];
+      pending: Set<string>;
+      turn: {
+        userBuf: string;
+        matchedUser: boolean;
+        sawNonUser: boolean;
+        text: string;
+        offset: number;
+        tools: Record<string, any>[];
+        pending: Set<string>;
+        background: AcpBackgroundWork;
+      };
+    } | undefined;
     let removeNotifications = () => {};
     const progress = progressOnOutput(onEvent);
     let text = '';
@@ -559,6 +589,32 @@ export class AcpStdioDriver implements AgentDriver {
         // session/load replays old turns too. Capture it separately so old replies
         // and tools never leak into this turn's live projection.
         if (replay && upd) {
+          if (upd.sessionUpdate === 'user_message_chunk') {
+            if (replay.turn.sawNonUser) {
+              replay.turn = {
+                userBuf: '', matchedUser: false, sawNonUser: false,
+                text: '', offset: 0, tools: [], pending: new Set(), background: new AcpBackgroundWork()
+              };
+            }
+            if (upd.content?.type === 'text') replay.turn.userBuf += String(upd.content.text ?? '');
+            if (replyId && replay.turn.userBuf.includes(replyId)) replay.turn.matchedUser = true;
+          } else {
+            replay.turn.sawNonUser = true;
+            replay.turn.background.update(upd);
+            if (upd.sessionUpdate === 'agent_message_chunk' && upd.content?.type === 'text') {
+              replay.turn.text += String(upd.content.text ?? '');
+            } else if (upd.sessionUpdate === 'tool_call' || upd.sessionUpdate === 'tool_call_update') {
+              replay.turn.text += '\n';
+              replay.turn.offset = replay.turn.text.length;
+              const turnToolId = String(upd.toolCallId ?? '');
+              if (upd.status === 'completed' || upd.status === 'failed') replay.turn.pending.delete(turnToolId);
+              else if (turnToolId && !backgroundTools.has(turnToolId) && (upd.status || upd.sessionUpdate === 'tool_call')) {
+                replay.turn.pending.add(turnToolId);
+              }
+              replay.turn.tools.push(upd);
+              if (replay.turn.tools.length > 512) replay.turn.tools.shift();
+            }
+          }
           const append=(chunk:string)=>{
             replay!.text+=chunk;
             if(replyId&&readChatReply(replay!.text,replyId))replay!.current=true;
@@ -580,7 +636,12 @@ export class AcpStdioDriver implements AgentDriver {
           }
           return;
         }
-        if (upd) background.update(upd);
+        if (upd) {
+          background.update(upd);
+          if (['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'subagent_update'].includes(String(upd.sessionUpdate ?? ''))) {
+            lastLiveActivityAt = Date.now();
+          }
+        }
         if (upd?.sessionUpdate === 'agent_thought_chunk') {
           if (receivingThought) progress();
           if (!receivingThought) onEvent?.({ kind: 'activity', phase: 'thinking' });
@@ -677,6 +738,10 @@ export class AcpStdioDriver implements AgentDriver {
       const earlyReply = replyId ? readChatReply(text.slice(lastToolTextOffset),replyId) : undefined;
       const waitingBackground = Boolean(replyId && (earlyReply?.pending || background.pending || background.spawned && !earlyReply));
       if (waitingBackground && !active.cancelled && res?.stopReason === 'end_turn') {
+        const preYieldRaw = text.slice(lastToolTextOffset, endTextOffset);
+        const preYieldText = stripAcpMarkers(preYieldRaw, replyId);
+        const taglessSettleMs = Math.max(100, Number(process.env.DUOLAWORK_ACP_BG_SETTLE_MS) || 5000);
+        const tickMs = Math.min(1000, Math.max(100, Math.floor(taglessSettleMs / 2)));
         const terminalCount=(value:string)=>[...value.matchAll(new RegExp(`<duolawork-(?:final|incomplete|waiting):${replyId}>`,'g'))].length;
         const terminalsBeforeYield=terminalCount(text);
         // The prompt has yielded. Outstanding handles belong to background work,
@@ -688,28 +753,51 @@ export class AcpStdioDriver implements AgentDriver {
         onEvent?.({kind:'activity',phase:'processing'});
         await new Promise<void>((resolve,reject)=>{
           let settled=false;
+          let loading=false,canLoad=client.capabilities?.agentCapabilities?.loadSession===true;
+          let lastLoadAt=0,loadCount=0;
+          let lastTaglessReplay='',stableTaglessPolls=0;
+          const markBackgroundDone=()=>{
+            for(const id of backgroundTools)onEvent?.({kind:'tool',toolId:id,toolName:toolLabels.get(id)||'后台任务',toolStatus:'done'});
+          };
           const finish=(error?:Error)=>{
             if(settled)return;
-            settled=true;clearTimeout(timer);clearInterval(heartbeat);clearInterval(replayTimer);
+            settled=true;clearTimeout(timer);clearInterval(heartbeat);clearInterval(pollTimer);
             rpc.off('notification',check);rpc.off('closed',closed);active.wakeBackground=undefined;
             error?reject(error):resolve();
           };
           const check=()=>{
             if(active.cancelled)return finish(new Error('ACP 会话请求已取消'));
-            const reply=readChatReply(text.slice(Math.max(lastToolTextOffset,endTextOffset)),replyId);
+            const liveStart = Math.max(lastToolTextOffset,endTextOffset);
+            const liveRaw = text.slice(liveStart);
+            const reply=readChatReply(liveRaw,replyId);
             if(reply&&!reply.pending&&reply.text.trim()&&!pendingTools.size){
-              for(const id of backgroundTools)onEvent?.({kind:'tool',toolId:id,toolName:toolLabels.get(id)||'后台任务',toolStatus:'done'});
+              markBackgroundDone();
               finish();
+              return;
+            }
+            if(!background.pending&&!pendingTools.size&&Date.now()-lastLiveActivityAt>=taglessSettleMs){
+              const tagless=extractTaglessBackgroundReply(liveRaw,replyId,preYieldText);
+              if(tagless){
+                text=text.slice(0,liveStart)+`<duolawork-final:${replyId}>\n`+tagless;
+                markBackgroundDone();
+                finish();
+              }
             }
           };
           const closed=()=>finish(new Error('后台执行连接已中断，已有产物已保留'));
           const timer=setTimeout(()=>finish(new Error('后台子任务等待超时，已有产物已保留')),Math.max(1,active.deadline-Date.now()));
           const heartbeat=setInterval(()=>onEvent?.({kind:'progress'}),15000);
-          let loading=false,canLoad=client.capabilities?.agentCapabilities?.loadSession===true;
-          const replayTimer=setInterval(()=>{
+          const pollTimer=setInterval(()=>{
+            check();
+            const interval = loadCount < 3 ? 2000 : 5000;
+            const now = Date.now();
             if(settled||loading||!canLoad||active.cancelled||active.steer)return;
-            loading=true;
-            const snapshot={text:'',offset:0,current:false,tools:[] as Record<string,any>[],pending:new Set<string>()};
+            if(now-lastLiveActivityAt<Math.min(1800,taglessSettleMs)||now-lastLoadAt<interval)return;
+            loading=true;lastLoadAt=now;loadCount++;
+            const snapshot={
+              text:'',offset:0,current:false,tools:[] as Record<string,any>[],pending:new Set<string>(),
+              turn:{userBuf:'',matchedUser:false,sawNonUser:false,text:'',offset:0,tools:[] as Record<string,any>[],pending:new Set<string>(),background:new AcpBackgroundWork()}
+            };
             replay=snapshot;
             // Some ACP runtimes persist native wake-up replies without pushing them
             // after session/prompt returned. Loading is a read, never another prompt.
@@ -718,16 +806,38 @@ export class AcpStdioDriver implements AgentDriver {
                 replay=undefined;
                 if(settled||active.cancelled)return;
                 const reply=readChatReply(snapshot.text.slice(snapshot.offset),replyId);
-                if(!reply||reply.pending||!reply.text.trim()||snapshot.pending.size||terminalCount(snapshot.text)<=terminalsBeforeYield)return;
-                for(const update of snapshot.tools)onNotif('session/update',{sessionId,update});
-                text+='\n';
-                const status=reply.needsUser?'waiting':reply.incomplete?'incomplete':'final';
-                onNotif('session/update',{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:`<duolawork-${status}:${replyId}>\n`+reply.text}}});
-                replayedBackground=true;check();
+                if(reply&&!reply.pending&&reply.text.trim()&&!snapshot.pending.size&&terminalCount(snapshot.text)>terminalsBeforeYield){
+                  for(const update of snapshot.tools)onNotif('session/update',{sessionId,update});
+                  text+='\n';
+                  const status=reply.needsUser?'waiting':reply.incomplete?'incomplete':'final';
+                  onNotif('session/update',{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:`<duolawork-${status}:${replyId}>\n`+reply.text}}});
+                  replayedBackground=true;check();
+                  return;
+                }
+                if((snapshot.current||snapshot.turn.matchedUser)&&!snapshot.turn.pending.size&&!snapshot.turn.background.pending){
+                  let turnSlice=snapshot.turn.text.slice(snapshot.turn.offset);
+                  if(snapshot.turn.offset===0){
+                    if(preYieldRaw&&turnSlice.startsWith(preYieldRaw))turnSlice=turnSlice.slice(preYieldRaw.length);
+                    else if(preYieldText){
+                      const cleaned=stripAcpMarkers(turnSlice,replyId);
+                      if(cleaned.startsWith(preYieldText))turnSlice=cleaned.slice(preYieldText.length);
+                    }
+                  }
+                  const tagless=extractTaglessBackgroundReply(turnSlice,replyId,preYieldText);
+                  if(tagless&&tagless===lastTaglessReplay)stableTaglessPolls++;
+                  else{lastTaglessReplay=tagless??'';stableTaglessPolls=tagless?1:0;}
+                  if(tagless&&stableTaglessPolls>=2){
+                    const updates=snapshot.turn.matchedUser?snapshot.turn.tools:snapshot.tools;
+                    for(const update of updates)onNotif('session/update',{sessionId,update});
+                    text+='\n';
+                    onNotif('session/update',{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:`<duolawork-final:${replyId}>\n`+tagless}}});
+                    replayedBackground=true;check();
+                  }
+                }
               }).catch(error=>{
                 if(/method.*not.*found|unsupported|not implemented|-32601/i.test(String(error)))canLoad=false;
               }).finally(()=>{replay=undefined;loading=false;});
-          },2000);
+          },tickMs);
           active.wakeBackground=check;
           rpc.on('notification',check);rpc.once('closed',closed);check();
         });

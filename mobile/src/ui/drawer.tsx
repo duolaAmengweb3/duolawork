@@ -55,7 +55,7 @@ export function VaulMobileSheet({
           </div>
           <div
             className={cn(
-              'min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1',
+              'min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 pt-1',
               footer ? 'pb-3' : 'pb-[calc(18px+var(--keyboard-open-bottom,0px))]'
             )}
           >

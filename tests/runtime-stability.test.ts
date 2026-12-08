@@ -810,3 +810,58 @@ test('Legacy hook retirement previews and backs up only matching DuolaWork hooks
     await fs.rm(root, { force: true, recursive: true });
   }
 });
+
+test('ACP background subagent settles without a final marker once subagents finish, without settling prematurely', async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'dw-acp-bg-tagless-'));
+  const script = path.join(cwd, 'agy');
+  const previousSettle = process.env.DUOLAWORK_ACP_BG_SETTLE_MS;
+  process.env.DUOLAWORK_ACP_BG_SETTLE_MS = '150';
+  await fs.writeFile(script, '#!' + process.execPath + '\n' + String.raw`
+import readline from 'node:readline';
+const send = value => process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value}) + '\n');
+const update = data => send({method:'session/update',params:{sessionId:'bg-session',update:data}});
+for await (const line of readline.createInterface({input:process.stdin})) {
+  const {id,method} = JSON.parse(line);
+  if (id === undefined) continue;
+  const ok = result => send({id,result});
+  switch (method) {
+    case 'initialize': ok({agentCapabilities:{loadSession:true}}); break;
+    case 'session/new': ok({sessionId:'bg-session'}); break;
+    case 'session/load': ok({sessionId:'bg-session'}); break;
+    case 'session/prompt':
+      update({sessionUpdate:'tool_call_update',toolCallId:'child-start',title:'Run invoke_subagent',status:'completed',
+        rawOutput:JSON.stringify({conversationId:'child-job-1'})});
+      update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'后台子任务处理中，请稍候。'}});
+      ok({stopReason:'end_turn',usage:{inputTokens:10,outputTokens:5}});
+      setTimeout(() => {
+        // Still running: emitting interim narration before subagent finishes must NOT prematurely settle.
+        update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'子任务仍在执行中间步骤。'}});
+      }, 60);
+      setTimeout(() => {
+        update({sessionUpdate:'subagent_update',conversationId:'child-job-1',state:'completed'});
+        update({sessionUpdate:'tool_call_update',toolCallId:'publish-step',title:'上传并发布',status:'completed'});
+        update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'无标记最终交付已完成。'}});
+      }, 260);
+      break;
+  }
+}
+`, { mode: 0o700 });
+  const app = new DuolaWorkApp({ dbPath: path.join(cwd, 'db'), filesDir: path.join(cwd, 'files'), autoImportAgentHub: false, agentHubDir: cwd });
+  const member = { ...fixtureMember('acp-stdio', { command: script }), platformId: 'antigravity' };
+  try {
+    app.db.setSetting('duolabase', { enabled: false });
+    app.db.upsertMember(member);
+    const thread = app.threads.createThread({ title: '后台无标记兜底', activeOwnerMemberId: member.id, workspacePath: cwd });
+    const startedAt = Date.now();
+    const { agentMessage } = await app.threads.sendUserMessage({ threadId: thread.id, body: '执行长任务' });
+    const elapsed = Date.now() - startedAt;
+    assert.ok(elapsed >= 350, `Expected settle to wait for subagent completion (${elapsed}ms)`);
+    assert.equal(agentMessage.turnStatus, 'completed');
+    assert.equal(agentMessage.body, '无标记最终交付已完成。');
+  } finally {
+    if (previousSettle === undefined) delete process.env.DUOLAWORK_ACP_BG_SETTLE_MS;
+    else process.env.DUOLAWORK_ACP_BG_SETTLE_MS = previousSettle;
+    await app.close();
+    await fs.rm(cwd, { force: true, recursive: true });
+  }
+});

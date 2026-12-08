@@ -81,7 +81,7 @@ function FallbackMobileSheet({
           <X size={18} />
         </button>
       </header>
-      <div>{children}</div>
+      <div className="min-w-0">{children}</div>
       {footer && <footer>{footer}</footer>}
     </dialog>
   );

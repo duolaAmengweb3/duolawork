@@ -32,11 +32,20 @@ export default function ConversationControls({ queue, approvals, threadId, onRef
       <ol className="max-h-44 overflow-y-auto coss-scroll">
         {items.map(item => <li key={item.id} className="conversation-queue-row">
           <span className="min-w-0 grow truncate" title={item.body}>{item.body}</span>
-          {item.status === 'dispatching' || item.status === 'uncertain'
-            ? <span role="status" className="shrink-0 text-muted-foreground">{item.status === 'uncertain'
-              ? L('正在核对送达', 'Checking delivery') : L('正在送达', 'Sending')}</span>
-            : <button type="button" disabled={pending} className="shrink-0"
-              onClick={() => void change('/' + encodeURIComponent(item.id), 'DELETE')}>{L('撤回', 'Withdraw')}</button>}
+          {item.status === 'dispatching' ? (
+            <span role="status" className="shrink-0 text-muted-foreground">{L('正在送达', 'Sending')}</span>
+          ) : item.status === 'uncertain' ? (
+            <span className="flex shrink-0 items-center gap-2">
+              <span role="status" className="text-muted-foreground">{L('送达未确认', 'Delivery unconfirmed')}</span>
+              <button type="button" disabled={pending} className="text-info-foreground"
+                onClick={() => void change('/' + encodeURIComponent(item.id) + '/retry', 'POST')}>{L('重发', 'Resend')}</button>
+              <button type="button" disabled={pending}
+                onClick={() => void change('/' + encodeURIComponent(item.id), 'DELETE')}>{L('清除', 'Dismiss')}</button>
+            </span>
+          ) : (
+            <button type="button" disabled={pending} className="shrink-0"
+              onClick={() => void change('/' + encodeURIComponent(item.id), 'DELETE')}>{L('撤回', 'Withdraw')}</button>
+          )}
         </li>)}
       </ol>
       {error && <span role="alert" className="text-destructive">{error}</span>}

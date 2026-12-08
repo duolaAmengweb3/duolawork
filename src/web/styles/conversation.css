@@ -973,6 +973,7 @@ dialog.composer-settings-sheet,
 dialog.workspace-directory-sheet {
   width: min(440px, calc(100vw - 24px));
   max-height: 85dvh;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: auto;
@@ -2922,6 +2923,15 @@ html[lang="en"] .space-title > strong{min-width:0;font-size:15px}
   top: 6px;
   right: 20px;
   z-index: 25;
+}
+@media (max-width: 768px) {
+  .comm-hud-overlay {
+    position: relative;
+    top: auto;
+    right: auto;
+    align-self: flex-end;
+    padding: 6px 14px 2px;
+  }
 }
 .hud-overlay-anchor {
   position: relative;

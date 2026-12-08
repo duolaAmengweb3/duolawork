@@ -144,6 +144,25 @@ test('An unconfirmed delivery is retained without replay, while an unsent messag
   await api(base,'POST',{body:'全新的下一条',autoDeliver:true},202);
   await eventually(()=>app.threads.listMessages(thread.id).some(message=>message.body==='下一条照常处理'));
   assert.equal(app.threads.queue.snapshot(thread.id).items[0].id,uncertain.id);
+  const {status:unhandledDeleteStatus} = await api(base+'/'+uncertain.id,'DELETE',{},200).then(body=>({status:200,body}));
+  assert.equal(unhandledDeleteStatus,200);
+  assert.equal(app.threads.queue.snapshot(thread.id).items.length,0);
+  // Also verify explicit retry on an uncertain item delivers it cleanly once and clears pausedReason.
+  app.registry.getDriver('codex-app-server').steerTurn = async () => { calls++; return 'delivery_unconfirmed'; };
+  let secondStarted = false;
+  let finishSecond!: (value: { text: string }) => void;
+  mock.handlers.set(member.id, () => { secondStarted = true; return new Promise(resolve => { finishSecond = resolve; }); });
+  const secondRun = app.threads.sendUserMessage({threadId:thread.id,body:'第二轮'});
+  await eventually(() => secondStarted);
+  const retriable=await api(base,'POST',{body:'重发这条回执丢失的消息',autoDeliver:true},202);
+  await eventually(() => app.threads.queue.snapshot(thread.id).items[0]?.status==='uncertain');
+  finishSecond({text:'第二轮完成'});
+  await secondRun;
+  mock.handlers.set(member.id,async()=>({text:'重发已收到'}));
+  await api(base+'/'+retriable.id+'/retry','POST',{},202);
+  await eventually(()=>app.threads.listMessages(thread.id).some(message=>message.body==='重发已收到'));
+  assert.equal(app.threads.queue.snapshot(thread.id).items.length,0);
+  assert.equal(app.threads.queue.snapshot(thread.id).pausedReason,null);
 });
 
 test('Fork copies only settled interactive history and image references, and inherits permissions without automations', async t => {

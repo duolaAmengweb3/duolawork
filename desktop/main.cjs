@@ -132,7 +132,7 @@ function readBuildInfo() {
   } catch {
     // ignore missing build-info
   }
-  return { id: 'dev', version: '3.0.0' };
+  return { id: 'dev', version: require('../package.json').version };
 }
 
 function readClientConfig(clientConfigPath) {

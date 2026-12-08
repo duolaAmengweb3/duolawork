@@ -18,7 +18,7 @@ export class ThreadQueue {
     // A restart cannot prove an in-flight send or steer failed before reaching the provider.
     db.sqlite.exec(`
       UPDATE v2_threads SET queue_paused_reason = 'restarted' WHERE EXISTS (
-        SELECT 1 FROM v2_thread_queue q WHERE q.thread_id = v2_threads.id AND q.status IN ('queued', 'dispatching')
+        SELECT 1 FROM v2_thread_queue q WHERE q.thread_id = v2_threads.id AND q.status = 'queued'
       );
       UPDATE v2_thread_queue SET status = CASE WHEN EXISTS (
         SELECT 1 FROM v2_thread_messages m WHERE m.thread_id = v2_thread_queue.thread_id
@@ -98,9 +98,22 @@ export class ThreadQueue {
   }
 
   remove(threadId: string, id: string) {
-    this.item(threadId, id);
+    this.item(threadId, id, ['queued', 'uncertain']);
     this.status(id, 'canceled');
+    if (!this.snapshot(threadId).items.some(item => item.status === 'queued')) this.setPause(threadId, null);
     this.changed(threadId);
+  }
+
+  retry(threadId: string, id: string) {
+    this.item(threadId, id, ['uncertain']);
+    this.status(id, 'queued');
+    this.setPause(threadId, null);
+    this.changed(threadId);
+    if (this.threads.activeTurnMessage(threadId)) {
+      this.automatic.add(id);
+      this.tryAutomatic(threadId);
+    }
+    this.kick(threadId);
   }
 
   resume(threadId: string) {
@@ -120,8 +133,11 @@ export class ThreadQueue {
     }
     if (this.closed || message.authorKind !== 'agent' || !['completed', 'failed', 'canceled'].includes(message.turnStatus)) return;
     const { items } = this.snapshot(message.threadId);
-    if (!items.length && !this.working.has(message.threadId)) return;
-    if (message.turnStatus !== 'completed') this.setPause(message.threadId, message.turnStatus);
+    const hasQueued = items.some(item => item.status === 'queued');
+    if (!hasQueued && !this.working.has(message.threadId)) return;
+    if (message.turnStatus !== 'completed') {
+      if (hasQueued) this.setPause(message.threadId, message.turnStatus);
+    }
     else this.kick(message.threadId);
   }
 
@@ -181,10 +197,11 @@ export class ThreadQueue {
     return value.trim();
   }
 
-  private item(threadId: string, id: string) {
+  private item(threadId: string, id: string, allowed: Array<'queued' | 'uncertain'> = ['queued']) {
     const entry = this.snapshot(threadId).items.find(item => item.id === id);
-    if (entry?.status === 'queued') return entry;
-    if (entry) throw threadControlError(409, '消息正在送达，无法撤回');
+    if (entry && (entry.status === 'queued' || entry.status === 'uncertain') && allowed.includes(entry.status)) return entry;
+    if (entry?.status === 'dispatching') throw threadControlError(409, '消息正在送达，无法撤回');
+    if (entry) throw threadControlError(409, '当前消息等待确认，请重发或清除');
     if (this.db.sqlite.prepare('SELECT 1 FROM v2_thread_queue WHERE thread_id = ? AND id = ?').get(threadId, id)) {
       throw threadControlError(409, '消息已发出或已取消');
     }

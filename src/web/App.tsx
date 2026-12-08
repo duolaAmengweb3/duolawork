@@ -425,7 +425,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
-  const [buildVersion, setBuildVersion] = useState<string>('4.2.1');
+  const [buildVersion, setBuildVersion] = useState<string>('4.2.2');
   const [hasDesktopDialog, setHasDesktopDialog] = useState<boolean>(() => Boolean(getDesktopBridge()));
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
@@ -2481,7 +2481,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     setDraftImagesByThread((prev) => ({ ...prev, [targetThreadId]: [] }));
     const prior = pendingClientReqByThreadRef.current[targetThreadId];
     const retry = prior?.text === text ? prior : undefined;
-    if (waitingForTurn || activeQueue?.items.length) {
+    if (waitingForTurn || activeQueue?.items.some(item => item.status !== 'uncertain')) {
       const key = retry?.key ?? makeClientRequestId(targetThreadId);
       pendingClientReqByThreadRef.current[targetThreadId] = { key, text };
       setSendingByThread(previous => ({ ...previous, [targetThreadId]: true }));
@@ -5836,7 +5836,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
             <BrandLogo size={42} />
             <div className="max-w-[480px] space-y-1.5">
               <h2 className="m-0 text-lg font-semibold tracking-tight text-foreground">
-                {L('欢迎使用 DuolaWork 3.0', 'Welcome to DuolaWork 3.0')}
+                {L('欢迎使用 DuolaWork', 'Welcome to DuolaWork')}
               </h2>
               <p className="m-0 text-xs leading-relaxed text-muted-foreground">
                 {members.length ? L('新建对话即可开始协作。', 'Start a conversation to collaborate.')

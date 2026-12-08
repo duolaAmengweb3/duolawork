@@ -197,3 +197,62 @@ test('Revisits show the right conversation and materials, including while live c
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Home subfolders via Finder keep Parent navigation and mobile picker never overflows or exposes system dialog outside Electron', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dw-home-root-')));
+  const homeSub = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.dw-test-home-picker-')));
+  const longRoot = path.join(dir, 'very-long-workspace-root-segment-to-verify-mobile-picker-truncation-without-horizontal-scroll');
+  fs.mkdirSync(longRoot, { recursive: true });
+  const app = new DuolaWorkApp({
+    dbPath: path.join(dir, 'db'),
+    filesDir: path.join(dir, 'files'),
+    staticWebDir: path.resolve('dist/web'),
+    autoImportAgentHub: false,
+    enableRemoteAccess: false,
+    chooseDirectory: async () => homeSub
+  });
+  const member = app.db.upsertMember({
+    id: 'picker-check',
+    name: 'PickerCheck',
+    platformId: 'fixture',
+    driverKind: 'mock',
+    location: 'local',
+    config: {},
+    capabilities: { supportsIsolatedSessions: true, supportsSessionResume: true, supportsCancel: true, maxConcurrentRuns: 1 },
+    status: 'ready',
+    statusMessage: ''
+  });
+  app.db.setSetting('workspace.local.roots', [longRoot]);
+  const thread = app.threads.createThread({ title: 'Mobile Picker Check', activeOwnerMemberId: member.id, workspacePath: longRoot });
+  const { url } = await app.listen(0, '127.0.0.1');
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    const pickedRes = await fetch(url + '/api/v2/desktop/choose-directory', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    });
+    assert.equal(pickedRes.status, 200);
+    assert.deepEqual(app.db.getSetting<string[]>('workspace.local.roots', []), [longRoot]);
+    const dirRes = await fetch(`${url}/api/v2/threads/${thread.id}/workspace-directory?path=${encodeURIComponent(homeSub)}`);
+    assert.equal(dirRes.status, 200);
+    const dirJson = await dirRes.json();
+    assert.ok(dirJson.parent, 'Subfolder inside home must still allow navigating to Parent');
+
+    browser = await chromium.launch({ channel: process.env.DUOLAWORK_TEST_BROWSER || 'chromium' });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(8000);
+    await page.goto(url + '/?thread=' + thread.id);
+    await page.getByRole('button', { name: '选择工作目录', exact: true }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText(longRoot, { exact: true }).first().waitFor();
+    assert.equal(await dialog.getByRole('button', { name: '用系统窗口选择', exact: true }).count(), 0);
+    const rootBtnRect = await dialog.getByRole('button', { name: /项目根目录/ }).boundingBox();
+    assert.ok(rootBtnRect && rootBtnRect.x >= 0 && rootBtnRect.x + rootBtnRect.width <= 390, `Root button overflows 390px: ${JSON.stringify(rootBtnRect)}`);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    assert.equal(overflow, false);
+  } finally {
+    await browser?.close();
+    await app.close();
+    fs.rmSync(homeSub, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

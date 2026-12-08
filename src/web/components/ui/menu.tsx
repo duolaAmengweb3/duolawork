@@ -9,7 +9,7 @@ const MenuCtx = React.createContext<{
   setOpen: () => {}
 });
 
-export function Menu({ children }: { children: React.ReactNode }): React.ReactElement {
+export function Menu({ children, className }: { children: React.ReactNode; className?: string }): React.ReactElement {
   const [open, setOpen] = React.useState(false);
   const ref = React.useRef<HTMLDivElement>(null);
 
@@ -31,7 +31,7 @@ export function Menu({ children }: { children: React.ReactNode }): React.ReactEl
 
   return (
     <MenuCtx.Provider value={{ open, setOpen }}>
-      <div ref={ref} className="relative inline-flex" data-slot="menu">
+      <div ref={ref} className={cn('relative max-w-full min-w-0', className ?? 'inline-flex')} data-slot="menu">
         {children}
       </div>
     </MenuCtx.Provider>

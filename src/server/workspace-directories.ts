@@ -20,12 +20,12 @@ export async function listLocalWorkspaceDirectories(requested: string | null, bo
   if (!path.isAbsolute(target)) throw new Error('请选择电脑上的绝对目录');
 
   const canonical = await fs.realpath(target);
-  const selectedRoot = extraRoots.find(root => contains(root, canonical));
+  const selectedRoot = [...extraRoots].sort((a, b) => b.length - a.length).find(candidate => contains(candidate, canonical));
   const root = selectedRoot ?? (contains(home, canonical) ? home : externalRoot);
   if (!root || !contains(root, canonical)) throw new Error('此目录不在可选范围内');
   const entries = (await fs.readdir(canonical, { withFileTypes: true }))
     .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules')
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
     .map(entry => ({ name: entry.name, path: path.join(canonical, entry.name) }));
-  return { path: canonical, home: root, roots: [...new Set([home,...extraRoots,...(externalRoot ? [externalRoot] : [])])], parent: canonical === root ? null : path.dirname(canonical), entries };
+  return { path: canonical, home: root, roots: [...new Set([home, ...extraRoots, ...(externalRoot ? [externalRoot] : [])])], parent: canonical === root ? null : path.dirname(canonical), entries };
 }

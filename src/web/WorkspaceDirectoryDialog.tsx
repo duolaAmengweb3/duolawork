@@ -1,4 +1,5 @@
 export { NodeWorkspaceRoots } from './NodeWorkspaceRoots.js';
+declare const __DW_NATIVE_SHELL__: boolean;
 import { Menu, MenuTrigger, MenuPopup, MenuItem } from './components/ui/menu.js';
 import { useEffect, useState } from 'react';
 import { ArrowLeft, ChevronRight, FolderOpen, Home, Plus } from 'lucide-react';
@@ -105,15 +106,20 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
         {saving?L('正在保存…','Saving…'):L('使用此目录','Use this folder')}
       </Button>}
     >
-      <div className="space-y-3">
+      <div className="min-w-0 space-y-3">
         {workspace?.isMate && <p className="m-0 text-[13px] text-muted-foreground">
           {workspace.source==='inherited_main'?L('跟随主会话，单独选择后仅对这个 Mate 生效。','Following the main conversation. Choosing a folder affects this Mate.')
             :L('这个 Mate 使用独立工作区。','This Mate has its own workspace.')}
         </p>}
-        {directory?.roots && directory.roots.length>1 && <label className="block space-y-1.5 text-[13px] text-muted-foreground">
-          <span>{L('项目根目录','Workspace root')}</span>
-          <Menu><MenuTrigger render={<Button type="button" variant="outline" disabled={loading||saving}>{directory.home}</Button>}/>
-            <MenuPopup align="start">{directory.roots.map(root=><MenuItem key={root} onClick={()=>navigate(root)}>{root}</MenuItem>)}</MenuPopup>
+        {directory?.roots && directory.roots.length > 1 && <label className="block min-w-0 space-y-1.5 text-[13px] text-muted-foreground">
+          <span>{L('项目根目录', 'Workspace root')}</span>
+          <Menu className="flex w-full">
+            <MenuTrigger render={<Button type="button" variant="outline" className="w-full max-w-full min-w-0 justify-start overflow-hidden" disabled={loading || saving}>
+              <span className="min-w-0 flex-1 truncate text-left">{directory.home}</span>
+            </Button>} />
+            <MenuPopup align="start" className="w-full max-w-full">
+              {directory.roots.map(root => <MenuItem key={root} onClick={() => navigate(root)}><span className="break-all">{root}</span></MenuItem>)}
+            </MenuPopup>
           </Menu>
         </label>}
         <p className="m-0 rounded-xl bg-muted/75 px-3 py-2 font-mono text-[12px] leading-relaxed text-muted-foreground break-all">
@@ -126,7 +132,7 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
             onClick={()=>navigate(directory.home)}><Home className="size-3.5"/>{L('根目录','Root folder')}</Button>}
           {directory?.canCreateFolder && <Button type="button" variant="ghost" size="sm" disabled={saving||loading}
             onClick={()=>setCreating(value=>!value)}><Plus className="size-3.5"/>{L('新建文件夹','New folder')}</Button>}
-          {hostKey==='local' && <Button type="button" variant="ghost" size="sm" disabled={saving||loading}
+          {hostKey==='local' && !__DW_NATIVE_SHELL__ && typeof window !== 'undefined' && Boolean((window as unknown as { duolaworkDesktop?: { isDesktop?: boolean } }).duolaworkDesktop?.isDesktop) && <Button type="button" variant="ghost" size="sm" disabled={saving||loading}
             onClick={()=>void chooseNativeFolder()}>{L('用系统窗口选择','Choose with system dialog')}</Button>}
         </div>
         {creating && <form className="flex gap-2" onSubmit={event=>{event.preventDefault();void createFolder();}}>
@@ -168,8 +174,17 @@ export default function WorkspaceDirectoryDialog({ thread, onWorkspace, onClose 
 
 export function WorkspaceHint({thread,onSaved}:{thread:ThreadRecord;onSaved:()=>void}) {
   const {L}=useI18n();
+  const ws = thread.workspace;
+  const hostLabel = ws?.targetHostLabel ?? L('当前电脑', 'this computer');
+  const other = ws?.otherHostBindings?.[0];
+  const otherFolder = other?.workspacePath.split(/[/\\]/).filter(Boolean).at(-1) || other?.workspacePath;
+  const notice = ws?.compatibility === 'root_unavailable'
+    ? L(`原目录在「${hostLabel}」不可用，当前在独立空间运行。`, `Previous folder on ${hostLabel} is unavailable; using an independent workspace.`)
+    : other
+      ? L(`当前在「${hostLabel}」独立空间运行，未关联目录（${other.hostLabel} 绑有 ${otherFolder}）。`, `Using an independent workspace on ${hostLabel} (${other.hostLabel}: ${otherFolder}).`)
+      : L('当前使用独立空间，可关联这台电脑上的项目目录。','Using an independent workspace. Link a project on this computer when needed.');
   return <div role="status" className="mx-3 my-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-    <span>{L('当前使用独立空间，可关联这台电脑上的项目目录。','Using an independent workspace. Link a project on this computer when needed.')}</span>
+    <span>{notice}</span>
     <button type="button" className="text-info-foreground" onClick={()=>window.dispatchEvent(new CustomEvent('duolawork:choose-workspace',{detail:{threadId:thread.id}}))}>{L('选择目录','Choose folder')}</button>
     <button type="button" onClick={()=>{
       void fetch('/api/v2/threads/'+encodeURIComponent(thread.id)+'/workspace-directory',{

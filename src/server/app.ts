@@ -1,5 +1,5 @@
 import { WorkspaceAccess } from './workspace-access.js';
-import { validateWorkspaceRoots } from '../node-runner/workspace-policy.js';
+import { isPathWithinRoot, validateWorkspaceRoots } from '../node-runner/workspace-policy.js';
 import { ThreadSearch } from './thread-search.js';
 import { Delegations } from './delegations.js';
 import { ThreadTools, THREAD_ORCHESTRATION_NAMES } from './thread-tools.js';
@@ -2198,8 +2198,11 @@ export class DuolaWorkApp {
         );
         if (selected) {
           const canonical = await fs.promises.realpath(selected);
-          const roots = this.db.getSetting<string[]>('workspace.local.roots',[]);
-          this.db.setSetting('workspace.local.roots',[...new Set([...roots,canonical])]);
+          const home = await fs.promises.realpath(os.homedir()).catch(() => os.homedir());
+          if (!isPathWithinRoot(home, canonical)) {
+            const roots = this.db.getSetting<string[]>('workspace.local.roots', []);
+            this.db.setSetting('workspace.local.roots', [...new Set([...roots, canonical])]);
+          }
         }
         sendJson(res, 200, { canceled: !selected, path: selected });
         return;
@@ -2992,7 +2995,7 @@ export class DuolaWorkApp {
         return sendJson(res, 200, { ok: true });
       }
 
-      const queueMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/queue(?:\/([^/]+))?(\/steer)?$/);
+      const queueMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/queue(?:\/([^/]+))?(\/steer|\/retry)?$/);
       if (queueMatch) {
         const threadId = decodeURIComponent(queueMatch[1]);
         const itemId = queueMatch[2] && decodeURIComponent(queueMatch[2]);
@@ -3002,11 +3005,15 @@ export class DuolaWorkApp {
           const id = queue.enqueue(threadId, await readJsonBody(req));
           return sendJson(res, 202, { id, ...queue.snapshot(threadId) });
         }
-        if (method === 'POST' && itemId === 'resume') {
+        if (method === 'POST' && itemId === 'resume' && !queueMatch[3]) {
           queue.resume(threadId);
           return sendJson(res, 202, queue.snapshot(threadId));
         }
-        if (method === 'POST' && itemId && queueMatch[3]) {
+        if (method === 'POST' && itemId && queueMatch[3] === '/retry') {
+          queue.retry(threadId, itemId);
+          return sendJson(res, 202, queue.snapshot(threadId));
+        }
+        if (method === 'POST' && itemId && queueMatch[3] === '/steer') {
           const body = await readJsonBody(req);
           const mode = await queue.steer(threadId, itemId, body.stopAndSend === true);
           return sendJson(res, 200, { mode, ...queue.snapshot(threadId) });
