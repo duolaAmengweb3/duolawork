@@ -200,7 +200,8 @@ test('An Agent registers milestone checks for the next Mate turn and the main co
     assert.equal(app.workmates.execution(mate.id)?.turnStatus, 'running');
     assert.match(reports[0], /阶段一/);
     assert.match(reports[0], /amount\\n17\\n/);
-    assert.doesNotMatch(reports[0], /29/);
+    const checkpointFiles = JSON.parse(reports[0].split('节点证据快照：')[1]);
+    assert.equal(checkpointFiles.find((file:{path:string})=>file.path==='report.csv')?.content,'amount\n17\n');
     assert.equal(app.workmates.watches(main.id)[0].targetMessageId, app.workmates.execution(mate.id)?.id);
     gate.resolve();
     await until(() => assert.equal(reports.length, 2));

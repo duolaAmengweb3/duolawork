@@ -2,7 +2,7 @@ import { discoverGitWorkspace } from '../server/git-workspace.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DuolaWorkDatabase } from '../server/db.js';
-import { getWorkMateStage, stageWorkMateWorkspaceAsync } from '../server/workmate-workspace.js';
+import { getWorkMateStage, stageWorkMateWorkspaceAsync, sharedWorkspaceFileMode } from '../server/workmate-workspace.js';
 import { WorktreeManager } from '../server/worktrees.js';
 import { WorkspaceLeases } from '../server/workspace-leases.js';
 import { isPathWithinRoot } from './workspace-policy.js';
@@ -32,13 +32,14 @@ export class NodeWorkspaceStages {
         await fs.mkdir(stageRoot,{recursive:true,mode:0o770});
         const manager = new WorktreeManager(stageRoot,stageRoot);
         stage = await this.leases.serialize(leaseRoot,()=>stageWorkMateWorkspaceAsync(this.db,attemptId,root,writer,undefined,
-          {worktrees:manager,projectId:'stages',draftsRoot:stageRoot}));
+          {worktrees:manager,projectId:'stages',draftsRoot:stageRoot,sharedGroup:true}));
         if (!stage) throw new Error('项目过大，无法准备独立副本，原文件已保留');
         // Preserve the shared root's inherited ACL mask for members running under another Unix account.
         for (let directory=stage.cwd;isPathWithinRoot(stageRoot,directory);directory=path.dirname(directory)) {
           await fs.chmod(directory,0o770);
           if (directory===stageRoot) break;
         }
+        await sharePrivateCopy(stage.cwd);
       }
       const cwd = stage?.cwd ?? root;
       this.executions.set(attemptId,{cwd,root,leaseRoot,release,stage});
@@ -72,5 +73,19 @@ export class NodeWorkspaceStages {
     const release = await this.leases.enter(leaseRoot,true);
     try { return await this.leases.serialize(leaseRoot,async()=>operation()); }
     finally { release(); }
+  }
+}
+
+// Only the managed private copy is normalized. Symlinks never extend this policy
+// into the original project, home directory or credential profiles.
+async function sharePrivateCopy(directory: string): Promise<void> {
+  await fs.chmod(directory,0o770);
+  for (const entry of await fs.readdir(directory,{withFileTypes:true})) {
+    const file=path.join(directory,entry.name);
+    if (entry.isDirectory()) await sharePrivateCopy(file);
+    else if (entry.isFile()) {
+      const stat=await fs.lstat(file);
+      if (stat.isFile()) await fs.chmod(file,sharedWorkspaceFileMode(stat.mode));
+    }
   }
 }

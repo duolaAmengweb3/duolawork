@@ -27,6 +27,8 @@ const yieldEventLoop = () => new Promise<void>(resolve => setImmediate(resolve))
 const textExtensions = new Set(['.md', '.csv', '.tsv', '.json', '.txt', '.js', '.ts', '.py', '.sh', '.html', '.css', '.yaml', '.yml', '.sql']);
 const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
+export const sharedWorkspaceFileMode = (mode: number) => (mode & 0o777) | 0o660 | (mode & 0o111 ? 0o010 : 0);
+
 function workspaceFile(workspace: string, relativePath: string) {
   const root = fs.realpathSync(workspace);
   const target = path.resolve(root, relativePath);
@@ -92,7 +94,7 @@ export function resolveWorkMateConflict(db: DuolaWorkDatabase, workspace: string
 
 // All managed writes are synchronous in the workbench server. Each write checks the
 // version it was based on and stages complete bytes before publishing to the shared path.
-export function writeWorkMateFile(workspace: string, relativePath: string, baseSha256: string | null, content: string, writer: string, identity?: string) {
+export function writeWorkMateFile(workspace: string, relativePath: string, baseSha256: string | null, content: string, writer: string, identity?: string, sharedGroup = false) {
   if (Buffer.byteLength(content) > maxFileBytes) throw new Error('共享文件超过 512 KiB');
   const target = workspaceFile(workspace, relativePath);
   const before = readText(target);
@@ -100,6 +102,9 @@ export function writeWorkMateFile(workspace: string, relativePath: string, baseS
   if (before?.sha256 === desired) return { path: relativePath, baseSha256: desired, conflict: false };
   const temporary = path.join(path.dirname(target), '.workmate-' + randomUUID());
   fs.writeFileSync(temporary, content, { flag: 'wx', mode: before?.mode ?? 0o600 });
+  // Node members can run under separate Unix accounts. Keep the project's inherited
+  // group/ACL mask effective, including when the daemon has a restrictive umask.
+  if (sharedGroup) fs.chmodSync(temporary, sharedWorkspaceFileMode(fs.statSync(temporary).mode));
   const preserve = () => {
     const { dir, name, ext } = path.parse(target);
     const label = writer.replace(/[^\p{L}\p{N}_-]/gu, '-').slice(0, 24) || 'mate';
@@ -181,6 +186,7 @@ interface StageData {
   cwd: string;
   base: Array<[string, string]>;
   writer: string;
+  sharedGroup?: boolean;
   git?: { repoRoot: string; worktreePath: string; branch: string; baseCommit: string; prefix: string; filters: string[] };
 }
 
@@ -306,7 +312,7 @@ function safeParent(root: string, relative: string, create: boolean) {
   return true;
 }
 
-function publishStageEntry(root: string, cwd: string, relative: string, expected: string | null, version: string, writer: string, identity: string) {
+function publishStageEntry(root: string, cwd: string, relative: string, expected: string | null, version: string, writer: string, identity: string, sharedGroup = false) {
   safeParent(root, relative, true);
   const target = path.join(root, relative);
   const draft = path.join(cwd, relative);
@@ -316,6 +322,7 @@ function publishStageEntry(root: string, cwd: string, relative: string, expected
   if (link === null) fs.copyFileSync(draft, temporary, fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL);
   else fs.symlinkSync(link, temporary);
   try {
+    if (sharedGroup && link === null) fs.chmodSync(temporary, sharedWorkspaceFileMode(fs.statSync(temporary).mode));
     const actual = entryVersion(target);
     if (actual === version) return { path: relative, baseSha256: version, conflict: false };
     if (expected === actual) {
@@ -388,7 +395,7 @@ export async function stageWorkMateWorkspaceAsync(
   workspace: string,
   writer: string,
   limits: StageLimits = DEFAULT_STAGE_LIMITS,
-  context?: { worktrees?: WorktreeManager; projectId?: string; draftsRoot?: string }
+  context?: { worktrees?: WorktreeManager; projectId?: string; draftsRoot?: string; sharedGroup?: boolean }
 ) {
   const root = await fs.promises.realpath(workspace);
   const repoRoot = await discoverGitWorkspace(root);
@@ -422,7 +429,7 @@ export async function stageWorkMateWorkspaceAsync(
         if (++hashed % 16 === 0) await yieldEventLoop();
       }
     }, true);
-    const stage = { root, cwd, base, writer };
+    const stage = { root, cwd, base, writer, sharedGroup: context?.sharedGroup };
     db.setSetting('workmate.stage:' + attemptId, stage);
     return openStage(db, attemptId, stage);
   } catch (error) {
@@ -471,7 +478,7 @@ function openStage(db: DuolaWorkDatabase, attemptId: string, data: StageData) {
       for (const [relative, version] of current) {
         const baseline = base.get(relative) ?? null;
         if (version === baseline) continue;
-        const result = publishStageEntry(root, cwd, relative, baseline, version, writer, identity);
+        const result = publishStageEntry(root, cwd, relative, baseline, version, writer, identity, data.sharedGroup);
         recordWorkMateFileChange(db, root, relative, result);
         published.push(result);
       }
@@ -513,7 +520,7 @@ function openStage(db: DuolaWorkDatabase, attemptId: string, data: StageData) {
       for (const [relative, version] of current) {
         const baseline = base.get(relative) ?? null;
         if (version === baseline) continue;
-        const result = publishStageEntry(root, cwd, relative, baseline, version, writer, identity);
+        const result = publishStageEntry(root, cwd, relative, baseline, version, writer, identity, data.sharedGroup);
         recordWorkMateFileChange(db, root, relative, result);
         published.push(result);
         if (++processed % 16 === 0) await yieldEventLoop();
@@ -577,12 +584,12 @@ async function gitAsync(data:StageData,cwd:string,args:string[]) {
   return (await execGitAsync('git',gitStageArgs(data,args),{cwd,env:gitStageEnv(),encoding:'buffer',maxBuffer:256*1024*1024,timeout:15_000})).stdout;
 }
 async function stageGitWorkspace(db:DuolaWorkDatabase,attemptId:string,root:string,repoRoot:string,writer:string,
-  context?:{worktrees?:WorktreeManager;projectId?:string}) {
+  context?:{worktrees?:WorktreeManager;projectId?:string;sharedGroup?:boolean}) {
   const manager=context?.worktrees??gitStageManager;
   const prefix=path.relative(repoRoot,root).split(path.sep).join('/');
   const created=await manager.createThreadWorktree({repoPath:repoRoot,
     projectId:context?.projectId??'mates-'+digest(repoRoot).slice(0,12),branch:'dw/mate-'+attemptId.replace(/[^\w-]/g,'_'),startFromOrigin:false});
-  const data:StageData={root,cwd:path.join(created.worktreePath,prefix),base:[],writer,
+  const data:StageData={root,cwd:path.join(created.worktreePath,prefix),base:[],writer,sharedGroup:context?.sharedGroup,
     git:{repoRoot,worktreePath:created.worktreePath,baseCommit:created.baseSha,branch:created.branchName,prefix,filters:await safeFilters(repoRoot)}};
   try {
     const scope=prefix||'.';
@@ -651,7 +658,7 @@ function openGitStage(db:DuolaWorkDatabase,attemptId:string,data:StageData){
     if(version===expected)return null;
     if(version==='special')throw new Error('工作树含特殊文件：'+relative);
     if(version!==null){
-      const copy=publishStageEntry(data.root,data.cwd,relative,expected,version,data.writer,identity);
+      const copy=publishStageEntry(data.root,data.cwd,relative,expected,version,data.writer,identity,data.sharedGroup);
       recordWorkMateFileChange(db,data.root,relative,copy);return copy;
     }
     if(!safeParent(data.root,relative,false))return null;

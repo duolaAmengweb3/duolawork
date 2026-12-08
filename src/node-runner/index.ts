@@ -963,7 +963,7 @@ export class DuolaWorkNodeRunner {
           const result = type === 'fs.workmate_read'
             ? msg.path ? describeWorkMateFile(root,String(msg.path)) : {files:listWorkMateFiles(root)}
             : await this.stages().edit(root,()=>writeWorkMateFile(root,String(msg.path ?? ''),typeof msg.baseSha256==='string'?msg.baseSha256:null,
-                typeof msg.content==='string'?msg.content:'',member.name));
+                typeof msg.content==='string'?msg.content:'',member.name,undefined,true));
           this.send({type:'rpc.result',reqId,ok:true,result});
           return;
         }

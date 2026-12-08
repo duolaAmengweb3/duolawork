@@ -11,6 +11,8 @@ import { WorkspaceLeases } from '../src/server/workspace-leases.js';
 import { allowedWorkspaceDirectory, validateWorkspaceRoots } from '../src/node-runner/workspace-policy.js';
 import { DuolaWorkNodeRunner } from '../src/node-runner/index.js';
 import { MockDriver } from '../src/server/drivers/mock-driver.js';
+import { writeWorkMateFile, getWorkMateStage } from '../src/server/workmate-workspace.js';
+import { DuolaWorkDatabase } from '../src/server/db.js';
 
 async function eventually(read:()=>boolean) {
   const until=Date.now()+10000;
@@ -132,6 +134,34 @@ test('A new participant waits for a direct writer before taking its baseline',as
   const staged=leases.enter('root',true).then(release=>{entered=true;release();});
   await new Promise(resolve=>setImmediate(resolve));assert.equal(entered,false);
   release();await staged;assert.equal(entered,true);
+});
+
+test('Node UI writes, private copies and recovered publications preserve shared access without changing local file policy',async()=> {
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'dw-node-access-')));
+  const repo=path.join(root,'repo');fs.mkdirSync(repo);
+  const state=path.join(root,'state.sqlite'),stageRoot=path.join(root,'managed');
+  const stages=new NodeWorkspaceStages(state);
+  const db=new DuolaWorkDatabase(state);
+  try {
+    writeWorkMateFile(repo,'local.txt',null,'local bytes','local');
+    assert.equal(fs.statSync(path.join(repo,'local.txt')).mode & 0o777,0o600);
+    writeWorkMateFile(repo,'shared.txt',null,'shared bytes','remote',undefined,true);
+    assert.equal(fs.statSync(path.join(repo,'shared.txt')).mode & 0o660,0o660);
+    fs.mkdirSync(path.join(repo,'nested'));fs.writeFileSync(path.join(repo,'nested','run.sh'),'original',{mode:0o700});
+    const cwd=await stages.prepare('access',repo,true,false,'remote',stageRoot);
+    assert.equal(fs.statSync(path.join(cwd,'local.txt')).mode & 0o660,0o660);
+    assert.equal(fs.statSync(path.join(cwd,'nested')).mode & 0o770,0o770);
+    assert.equal(fs.statSync(path.join(cwd,'nested','run.sh')).mode & 0o770,0o770);
+    assert.equal(fs.statSync(path.join(repo,'local.txt')).mode & 0o777,0o600);
+    assert.equal(fs.statSync(path.join(repo,'nested','run.sh')).mode & 0o777,0o700);
+    fs.writeFileSync(path.join(cwd,'shared.txt'),'new bytes');fs.chmodSync(path.join(cwd,'shared.txt'),0o600);
+    const recovered=getWorkMateStage(db,'access')!;
+    const result=await recovered.publishAsync();
+    assert.deepEqual(result.map(file=>file.path),['shared.txt']);
+    assert.equal(fs.readFileSync(path.join(repo,'shared.txt'),'utf8'),'new bytes');
+    assert.equal(fs.statSync(path.join(repo,'shared.txt')).mode & 0o660,0o660);
+    await stages.finish('access',true);
+  }finally{db.close();stages.close();fs.rmSync(root,{recursive:true,force:true});}
 });
 
 test('Workspace policy accepts dot folders and rejects physical symlink escapes and sensitive roots',async()=> {
