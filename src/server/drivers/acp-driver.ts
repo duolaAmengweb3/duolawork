@@ -460,6 +460,8 @@ export class AcpStdioDriver implements AgentDriver {
       wakeBackground: undefined as (()=>void) | undefined,
       deadline: Date.now() + timeoutMs };
     const background = new AcpBackgroundWork();
+    let replayedBackground = false;
+    let replay: { text:string; offset:number; current:boolean; tools:Record<string,any>[]; pending:Set<string> } | undefined;
     let removeNotifications = () => {};
     const progress = progressOnOutput(onEvent);
     let text = '';
@@ -552,6 +554,27 @@ export class AcpStdioDriver implements AgentDriver {
       const onNotif = (method: string, params: Record<string, any>) => {
         if (method !== 'session/update' || params.sessionId !== sessionId) return;
         const upd = params.update;
+        // session/load replays old turns too. Capture it separately so old replies
+        // and tools never leak into this turn's live projection.
+        if (replay && upd) {
+          const append=(chunk:string)=>{
+            replay!.text+=chunk;
+            if(replay!.text.length>256*1024){const trim=replay!.text.length-256*1024;replay!.text=replay!.text.slice(trim);replay!.offset=Math.max(0,replay!.offset-trim);}
+          };
+          if(upd.sessionUpdate==='user_message_chunk')append('\n');
+          if(upd.sessionUpdate==='agent_message_chunk'&&upd.content?.type==='text') {
+            append(String(upd.content.text??''));
+            if(replyId&&readChatReply(replay.text,replyId))replay.current=true;
+          }
+          if(upd.sessionUpdate==='tool_call'||upd.sessionUpdate==='tool_call_update'){
+            append('\n');replay.offset=replay.text.length;
+            const id=String(upd.toolCallId??'');
+            if(upd.status==='completed'||upd.status==='failed')replay.pending.delete(id);
+            else if(id)replay.pending.add(id);
+            if(replay.current){replay.tools.push(upd);if(replay.tools.length>512)replay.tools.shift();}
+          }
+          return;
+        }
         if (upd) background.update(upd);
         if (upd?.sessionUpdate === 'agent_thought_chunk') {
           if (receivingThought) progress();
@@ -653,7 +676,7 @@ export class AcpStdioDriver implements AgentDriver {
           let settled=false;
           const finish=(error?:Error)=>{
             if(settled)return;
-            settled=true;clearTimeout(timer);clearInterval(heartbeat);
+            settled=true;clearTimeout(timer);clearInterval(heartbeat);clearInterval(replayTimer);
             rpc.off('notification',check);rpc.off('closed',closed);active.wakeBackground=undefined;
             error?reject(error):resolve();
           };
@@ -665,6 +688,29 @@ export class AcpStdioDriver implements AgentDriver {
           const closed=()=>finish(new Error('后台执行连接已中断，已有产物已保留'));
           const timer=setTimeout(()=>finish(new Error('后台子任务等待超时，已有产物已保留')),Math.max(1,active.deadline-Date.now()));
           const heartbeat=setInterval(()=>onEvent?.({kind:'progress'}),15000);
+          let loading=false,canLoad=client.capabilities?.agentCapabilities?.loadSession===true;
+          const replayTimer=setInterval(()=>{
+            if(settled||loading||!canLoad||active.cancelled||active.steer)return;
+            loading=true;
+            const snapshot={text:'',offset:0,current:false,tools:[] as Record<string,any>[],pending:new Set<string>()};
+            replay=snapshot;
+            // Some ACP runtimes persist native wake-up replies without pushing them
+            // after session/prompt returned. Loading is a read, never another prompt.
+            void rpc.call('session/load',{sessionId,cwd:input.cwd,mcpServers:buildAcpMcpServers(input.mcpServers)},Math.min(8000,Math.max(1,active.deadline-Date.now())))
+              .then(()=>{
+                replay=undefined;
+                if(settled||active.cancelled)return;
+                const reply=readChatReply(snapshot.text.slice(snapshot.offset),replyId);
+                if(!reply||reply.pending||!reply.text.trim()||snapshot.pending.size)return;
+                for(const update of snapshot.tools)onNotif('session/update',{sessionId,update});
+                text+='\n';
+                const status=reply.needsUser?'waiting':reply.incomplete?'incomplete':'final';
+                onNotif('session/update',{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:`<duolawork-${status}:${replyId}>\n`+reply.text}}});
+                replayedBackground=true;check();
+              }).catch(error=>{
+                if(/method.*not.*found|unsupported|not implemented|-32601/i.test(String(error)))canLoad=false;
+              }).finally(()=>{replay=undefined;loading=false;});
+          },2000);
           active.wakeBackground=check;
           rpc.on('notification',check);rpc.once('closed',closed);check();
         });
@@ -721,6 +767,7 @@ export class AcpStdioDriver implements AgentDriver {
       const turnId = recovery?.turn.turnId ?? res?.turnId;
       return {
         ...(completionState ? { completionState } : {}),
+        bridgeMeta: {...input.bridgeMeta,duolaworkBackgroundReplay:replayedBackground},
         text: text.trim(),
         nativeSessionId: sessionId,
         nativeTurnId: turnId ? String(turnId) : null,

@@ -174,7 +174,7 @@ const update = data => send({method:'session/update',params:{sessionId:'native-s
 const log = (file,value) => fs.appendFileSync(new URL(file,import.meta.url),JSON.stringify(value)+'\n');
 const chunk = text => update({sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
 const tool = (id, status) => update({sessionUpdate:'tool_call_update',toolCallId:id,title:'搜索资料',status});
-let servers=[];
+let servers=[],replayUpdates=[];
 for await (const line of readline.createInterface({input:process.stdin})) {
   const {id,method,params} = JSON.parse(line);
   if (id === undefined) continue;
@@ -188,6 +188,9 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       ok({sessionId:'native-session',modes:{currentModeId:'default',availableModes:[{id:'plan'}]}});
       break;
     case 'session/set_mode': log('mode',params.modeId); ok({}); break;
+    case 'session/load':
+      log('load',{sessionId:params.sessionId});
+      replayUpdates.forEach(update);ok({sessionId:'native-session'});break;
     case 'session/prompt': {
       const text=params.prompt[0].text;
       log('prompt',{sandbox,text});
@@ -205,26 +208,33 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       } else {
         const scenario = Array.from(text.matchAll(/验证样本「([^」]+)」/g)).at(-1)?.[1] ?? '';
         fs.writeFileSync(new URL('scenario',import.meta.url),scenario);
-        if (scenario === '后台子任务' || scenario === '后台子任务无标记') {
+        if (scenario.startsWith('后台子任务')) {
+          const onlyReplay=scenario==='后台子任务仅回放';
+          const pendingText=marker.replace('-final:', '-pending:')+'\n正在等待既有子任务，不重复创建。';
+          replayUpdates=[{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'<duolawork-final:old-id>\n旧回合结果'}},
+            {sessionUpdate:'user_message_chunk',content:{type:'text',text:'本轮请求'}},
+            {sessionUpdate:'agent_message_chunk',content:{type:'text',text:pendingText}}];
+          const lateTool=status=>onlyReplay?replayUpdates.push({sessionUpdate:'tool_call',toolCallId:'late-delivery',title:'保存文档',status}):tool('late-delivery',status);
+          const lateChunk=value=>onlyReplay?replayUpdates.push({sessionUpdate:'agent_message_chunk',content:{type:'text',text:value}}):chunk(value);
           update({sessionUpdate:'tool_call_update',toolCallId:'native-child',title:'Run invoke_subagent',status:'completed',
             rawOutput:'Created the following subagent:\n'+JSON.stringify({conversationId:'native-child-id'})+'\nThe subagent will send you a message.'});
-          chunk((scenario === '后台子任务' ? marker.replace('-final:', '-pending:')+'\n' : '')+'正在等待既有子任务，不重复创建。');
+          chunk((scenario !== '后台子任务无标记' ? marker.replace('-final:', '-pending:')+'\n' : '')+'正在等待既有子任务，不重复创建。');
           ok({stopReason:'end_turn',usage:{inputTokens:10,outputTokens:4}});
           setTimeout(async()=>{
-            tool('late-delivery','in_progress');
+            lateTool('in_progress');
             try {
               const server=servers.find(server=>server.name==='duolawork-space');
               const response=await fetch(server.url,{method:'POST',headers:{'Content-Type':'application/json',...Object.fromEntries(server.headers.map(header=>[header.name,header.value]))},
-                body:JSON.stringify({jsonrpc:'2.0',id:900,method:'tools/call',params:{name:'space_save_document',arguments:{title:'后台交付凭证'+(scenario==='后台子任务无标记'?' · 无标记':''),content:'子任务结束后仍能正常交付'}}})});
+                body:JSON.stringify({jsonrpc:'2.0',id:900,method:'tools/call',params:{name:'space_save_document',arguments:{title:'后台交付凭证'+(scenario==='后台子任务无标记'?' · 无标记':onlyReplay?' · 仅回放':''),content:'子任务结束后仍能正常交付'}}})});
               const receipt=await response.json();
               if (!response.ok||receipt.error||receipt.result?.isError)throw new Error(JSON.stringify(receipt));
               log('late-delivery',{ok:true});
-              tool('late-delivery','completed');
-              chunk(marker+'\n后台子任务与后续交付均已完成。');
+              lateTool('completed');
+              lateChunk(marker+'\n后台子任务与后续交付均已完成。');
             } catch(error) {
               log('late-delivery',{ok:false,error:String(error)});
-              tool('late-delivery','failed');
-              chunk(marker.replace('-final:', '-incomplete:')+'\n后台交付没有完成。');
+              lateTool('failed');
+              lateChunk(marker.replace('-final:', '-incomplete:')+'\n后台交付没有完成。');
             }
           },70);
           break;
@@ -306,6 +316,15 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     assert.equal(unmarked.body,'后台子任务与后续交付均已完成。',JSON.stringify(await readLog('late-delivery')));
     assert.equal(unmarked.usage?.nativeTurns,1);
     assert.equal(unmarked.usage?.providerUsage.observable,false);
+    const promptsBeforeReplay=(await readLog('prompt')).length;
+    const writesBeforeReplay=(await readLog('late-delivery')).length;
+    const replayed=(await send('后台子任务仅回放')).agentMessage;
+    assert.equal(replayed.body,'后台子任务与后续交付均已完成。');
+    assert.equal((await readLog('prompt')).length-promptsBeforeReplay,1);
+    assert.equal((await readLog('late-delivery')).length-writesBeforeReplay,1);
+    assert.ok((await readLog('load')).length>0);
+    assert.ok(app.space.listSpace(thread.id).items.some(item=>item.title==='后台交付凭证 · 仅回放'));
+    assert.equal(app.registry.listAttempts({threadId:thread.id}).find(attempt=>attempt.id===replayed.attemptId)?.bridgeMeta?.duolaworkBackgroundReplay,true);
     const {url}=await app.listen(0,'127.0.0.1');
     const paired=app.nodeHub.pairNode({code:app.nodeHub.createPairingCode({kind:'cloud'}).code});
     const runner=new DuolaWorkNodeRunner({serverUrl:url,nodeToken:paired.nodeToken,name:'Remote delivery fixture',kind:'cloud',
@@ -318,6 +337,9 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       assert.equal(message.body,'后台子任务与后续交付均已完成。');
       assert.deepEqual((await readLog('late-delivery')).at(-1),{ok:true});
       assert.ok(app.space.listSpace(remote.id).items.some(item=>item.title==='后台交付凭证'));
+      const replayed=(await app.threads.sendUserMessage({threadId:remote.id,body:'验证样本「后台子任务仅回放」'})).agentMessage;
+      assert.equal(replayed.turnStatus,'completed');assert.equal(replayed.body,'后台子任务与后续交付均已完成。');
+      assert.ok(app.space.listSpace(remote.id).items.some(item=>item.title==='后台交付凭证 · 仅回放'));
     } finally {await runner.close();}
     const waiting = (await send('需要用户发布')).agentMessage;
     assert.equal(waiting.turnStatus,'completed');
