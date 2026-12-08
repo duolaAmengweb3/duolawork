@@ -15,7 +15,11 @@
 
 ## 外部发布状态
 
-官网、GitHub Release、主干同步与社媒发布的最终回执将在实际发布核验后补全。
+- 主干材料提交 `92d5c18` 已推送。
+- [GitHub 4.2.1 Release](https://github.com/duolaAmengweb3/duolawork/releases/tag/v4.2.1) 已公开，含 Mac Apple Silicon DMG、Android APK 与两份 SHA-256。标签 `v4.2.1` 绑定 `cb5b5c3`。
+- GitHub Social Preview 已保存，仓库 GraphQL 返回自定义图片 URL；[官网](https://duolaamengweb3.github.io/duolawork/) 的同版 Open Graph / Twitter 大卡片已配置。
+- 首次 Pages 上传成功但 deploy-pages v4 的即时列表返回 0 个产物。现改用已核实的官方 v5 上传 / 部署动作，并将构建、部署设为有依赖的两个 job；等待这一版本的实际部署核验。
+- 社媒首发文案、封面与 30 秒 MP4 已就绪，实际发送回执尚未取得。
 
 ## 维护方式
 
