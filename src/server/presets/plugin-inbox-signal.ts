@@ -193,7 +193,8 @@ export const inboxSignalPlugin: PresetMatePlugin = {
     const covered: string[] = [];
     const chosen = selectConnectors(ctx);
     const mail = chosen.filter(c => ['google-gmail', 'netease-163-mail'].includes(c.service));
-    const turn = Math.max(0, ctx.instance.runSeq - 1) % Math.max(1, mail.length);
+    const run = ctx.db.sqlite.prepare('SELECT run_seq FROM v2_preset_mates WHERE id=?').get(ctx.instance.id);
+    const turn = Math.max(0, Number(run?.run_seq ?? 1) - 1) % Math.max(1, mail.length);
     const selected = [...mail.slice(turn), ...mail.slice(0, turn), ...chosen.filter(c => !mail.includes(c))];
     const maxTotal = Math.max(1, ctx.budget.maxItems);
     const lookbackDays = ctx.instance.config.lookbackDays || 90;

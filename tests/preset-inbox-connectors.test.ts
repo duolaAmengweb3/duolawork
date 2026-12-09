@@ -37,7 +37,11 @@ test('Saved mail connections produce results from wrapped responses, all account
   }return {};
  });
  const inst=app.presets.enableInstance({presetId:'inbox-signal'});
- for(let i=0;i<3;i++)await app.presets.scanNow(inst.id,'manual',{maxToolCalls:6,deadlineMs:i===0?1500:10000});
+ const firstSources:string[]=[];
+ for(let i=0;i<3;i++){
+  const start=calls.length;await app.presets.scanNow(inst.id,'manual',{maxToolCalls:6,deadlineMs:i===0?1500:10000});firstSources.push(calls[start].id);
+ }
+ assert.deepEqual(firstSources,['m163','g1','g2'],'Successive passes rotate the first mailbox');
  const dash=await app.presets.getDashboard(inst.id);
  assert.equal(dash.actionCards.length,9,'Each account delivers all three items, even with one detail call per source per pass');
  assert.ok(dash.sources?.every(s=>s.state==='ready'));
