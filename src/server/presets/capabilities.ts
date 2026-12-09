@@ -3,7 +3,7 @@ import type { PresetConnectorMeta } from './types.js';
 
 export function classifyConnectorError(err: unknown): PresetGapNotice['kind'] {
   const msg = String((err as Error)?.message ?? err ?? '');
-  if (/401|unauthorized|unauthenticated|auth_required|令牌|授权失效|token/i.test(msg)) return 'auth_required';
+  if (/401|unauthorized|unauthenticated|auth_required|invalid_grant|令牌|授权失效|access.?token|refresh.?token|\btoken (?:expired|revoked)/i.test(msg)) return 'auth_required';
   if (/429|rate.?limit|too many|quota/i.test(msg)) return 'rate_limited';
   return 'offline';
 }

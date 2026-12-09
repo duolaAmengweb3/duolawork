@@ -1,5 +1,6 @@
 import type { PresetEvidenceLevel, PresetGapNotice } from '../../shared/types.js';
 import { buildConnectorCapabilityMatrix, classifyConnectorError } from './capabilities.js';
+import { unwrapConnectorResult as unwrapMcp } from './connector-results.js';
 import type {
   PresetActionContext,
   PresetConnectorMeta,
@@ -23,18 +24,6 @@ function selectConnectors(ctx: PresetScanContext): PresetConnectorMeta[] {
   return ids.size > 0
     ? ctx.connectors.filter(c => ids.has(c.id))
     : ctx.connectors.filter(c => c.status === 'active');
-}
-
-function unwrapMcp(raw: any): any {
-  if (!raw) return raw;
-  if (Array.isArray(raw.content)) {
-    for (const part of raw.content) {
-      if (part?.type === 'text' && typeof part.text === 'string') {
-        try { return JSON.parse(part.text); } catch { /* Plain text. */ }
-      }
-    }
-  }
-  return raw;
 }
 
 function headerValue(msg: any, key: string): string {
@@ -67,12 +56,21 @@ interface ParsedMail {
 
 function parseGmailMessage(id: string, raw: any): ParsedMail {
   const obj = unwrapMcp(raw) || {};
+  const bodyParts: string[] = [];
+  const readPart = (part: any, depth = 0) => {
+    if (!part || depth > 12) return;
+    if (part.body?.data && (!part.mimeType || ['text/plain', 'text/html'].includes(part.mimeType))) {
+      bodyParts.push(Buffer.from(String(part.body.data), 'base64url').toString('utf8').replace(/<[^>]*>/g, ' '));
+    }
+    for (const child of part.parts ?? []) readPart(child, depth + 1);
+  };
+  readPart(obj.payload);
   return {
     id: String(obj.id || id),
     subject: headerValue(obj, 'Subject') || '(无主题邮件)',
     from: headerValue(obj, 'From') || '未知发件人',
     date: headerValue(obj, 'Date') || '',
-    bodyText: [headerValue(obj, 'Subject'), obj.snippet, obj.text, obj.body].filter(Boolean).join('\n'),
+    bodyText: [headerValue(obj, 'Subject'), obj.snippet, obj.text, typeof obj.body === 'string' ? obj.body : '', ...bodyParts].filter(Boolean).join('\n'),
     flags: Array.isArray(obj.labelIds) ? obj.labelIds.map(String) : []
   };
 }
@@ -87,7 +85,7 @@ function parse163Message(item: any, detailRaw: any): ParsedMail {
     from: String(merged.from || merged.sender || '未知发件人'),
     date: String(merged.date || merged.receivedAt || ''),
     bodyText: [merged.subject, merged.snippet, merged.text, merged.body].filter(Boolean).join('\n'),
-    flags: Array.isArray(merged.flags) ? merged.flags.map(String) : []
+    flags: Array.isArray(merged.flags) ? merged.flags.map(String) : [...(merged.seen ? ['Seen'] : []), ...(merged.flagged ? ['Flagged'] : [])]
   };
 }
 
@@ -193,9 +191,16 @@ export const inboxSignalPlugin: PresetMatePlugin = {
     const candidates: PresetScanCandidate[] = [];
     const gaps: PresetGapNotice[] = [];
     const covered: string[] = [];
-    const selected = selectConnectors(ctx);
+    const chosen = selectConnectors(ctx);
+    const mail = chosen.filter(c => ['google-gmail', 'netease-163-mail'].includes(c.service));
+    const turn = Math.max(0, ctx.instance.runSeq - 1) % Math.max(1, mail.length);
+    const selected = [...mail.slice(turn), ...mail.slice(0, turn), ...chosen.filter(c => !mail.includes(c))];
     const maxTotal = Math.max(1, ctx.budget.maxItems);
     const lookbackDays = ctx.instance.config.lookbackDays || 90;
+    const scanDeadline = Date.now() + ctx.budget.deadlineMs;
+    const mailCount = selected.filter(c => ['google-gmail', 'netease-163-mail'].includes(c.service) && c.status === 'active' && !c.error).length;
+    let remainingMailSources = mailCount;
+    const perSourceCalls = Math.max(2, Math.floor(ctx.budget.maxToolCalls / Math.max(1, mailCount)));
 
     const pushWithOverflow = (list: PresetScanCandidate[], overflow: PresetScanCandidate[]) => {
       for (const item of list) {
@@ -218,6 +223,13 @@ export const inboxSignalPlugin: PresetMatePlugin = {
         continue;
       }
 
+      if (conn.status !== 'active') continue;
+      const sourceStartedCalls = ctx.toolCallsUsed;
+      const sourceDeadline = Date.now() + Math.max(1, (scanDeadline - Date.now()) / Math.max(1, remainingMailSources));
+      if (['google-gmail', 'netease-163-mail'].includes(conn.service)) remainingMailSources--;
+      const sourceBudgetDone = () => ctx.overBudget() || ctx.toolCallsUsed - sourceStartedCalls >= perSourceCalls ||
+        Date.now() >= sourceDeadline && ctx.toolCallsUsed - sourceStartedCalls >= 2;
+
       if (conn.service === 'feishu' || conn.service === 'duolawork-feishu') {
         gaps.push({
           sourceId: conn.id, sourceLabel: conn.name, kind: 'unsupported',
@@ -238,47 +250,44 @@ export const inboxSignalPlugin: PresetMatePlugin = {
         if (hadPending) pushWithOverflow(cur.pendingCandidates, overflow);
 
         let pageToken = cur.cursorValue === 'done' ? '' : cur.cursorValue;
+        let pendingIds: Array<{id: string}> = Array.isArray(cur.coverage.pendingMessages) ? cur.coverage.pendingMessages as Array<{id: string}> : [];
+        let nextToken = typeof cur.coverage.nextPageToken === 'string' ? cur.coverage.nextPageToken : '';
         let fetchedCount = 0;
-        let hasMore = Boolean(pageToken);
+        let hasMore = Boolean(pageToken || pendingIds.length);
         const shouldSkipFetch = (hadPending && cur.cursorValue === 'done') || candidates.length >= maxTotal;
         try {
-          while (!shouldSkipFetch && ctx.canStillRun() && !ctx.overBudget()) {
-            const listRaw = unwrapMcp(await ctx.duolabase.callConnector(conn.id, 'gmail_list_messages', {
-              q: `newer_than:${lookbackDays}d`,
-              maxResults: Math.min(20, maxTotal),
-              ...(pageToken ? { pageToken } : {})
-            }, 'duolabase_readonly'));
-            const msgs: Array<{ id: string }> = Array.isArray(listRaw?.messages) ? listRaw.messages
-              : Array.isArray(listRaw?.items) ? listRaw.items : [];
-            const nextTok = listRaw?.nextPageToken ? String(listRaw.nextPageToken) : '';
-            const perItemCands: PresetScanCandidate[] = [];
-            for (const m of msgs) {
-              if (!m?.id) continue;
-              if (!ctx.canStillRun() || ctx.overBudget()) { hasMore = true; break; }
-              const rawMsg = await ctx.duolabase.callConnector(conn.id, 'gmail_get_message', { id: String(m.id) }, 'duolabase_readonly');
-              fetchedCount++;
-              const parsed = parseGmailMessage(String(m.id), rawMsg);
-              const cand = classifyEmail(conn, parsed, false);
-              if (cand) perItemCands.push(cand);
+          while (!shouldSkipFetch && ctx.canStillRun() && !sourceBudgetDone()) {
+            if (!pendingIds.length) {
+              const listRaw = unwrapMcp(await ctx.duolabase.callConnector(conn.id, 'gmail_list_messages', {
+                q: `newer_than:${lookbackDays}d`, maxResults: Math.min(20, maxTotal), ...(pageToken ? { pageToken } : {})
+              }, 'duolabase_readonly'));
+              if (!Array.isArray(listRaw?.messages) && !Array.isArray(listRaw?.items) && listRaw?.resultSizeEstimate !== 0) {
+                throw new Error('邮箱列表返回格式暂无法识别，未将本次读取记为空邮箱');
+              }
+              pendingIds = (listRaw.messages ?? listRaw.items ?? []).filter((m: any) => m?.id).map((m: any) => ({id: String(m.id)}));
+              nextToken = String(listRaw.nextPageToken || '');
             }
-            pushWithOverflow(perItemCands, overflow);
-            pageToken = nextTok;
-            hasMore = Boolean(pageToken);
-            if (!nextTok || candidates.length >= maxTotal || !ctx.canStillRun() || ctx.overBudget()) break;
+            while (pendingIds.length && ctx.canStillRun() && !sourceBudgetDone() && candidates.length < maxTotal) {
+              const m = pendingIds[0];
+              const rawMsg = await ctx.duolabase.callConnector(conn.id, 'gmail_get_message', { messageId: m.id, format: 'full' }, 'duolabase_readonly');
+              const cand = classifyEmail(conn, parseGmailMessage(m.id, rawMsg), false);
+              if (cand) candidates.push(cand);
+              fetchedCount++; pendingIds.shift();
+            }
+            hasMore = Boolean(pendingIds.length || nextToken);
+            if (pendingIds.length) break;
+            pageToken = nextToken;
+            if (!pageToken || candidates.length >= maxTotal) break;
           }
-          ctx.saveCursor({
-            sourceKey,
-            cursorValue: hasMore ? pageToken : 'done',
-            pendingCandidates: overflow,
-            coverage: { lookbackDays, fetchedCount, hasMore, remaining: overflow.length }
-          });
-          gaps.push({
-            sourceId: conn.id, sourceLabel: conn.name, kind: 'read_only',
-            summary: `${conn.name} 为只读账号，仅生成摘要与订阅识别；共检视 ${fetchedCount} 封${overflow.length ? `（尚余 ${overflow.length} 条待续扫）` : ''}`
-          });
-          covered.push(`${conn.name}(${fetchedCount}封)`);
+          ctx.saveCursor({sourceKey, cursorValue: hasMore ? pageToken : 'done', pendingCandidates: overflow,
+            coverage: {lookbackDays, fetchedCount, hasMore, remaining: overflow.length, pendingMessages: pendingIds, nextPageToken: nextToken}});
+          if (hasMore || overflow.length) gaps.push({sourceId: conn.id, sourceLabel: conn.name, kind: 'incomplete_cursor', summary: `${conn.name} 已检查 ${fetchedCount} 封，其余邮件后台继续检查`});
+          covered.push(`${conn.name}：已检查 ${fetchedCount} 封`);
         } catch (err) {
-          gaps.push({ sourceId: conn.id, sourceLabel: conn.name, kind: classifyConnectorError(err), summary: `${conn.name} 扫描失败：${(err as Error).message}` });
+          // Keep the unprocessed page, including its current item, for an ordinary retry.
+          ctx.saveCursor({sourceKey, cursorValue: pageToken, pendingCandidates: overflow,
+            coverage: {lookbackDays, fetchedCount, hasMore: true, pendingMessages: pendingIds, nextPageToken: nextToken}});
+          gaps.push({ sourceId: conn.id, sourceLabel: conn.name, kind: classifyConnectorError(err), summary: `${conn.name} 暂未完成检查：${(err as Error).message}` });
         }
       } else if (conn.service === 'netease-163-mail') {
         if (!conn.tools.has('list_messages') || !conn.tools.has('read_message')) {
@@ -298,30 +307,34 @@ export const inboxSignalPlugin: PresetMatePlugin = {
         const shouldSkipFetch = (hadPending && cur.cursorValue === 'done') || candidates.length >= maxTotal;
         const pageSize = Math.min(20, maxTotal);
         try {
-          while (!shouldSkipFetch && ctx.canStillRun() && !ctx.overBudget()) {
+          while (!shouldSkipFetch && ctx.canStillRun() && !sourceBudgetDone()) {
             // Strictly use list_messages pagination — never search_messages (200-envelope truncation risk)!
             const listRaw = unwrapMcp(await ctx.duolabase.callConnector(conn.id, 'list_messages', {
               folder: 'INBOX', offset, limit: pageSize
             }, 'duolabase_readonly'));
             const rows: any[] = Array.isArray(listRaw?.messages) ? listRaw.messages
               : Array.isArray(listRaw?.items) ? listRaw.items : [];
+            if (!Array.isArray(listRaw?.messages) && !Array.isArray(listRaw?.items)) throw new Error('邮箱列表返回格式暂无法识别，未将本次读取记为空邮箱');
             if (!rows.length) { hasMore = false; offset = 0; break; }
             const batchCands: PresetScanCandidate[] = [];
+            let processed = 0;
+            let reachedWindow = false;
             for (const row of rows) {
-              if (!ctx.canStillRun() || ctx.overBudget()) { hasMore = true; break; }
+              if (!ctx.canStillRun() || sourceBudgetDone()) { hasMore = true; break; }
               const uid = String(row.uid ?? row.id ?? row.messageId ?? '');
-              if (!uid) continue;
-              const detail = await ctx.duolabase.callConnector(conn.id, 'read_message', { folder: row.folder || 'INBOX', uid }, 'duolabase_readonly');
-              fetchedCount++;
+              if (!uid) { processed++; offset++; continue; }
+              const received = Date.parse(String(row.date || row.receivedAt || ''));
+              if (Number.isFinite(received) && received < Date.now() - lookbackDays * 86400000) { reachedWindow = true; break; }
+              const detail = await ctx.duolabase.callConnector(conn.id, 'read_message', { folder: row.folder || 'INBOX', uid: Number(uid), markSeen: false }, 'duolabase_readonly');
+              fetchedCount++; processed++; offset++;
               const parsed = parse163Message(row, detail);
               const cand = classifyEmail(conn, parsed, canMark);
               if (cand) batchCands.push(cand);
             }
             pushWithOverflow(batchCands, overflow);
-            offset += rows.length;
             const total = Number(listRaw?.total ?? 0);
-            hasMore = Boolean(listRaw?.hasMore) || (total > 0 ? offset < total : rows.length === pageSize);
-            if (!hasMore || candidates.length >= maxTotal || !ctx.canStillRun() || ctx.overBudget()) break;
+            hasMore = !reachedWindow && (processed < rows.length || Boolean(listRaw?.hasMore) || (total > 0 ? offset < total : rows.length === pageSize));
+            if (!hasMore || candidates.length >= maxTotal || !ctx.canStillRun() || sourceBudgetDone()) break;
           }
           ctx.saveCursor({
             sourceKey,
@@ -330,12 +343,14 @@ export const inboxSignalPlugin: PresetMatePlugin = {
             coverage: { lookbackDays, fetchedCount, offset, hasMore, remaining: overflow.length }
           });
           if (hasMore || overflow.length > 0) {
-            gaps.push({ sourceId: conn.id, sourceLabel: conn.name, kind: 'incomplete_cursor', summary: `${conn.name} 本轮检视 ${fetchedCount} 封，游标停于 offset=${offset} 待下轮续扫` });
+            gaps.push({ sourceId: conn.id, sourceLabel: conn.name, kind: 'incomplete_cursor', summary: `${conn.name} 已检查 ${fetchedCount} 封，其余邮件后台继续检查` });
           } else {
             gaps.push({ sourceId: conn.id, sourceLabel: conn.name, kind: 'unsupported', summary: `${conn.name} 当前仅支持标记已读/星标，不支持移动归档文件夹` });
           }
-          covered.push(`${conn.name}(${fetchedCount}封)`);
+          covered.push(`${conn.name}：已检查 ${fetchedCount} 封`);
         } catch (err) {
+          ctx.saveCursor({sourceKey, cursorValue: String(offset), pendingCandidates: overflow,
+            coverage: {lookbackDays, fetchedCount, offset, hasMore: true, remaining: overflow.length}});
           gaps.push({ sourceId: conn.id, sourceLabel: conn.name, kind: classifyConnectorError(err), summary: `${conn.name} 扫描失败：${(err as Error).message}` });
         }
       }
@@ -344,7 +359,8 @@ export const inboxSignalPlugin: PresetMatePlugin = {
     return {
       candidates,
       gaps,
-      coverageSummary: covered.length ? `已覆盖 ${lookbackDays} 天窗：${covered.join(' · ')}` : '暂无活跃邮箱/消息数据源',
+      coverageSummary: covered.length ? `最近 ${lookbackDays} 天 · ${covered.join(' · ')}`
+        : selected.some(c => ['google-gmail', 'netease-163-mail'].includes(c.service)) ? '本轮暂未完成邮箱检查，已有结果保留' : '暂未找到可读取的邮箱',
       stageAStats: { candidateCount: candidates.length, gapCount: gaps.length }
     };
   },
@@ -361,14 +377,14 @@ export const inboxSignalPlugin: PresetMatePlugin = {
 
     let beforeFlags: string[] = [];
     try {
-      const msg = unwrapMcp(await ctx.duolabase.callConnector(connectorId, 'read_message', { folder, uid: messageId }, 'duolabase_readonly'));
-      beforeFlags = Array.isArray(msg?.flags) ? msg.flags.map(String) : [];
-    } catch { /* Proceed cleanly if before-read unavailable. */ }
+      const msg = unwrapMcp(await ctx.duolabase.callConnector(connectorId, 'read_message', { folder, uid: Number(messageId), markSeen: false }, 'duolabase_readonly'));
+      beforeFlags = Array.isArray(msg?.flags) ? msg.flags.map(String) : [...(msg?.seen ? ['Seen'] : []), ...(msg?.flagged ? ['Flagged'] : [])];
+    } catch { return {status: 'failed', error: '暂时无法读取邮件的原标记，请重试'}; }
 
     if (!ctx.canContinue()) return { status: 'failed', error: '助手已停用或撤权' };
     try {
       const remote = await ctx.duolabase.callConnector(connectorId, 'mark_message', {
-        folder, uid: messageId, flag, value: true
+        folder, uid: Number(messageId), [flag === 'Seen' ? 'seen' : 'flagged']: true
       }, 'duolabase_full');
       return {
         status: 'succeeded',
@@ -388,9 +404,9 @@ export const inboxSignalPlugin: PresetMatePlugin = {
     const messageId = String(ctx.payload.messageId || ctx.card.externalObjectId);
     const folder = String(ctx.payload.folder || 'INBOX');
     const flag = ctx.actionType === 'mark_seen' ? 'Seen' : 'Flagged';
-    const msg = unwrapMcp(await ctx.duolabase.callConnector(connectorId, 'read_message', { folder, uid: messageId }, 'duolabase_readonly'));
+    const msg = unwrapMcp(await ctx.duolabase.callConnector(connectorId, 'read_message', { folder, uid: Number(messageId), markSeen: false }, 'duolabase_readonly'));
     const flags = Array.isArray(msg?.flags) ? msg.flags.map(String) : [];
-    if (flags.some((f: string) => f.toLowerCase().includes(flag.toLowerCase()))) {
+    if (msg?.[flag === 'Seen' ? 'seen' : 'flagged'] === true || flags.some((f: string) => f.toLowerCase().includes(flag.toLowerCase()))) {
       return { state: 'applied', receipt: { connectorId, folder, messageId, flag, value: true, recovered: true } };
     }
     return { state: 'not_applied', reason: `163 邮件尚未带有 ${flag} 标记` };
@@ -403,7 +419,7 @@ export const inboxSignalPlugin: PresetMatePlugin = {
     const flag = String(ctx.receipt.flag || (ctx.actionType === 'mark_seen' ? 'Seen' : 'Flagged'));
     const hadFlag = Boolean(ctx.beforeState.hadFlag);
     const res = await ctx.duolabase.callConnector(connectorId, 'mark_message', {
-      folder, uid: messageId, flag, value: hadFlag
+      folder, uid: Number(messageId), [flag === 'Seen' ? 'seen' : 'flagged']: hadFlag
     }, 'duolabase_full');
     return { ok: true, receipt: { restored: true, flag, value: hadFlag, remote: res } };
   }

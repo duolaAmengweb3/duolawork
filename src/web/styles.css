@@ -2020,3 +2020,60 @@ button.turn-tool-row { cursor: pointer; }
 .space-reference.is-message-ref button:last-child{color:var(--muted-foreground);border-radius:4px}
 .space-reference.is-message-ref button:last-child:hover{color:var(--foreground);background:var(--accent)}
 @media(max-width:600px){.message-footer-actions{opacity:1;gap:4px}.msg-footer-btn{width:28px;height:28px}.fwd-item{padding:8px 9px}}
+
+/* Preset dashboards: results first, connection scope on demand. */
+.dw-pm-wrap{border-radius:12px;box-shadow:0 1px 3px color-mix(in srgb,var(--foreground) 3%,transparent)}
+.dw-pm-bar{padding:10px 12px;gap:8px;min-height:44px}
+.dw-pm-heading-icon{flex-shrink:0;color:var(--muted-foreground)}
+.dw-pm-title{min-width:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+.dw-pm-btns .dw-btn,.dw-pm-context .dw-pm-qbtn{display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.dw-pm-body{padding:0 12px 12px;gap:12px}
+.dw-pm-overview{padding-top:2px}
+.dw-pm-context{display:flex;align-items:center;gap:6px;min-width:0;font-size:11px}
+.dw-pm-context>svg{flex-shrink:0;color:var(--muted-foreground)}
+.dw-pm-context>span{min-width:0;overflow-wrap:anywhere}
+.dw-pm-context>.dw-pm-qbtn{margin-left:auto;white-space:nowrap;font-size:10px}
+.dw-pm-overview>p{margin:5px 0 0;color:var(--muted-foreground);font-size:11px;line-height:1.55}
+.dw-pm-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px}
+.dw-pm-metric{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:8px 10px;border-color:color-mix(in srgb,var(--border) 65%,transparent);background:var(--background)}
+.dw-pm-metric>b{font-size:19px;line-height:1.2;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.dw-pm-metric>span{line-height:1.4;font-size:10px}
+.dw-pm-source-info,.dw-pm-setup{padding:10px 12px;background:var(--background);border:1px solid var(--border);border-radius:8px;font-size:11px}
+.dw-pm-source-info>p,.dw-pm-setup-hint{margin:0 0 8px;line-height:1.55;color:var(--muted-foreground)}
+.dw-pm-source-info>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;padding:5px 0}
+.dw-pm-source-info>div>strong{font-size:11px;font-weight:500;overflow-wrap:anywhere}
+.dw-pm-source-info>div>span,.dw-pm-source-info .dw-pm-scope-note{font-size:10px;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+.dw-pm-source-info .dw-pm-scope-note{margin-top:7px;margin-bottom:0}
+.dw-pm-gaps{padding:10px 12px;font-size:11px;line-height:1.55}
+.dw-pm-gaps>p{margin:4px 0;overflow-wrap:anywhere}
+.dw-pm-gaps>.dw-btn{font-size:11px;margin-top:5px}
+.dw-pm-err{display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--destructive);line-height:1.5}
+.dw-pm-result-empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:18px 16px 14px;gap:7px;border-top:1px solid var(--border)}
+.dw-pm-result-empty>svg{color:var(--muted-foreground);margin-bottom:2px}
+.dw-pm-result-empty>strong{font-size:12px;font-weight:500;line-height:1.5}
+.dw-pm-result-empty>p{font-size:11px;line-height:1.6;color:var(--muted-foreground);margin:0;max-width:42ch}
+.dw-pm-result-empty>.dw-btn{margin-top:3px;font-size:11px;height:28px}
+.dw-pm-mod{border-radius:8px;padding:8px 10px}
+.dw-pm-list{gap:9px}
+.dw-pm-card{padding-top:9px}
+.dw-pm-card-top>strong{font-weight:500;line-height:1.5;overflow-wrap:anywhere}
+.dw-pm-toggle{font-size:12px;min-width:0;text-align:left;overflow-wrap:anywhere}
+.dw-pm-qbtn{flex-shrink:0}
+.dw-pm-skeleton{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px 0}
+.dw-pm-skeleton>i{display:block;height:48px;border-radius:7px;background:var(--secondary)}
+.dw-pm-wrap button:focus-visible{outline:2px solid var(--ring);outline-offset:3px}
+.dw-pm-wrap button:disabled{opacity:.5;cursor:default}
+@media(max-width:600px){
+ .dw-pm-bar{flex-wrap:wrap;padding:9px 10px;gap:6px}
+ .dw-pm-title{max-width:calc(100% - 85px)}
+ .dw-pm-cov{display:none}
+ .dw-pm-btns{width:100%;justify-content:flex-end}
+ .dw-pm-body{padding:0 10px 10px}
+ .dw-pm-context{flex-wrap:wrap}
+ .dw-pm-metrics{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+ .dw-pm-metric{padding:7px 8px}
+ .dw-pm-wrap.is-collapsed .dw-pm-btns{width:auto;margin-left:auto}
+ .dw-pm-wrap.is-collapsed .dw-pm-btns>:not(:last-child){display:none}
+}
+
+.dw-pm-btns{margin-left:auto}

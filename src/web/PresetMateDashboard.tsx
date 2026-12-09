@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ListTodo, RefreshCw, Settings2, ChevronDown, ChevronUp, Info } from 'lucide-react';
+import { useI18n } from './lib/i18n.js';
 import type { PresetMateConfig, PresetMateDashboardView, PresetMateInstanceRecord } from '../shared/types.js';
 import type { SpaceReferenceChip } from './CollaborationSpacePanel.js';
 
@@ -11,8 +13,10 @@ export default function PresetMateDashboard({
   instance: PresetMateInstanceRecord; hasDesktopDialog: boolean;
   onQuote: (ref: SpaceReferenceChip) => void; onRefresh: () => void;
 }) {
+  const { L: tr } = useI18n();
+  const [showInfo, setShowInfo] = useState(false);
   const [dash, setDash] = useState<PresetMateDashboardView | null>(null);
-  const [conns, setConns] = useState<Array<{ id: string; name: string }> | null>(null);
+  const [conns, setConns] = useState<Array<{ id: string; name: string; status: string; service: string }> | null>(null);
   const [allDig, setAllDig] = useState(false);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
@@ -25,8 +29,11 @@ export default function PresetMateDashboard({
   const api = useCallback((s: string, body?: unknown, m = 'POST') =>
     req(`/api/v2/presets/${encodeURIComponent(instance.id)}${s}`, body, m), [req, instance.id]);
   const load = useCallback(async () => {
-    const { ok, d } = await api('/dashboard', undefined, 'GET').catch(() => ({ ok: false, d: {} }));
-    if (ok && d.dashboard) setDash(d.dashboard);
+    try {
+      const { ok, d } = await api('/dashboard', undefined, 'GET');
+      if (ok && d.dashboard) { setDash(d.dashboard); setErr(''); }
+      else setErr(d.message || '暂时无法读取看板，请重试');
+    } catch { setErr('暂时无法读取看板，请重试'); }
   }, [api]);
 
   useEffect(() => {
@@ -51,41 +58,80 @@ export default function PresetMateDashboard({
       if (!ok) setErr(d.message || '失败');
       if (d.dashboard) setDash(d.dashboard);
       onRefresh();
-    } finally { setBusy(''); }
+    } catch { setErr('暂时未能完成操作，已有数据已保留，请重试'); } finally { setBusy(''); }
   };
 
   const cur = dash?.instance ?? instance, cfg = cur.config, col = Boolean(cfg.collapsed), L = dash?.labels ?? {};
   const mt = dash?.manifest.defaultModuleTitles ?? { metrics: '概览', actionList: '待确认', digestList: '摘要' };
   const visDig = allDig ? (dash?.digestCards ?? []) : (dash?.digestCards ?? []).slice(0, dash?.digestDefaultVisible ?? 5);
 
+  const checking = busy === 'scan' || Boolean(dash?.checking);
+  const sources = dash?.sources ?? [];
+  const mailSources = sources.filter(s => ['google-gmail', 'netease-163-mail'].includes(s.service));
+  const readyCount = mailSources.filter(s => s.state === 'ready').length;
+  const checkedCount = mailSources.reduce((n, s) => n + s.checkedCount, 0);
+  const issues = (dash?.gaps ?? []).filter(g => ['auth_required', 'offline', 'rate_limited'].includes(g.kind));
+  const notes = (dash?.gaps ?? []).filter(g => !['auth_required', 'offline', 'rate_limited', 'incomplete_cursor'].includes(g.kind));
+  const inbox = cur.presetId === 'inbox-signal';
+  const openSetup = () => {
+    if (conns) return setConns(null);
+    setConns([]);
+    void req('/api/v2/presets/probe', { presetId: instance.presetId, config: cfg, projectId: instance.projectId })
+      .then(({ ok, d }) => { if (!ok) throw Error(); setConns((d.connectors ?? []).filter((c: any) => dash?.manifest.supportedServices.includes(c.service) && c.status === 'active')); })
+      .catch(() => setErr('暂时无法读取已有连接，请重试'));
+  };
+  const stateLabel = checking ? tr('检查中', 'Checking') : cur.status === 'active' ? tr('已开启', 'Enabled') : L[cur.status] || cur.status;
+  const empty = !dash?.actionCards.length && !dash?.digestCards.length;
+  const noMail = inbox && !readyCount && !issues.length;
+
   return (
     <section className={`dw-pm-wrap ${col ? 'is-collapsed' : ''}`} data-testid="preset-dashboard">
       <header className="dw-pm-bar" data-testid="preset-dashboard-bar">
+        <ListTodo size={15} aria-hidden="true" className="dw-pm-heading-icon" />
         <span className="dw-pm-title">{cur.title}</span>
-        <span className={`dw-pm-pill is-${cur.status}`}>{L[cur.status] || cur.status}</span>
-        <span className="dw-pm-cov" title={cur.coverageSummary || ''}>{cur.coverageSummary || '请配置后扫描'}</span>
+        <span className={`dw-pm-pill is-${cur.status}`}>{stateLabel}</span>
+
         <div className="dw-pm-btns">
-          {b(busy === 'scan' ? '巡检中…' : '↻ 扫一次', () => void act('scan', '/scan'), 'preset-scan-btn', 'dw-btn', busy === 'scan' || cur.status === 'disabled' || cur.status === 'paused')}
-          {b('⚙ 配置', () => {
-            if (conns) return setConns(null);
-            setConns([]);
-            void req('/api/v2/presets/probe', { presetId: instance.presetId, config: cfg, projectId: instance.projectId }).then(({ d }) => Array.isArray(d.connectors) && setConns(d.connectors)).catch(() => {});
-          }, 'preset-setup-btn')}
-          {b(col ? '▾ 展开' : '▴ 收起', () => void patch({ collapsed: !col }), 'preset-collapse-btn')}
+          {b(<><RefreshCw size={13} aria-hidden="true" /><span>{checking ? tr('检查中…', 'Checking…') : inbox ? tr('检查新邮件', 'Check now') : tr('检查更新', 'Check now')}</span></>, () => void act('scan', '/scan'), 'preset-scan-btn', 'dw-btn', checking || cur.status === 'disabled' || cur.status === 'paused')}
+          {b(<><Settings2 size={13} aria-hidden="true" /><span>{tr('设置', 'Settings')}</span></>, openSetup, 'preset-setup-btn')}
+          {b(<>{col ? <ChevronDown size={14} /> : <ChevronUp size={14} />}<span>{col ? tr('展开', 'Expand') : tr('收起', 'Collapse')}</span></>, () => void patch({ collapsed: !col }), 'preset-collapse-btn')}
         </div>
       </header>
+      {!col && !dash && <div className="dw-pm-body" aria-busy={!err}>
+        {!err ? <div className="dw-pm-skeleton" aria-label={tr('正在读取看板', 'Loading dashboard')}><i /><i /><i /></div>
+          : <div className="dw-pm-empty"><p>{err}</p>{b(tr('重试', 'Retry'), () => void load())}</div>}
+      </div>}
       {!col && dash && (
         <div className="dw-pm-body">
-          {err && <div className="dw-pm-err">{err}</div>}
-          {dash.gaps.length > 0 && <div className="dw-pm-gaps" data-testid="preset-gaps">{dash.gaps.map((g, i) => <div key={i}>⚠ {g.summary}</div>)}</div>}
-          <div className="dw-pm-metrics" data-testid="preset-metrics">{dash.metrics.map(m => <div key={m.key} className={`dw-pm-metric is-${m.tone || 'neutral'}`}><b>{m.value}</b><span>{m.label}</span></div>)}</div>
+          {err && <div className="dw-pm-err" role="alert">{err}{b(tr('重试', 'Retry'), () => { setErr(''); void load(); })}</div>}
+          <div className="dw-pm-overview">
+            <div className="dw-pm-context"><span>{inbox
+              ? readyCount ? tr(`已复用 ${readyCount} 个邮箱连接`, `${readyCount} existing mail connections`) : tr('使用凭证器中的已有连接', 'Using your saved connections')
+              : tr('自动检查', 'Automatic checks')}</span>
+              {b(<><Info size={12} /><span>{tr('数据源与范围', 'Sources and coverage')}</span></>, () => setShowInfo(v => !v), 'preset-source-details', 'dw-pm-qbtn')}
+            </div>
+            <p>{inbox ? tr(`最近 ${cfg.lookbackDays} 天 · ${checkedCount ? `最近已检查 ${checkedCount} 封邮件` : '按账号持续检查重要邮件与订阅线索'}`, `Last ${cfg.lookbackDays} days · ${checkedCount ? `${checkedCount} messages checked` : 'Checking mail and bills'}`) : cur.coverageSummary}</p>
+          </div>
+          {issues.length > 0 && <div className="dw-pm-gaps" role="status" data-testid="preset-gaps">
+            <div className="dw-pm-context"><Info size={14} /><strong>{tr('有账号暂时无法读取，已有结果保留', 'Some accounts are unavailable')}</strong></div>
+            {issues.map((g, i) => <p key={i} title={g.summary}>{g.sourceLabel} · {g.kind === 'auth_required' ? tr('已有授权待核验', 'Saved authorization needs checking') : g.kind === 'rate_limited' ? tr('稍后继续检查', 'Will retry later') : tr('暂时无法读取', 'Temporarily unavailable')}</p>)}
+            {b(tr('重试现有连接', 'Retry saved connections'), () => void act('scan', '/scan'), undefined, 'dw-btn', checking)}
+          </div>}
+          {!empty && <div className="dw-pm-metrics" data-testid="preset-metrics">{dash.metrics.filter(m => !['inflight', 'connection_issues'].includes(m.key) || Number(m.value) > 0).map(m => <div key={m.key} className={`dw-pm-metric is-${m.tone || 'neutral'}`}><b>{m.value}</b><span>{m.label}</span></div>)}</div>}
+          {showInfo && <div className="dw-pm-source-info" data-testid="preset-source-info">
+            <p>{tr('沿用已有凭证和连接，无需重复授权。', 'Uses your saved connections.')}</p>
+            {sources.map(s => <div key={s.id}><strong>{s.name}</strong><span>{s.state === 'ready' ? tr('已连接', 'Connected') : s.state === 'unsupported' ? tr('已连接，暂不支持此看板的自动汇总', 'Summaries unavailable') : tr('等待恢复检查', 'Waiting to resume checks')}</span></div>)}
+            {notes.map((g, i) => <p key={i} className="dw-pm-scope-note">{g.summary}</p>)}
+          </div>}
           {conns !== null && (
             <div className="dw-pm-setup" data-testid="preset-setup">
-              <div className="dw-pm-row"><b>能力矩阵与数据源</b>{b(cfg.enabled ? '停用' : '启用', () => void patch({ enabled: !cfg.enabled }, cfg.enabled ? 'disabled' : 'active'))}</div>
-              <div className="dw-pm-caps">{dash.capabilities.map((c, i) => <div key={i} className="dw-pm-cap"><span>{c.connectorName}·{c.label}</span><em className={`is-${c.status}`}>{L[c.status] || c.status}</em>{c.reason && <small>{c.reason}</small>}</div>)}</div>
+              <p className="dw-pm-setup-hint">{tr('选择已有数据源，无需重复授权。', 'Choose saved sources.')}</p>
+              <div className="dw-pm-row"><b>{tr('数据源与偏好', 'Sources and preferences')}</b>{b(cfg.enabled ? '停用' : '启用', () => void patch({ enabled: !cfg.enabled }, cfg.enabled ? 'disabled' : 'active'))}</div>
+
               {conns.length > 0 && <div className="dw-pm-checks">{conns.map(c => {
-                const on = cfg.connectorIds.includes(c.id);
-                return <label key={c.id}><input type="checkbox" checked={on} onChange={() => void patch({ connectorIds: on ? cfg.connectorIds.filter(x => x !== c.id) : [...cfg.connectorIds, c.id] })} /><span>{c.name}</span></label>;
+                const on = !cfg.connectorIds.length || cfg.connectorIds.includes(c.id);
+                const selectedIds = cfg.connectorIds.length ? cfg.connectorIds : conns.map(item => item.id);
+                return <label key={c.id}><input type="checkbox" checked={on} onChange={() => { const next = on ? selectedIds.filter(x => x !== c.id) : [...selectedIds, c.id]; void patch({ connectorIds: next, ...(inbox && !next.length ? {enabled: false} : {}) }); }} /><span>{c.name}</span></label>;
               })}</div>}
               {dash.manifest.supportsLocalDirectories && (
                 <div className="dw-pm-dirs">
@@ -101,10 +147,16 @@ export default function PresetMateDashboard({
               {dash.autoRules.length > 0 && <div className="dw-pm-rules">{dash.autoRules.map(r => <label key={r.id}><input type="checkbox" checked={r.enabled} onChange={() => void api(`/rules/${encodeURIComponent(r.id)}`, { enabled: !r.enabled }, 'PATCH').then(load)} /><span>{r.label} ({r.presetVersion})</span></label>)}</div>}
             </div>
           )}
+          {empty && <div className="dw-pm-result-empty" data-testid="preset-result-empty">
+            <ListTodo size={22} aria-hidden="true" /><strong>{checking ? tr('正在检查新邮件', 'Checking new messages') : issues.length ? tr('保留已有结果，稍后继续检查', 'Saved results remain') : noMail ? tr('暂未找到可读取的邮箱', 'No readable mailbox found') : !cur.lastSuccessAt ? tr('等待首次检查', 'Ready to check') : tr('本轮暂未发现需要处理的事项', 'Nothing found in this pass')}</strong>
+            <p>{tr('重要邮件和订阅线索会汇总在这里。', 'Important mail and billing updates appear here.')}</p>
+            {!checking && b(noMail ? tr('查看已有数据源', 'View saved sources') : tr('立即检查', 'Check now'), () => noMail ? openSetup() : void act('scan', '/scan'), undefined, 'dw-btn', cur.status === 'disabled' || cur.status === 'paused')}
+          </div>}
           {([
             ['action_list', mt.actionList, dash.actionCards, dash.actionCards.length, 'preset-mod-actions', 'preset-toggle-actions', 'preset-quote-mod-actions', 'preset-card'],
             ['digest_list', mt.digestList, visDig, dash.digestTotalCount, 'preset-mod-digest', 'preset-toggle-digest', 'preset-quote-mod-digest', 'preset-digest-card']
           ] as const).map(([key, title, list, total, modId, togId, qId, cardId]) => {
+            if (!total) return null;
             const mCol = Boolean(cfg.collapsedModules?.[key]);
             return (
               <div key={key} className="dw-pm-mod" data-testid={modId}>

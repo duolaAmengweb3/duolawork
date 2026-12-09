@@ -19,6 +19,7 @@ import type { Notifications } from '../notifications.js';
 import { AuthSandbox } from '../auth-sandbox.js';
 import { redactSecrets } from '../drivers/types.js';
 import { classifyConnectorError, normalizeConnectorRows, normalizeDiscoveredTools } from './capabilities.js';
+import { unwrapConnectorResult } from './connector-results.js';
 import type {
   PresetActionContext,
   PresetConnectorMeta,
@@ -33,7 +34,7 @@ export const PERSONAL_GLOBAL_PROJECT_ID = '__personal_global__';
 
 const PRESET_UI_LABELS: Record<string, string> = {
   confirmed: '已核实', inferred: '推断', unknown: '未知', static_hit: '静态命中', context_check: '核对', reproduced: '已复现',
-  active: '正常', paused: '随项目暂停', disabled: '停用', auth_required: '待授权', degraded: '受限',
+  active: '正常', paused: '随项目暂停', disabled: '停用', auth_required: '连接待检查', degraded: '连接暂不可用',
   available: '可用', readonly: '只读', limited: '受限', unsupported: '待补齐', offline: '离线'
 };
 
@@ -201,7 +202,7 @@ export class PresetMateEngine {
   }): Promise<{ capabilities: PresetCapabilityEntry[]; gaps: PresetGapNotice[]; connectors: PresetConnectorMeta[] }> {
     const plugin = this.plugins.get(input.presetId);
     if (!plugin) throw new Error(`未知预设助手: ${input.presetId}`);
-    const port = this.connectorPort('duolabase_readonly');
+    const port = this.connectorPort('duolabase_readonly', plugin.manifest.supportedServices);
     const connectors = await port.listConnectors();
     const projectRoot = input.projectId ? getProject(this.db, input.projectId)?.workspaceRoot ?? null : null;
     const res = plugin.probeCapabilities({ config: defaultConfig(input.config), connectors, projectRoot });
@@ -216,8 +217,9 @@ export class PresetMateEngine {
 
     let capabilities: PresetCapabilityEntry[] = [];
     let gaps: PresetGapNotice[] = [];
+    let connectors: PresetConnectorMeta[] = [];
     try {
-      const connectors = await this.connectorPort('duolabase_readonly').listConnectors();
+      connectors = await this.connectorPort('duolabase_readonly', plugin.manifest.supportedServices).listConnectors();
       const probed = plugin.probeCapabilities({
         config: instance.config,
         connectors,
@@ -225,34 +227,53 @@ export class PresetMateEngine {
       });
       capabilities = probed.capabilities;
       gaps = probed.gaps;
-    } catch { /* Offline or mocked environment degrades cleanly. */ }
+    } catch (error) {
+      gaps = [{sourceId: 'duolabase', sourceLabel: '已有连接', kind: classifyConnectorError(error), summary: redactSecrets((error as Error).message)}];
+    }
 
     const latestRun = this.db.sqlite.prepare('SELECT gaps_json FROM v2_preset_runs WHERE instance_id=? ORDER BY run_seq DESC LIMIT 1')
       .get(instanceId) as { gaps_json?: string } | undefined;
     const runGaps = parseJson<PresetGapNotice[]>(latestRun?.gaps_json, []);
     const allGaps = [...gaps];
     for (const g of runGaps) {
-      if (!allGaps.some(x => x.sourceId === g.sourceId && x.kind === g.kind && x.summary === g.summary)) allGaps.push(g);
+      if (!allGaps.some(x => x.sourceId === g.sourceId && x.kind === g.kind)) allGaps.push(g);
     }
 
     const cards = this.loadCards(instanceId);
     const actionCards = cards.filter(c => c.moduleKind === 'action_list' && c.state !== 'ignored' && c.state !== 'archived');
     const digestCards = cards.filter(c => c.moduleKind === 'digest_list' && c.state !== 'ignored' && c.state !== 'archived');
-    const pendingRow = this.db.sqlite.prepare('SELECT pending_candidates_json FROM v2_preset_cursors WHERE instance_id=?')
-      .all(instanceId) as Array<{ pending_candidates_json: string }>;
+    const pendingRow = this.db.sqlite.prepare('SELECT source_key, pending_candidates_json, coverage_json FROM v2_preset_cursors WHERE instance_id=?')
+      .all(instanceId) as Array<{ source_key: string; pending_candidates_json: string; coverage_json: string }>;
     const pendingCandidatesCount = pendingRow.reduce((sum, r) => sum + parseJson<unknown[]>(r.pending_candidates_json, []).length, 0);
     const autoRules = this.listAutoRules(instanceId);
     const openActions = actionCards.filter(c => c.state === 'open' || c.state === 'conflict').length;
     const runningOrUnknown = actionCards.reduce((n, c) => n + c.actions.filter(a => a.status === 'running' || a.status === 'unknown').length, 0);
+    const continuationSources = new Set(runGaps.filter(g => g.kind === 'incomplete_cursor').map(g => g.sourceId));
+    const issues = allGaps.filter(g => ['auth_required', 'offline', 'rate_limited'].includes(g.kind));
+    for (const row of pendingRow) {
+      const coverage = parseJson<Record<string, any>>(row.coverage_json, {});
+      if (coverage.hasMore || parseJson<unknown[]>(row.pending_candidates_json, []).length) continuationSources.add(row.source_key.split(':').slice(1).join(':') || row.source_key);
+    }
+    for (const issue of issues) continuationSources.delete(issue.sourceId);
+    const sources = connectors.filter(c => plugin.manifest.supportedServices.includes(c.service) &&
+      (!instance.config.connectorIds.length ? c.status === 'active' : instance.config.connectorIds.includes(c.id))).map(c => {
+      const row = pendingRow.find(r => r.source_key.endsWith(':' + c.id));
+      const coverage = parseJson<Record<string, any>>(row?.coverage_json, {});
+      const canRead = capabilities.some(cap => cap.connectorId === c.id && ['available', 'readonly', 'limited'].includes(cap.status));
+      return {id: c.id, name: c.name, service: c.service,
+        state: (c.status !== 'active' ? 'disabled' : c.error || issues.some(g => g.sourceId === c.id) ? 'unavailable' : canRead ? 'ready' : 'unsupported') as 'ready' | 'unavailable' | 'unsupported' | 'disabled',
+        checkedCount: Number(coverage.fetchedCount) || 0, hasMore: Boolean(coverage.hasMore)};
+    });
 
     return {
       instance,
       manifest: plugin.manifest,
       metrics: [
-        { key: 'total', label: '发现总数', value: actionCards.length + digestCards.length },
-        { key: 'open', label: '待确认', value: openActions, tone: openActions > 0 ? 'warn' : 'neutral' },
-        { key: 'inflight', label: '处理中 / 未知', value: runningOrUnknown, tone: runningOrUnknown > 0 ? 'warn' : 'neutral' },
-        { key: 'backlog', label: '待续扫 / 缺口', value: pendingCandidatesCount + allGaps.length, tone: (pendingCandidatesCount + allGaps.length) > 0 ? 'bad' : 'neutral' }
+        { key: 'total', label: '发现线索', value: actionCards.length + digestCards.length },
+        { key: 'open', label: '待你核对', value: openActions, tone: openActions > 0 ? 'warn' : 'neutral' },
+        { key: 'inflight', label: '处理中 / 待核对结果', value: runningOrUnknown, tone: runningOrUnknown > 0 ? 'warn' : 'neutral' },
+        { key: 'backlog', label: '后台继续检查', value: continuationSources.size, tone: 'neutral' },
+        ...(issues.length ? [{key: 'connection_issues', label: '暂未完成连接检查', value: new Set(issues.map(g => g.sourceId)).size, tone: 'warn' as const}] : [])
       ],
       actionCards,
       digestCards,
@@ -262,6 +283,8 @@ export class PresetMateEngine {
       gaps: allGaps,
       autoRules,
       pendingCandidatesCount,
+      sources,
+      checking: this.runningInstances.has(instanceId),
       labels: PRESET_UI_LABELS
     };
   }
@@ -294,7 +317,7 @@ export class PresetMateEngine {
 
     try {
       const budget: PresetScanBudget = { ...this.defaultScanBudget, ...budgetOverride };
-      const port = this.connectorPort('duolabase_readonly');
+      const port = this.connectorPort('duolabase_readonly', plugin.manifest.supportedServices);
       let connectors: PresetConnectorMeta[] = [];
       const extraGaps: PresetGapNotice[] = [];
       try {
@@ -621,7 +644,7 @@ export class PresetMateEngine {
     } : null;
   }
 
-  private connectorPort(defaultPolicy: ToolPolicy): PresetDuolaBasePort {
+  private connectorPort(defaultPolicy: ToolPolicy, services?: string[]): PresetDuolaBasePort {
     const issueReadOrWrite = (policy: ToolPolicy) => this.sandbox.issueScopedToken({
       principalKind: 'thread_owner', memberId: 'preset_mate', attemptId: 'preset_' + randomUUID().slice(0, 8),
       threadId: 'preset_maintenance', toolPolicy: policy
@@ -631,7 +654,7 @@ export class PresetMateEngine {
         const claims = issueReadOrWrite('duolabase_readonly');
         this.sandbox.assertExternalToolAllowed(claims, 'connector_list', {});
         const raw = await this.duolabase.callTool('connector_list', {});
-        const rows = normalizeConnectorRows(raw);
+        const rows = normalizeConnectorRows(raw).filter(row => !services?.length || services.includes(row.service));
         const out: PresetConnectorMeta[] = [];
         for (const r of rows) {
           if (r.status !== 'active') {
@@ -651,7 +674,7 @@ export class PresetMateEngine {
       callConnector: async (connectorId, toolName, args, policy) => {
         const claims = issueReadOrWrite(policy ?? defaultPolicy);
         this.sandbox.assertExternalToolAllowed(claims, 'connector_call', { connectorId, toolName });
-        return this.duolabase.callTool('connector_call', { connectorId, toolName, arguments: args });
+        return unwrapConnectorResult(await this.duolabase.callTool('connector_call', { connectorId, toolName, arguments: args }));
       }
     };
   }

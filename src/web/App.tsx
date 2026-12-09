@@ -4416,7 +4416,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                   if (activePreset) {
                     return (
                       <React.Suspense fallback={null}>
-                        <PresetMateDashboard instance={activePreset} hasDesktopDialog={hasDesktopDialog}
+                        <PresetMateDashboard key={activePreset.id} instance={activePreset} hasDesktopDialog={hasDesktopDialog}
                           onQuote={(ref) => addDraftRefs(activeThread.id, [ref])} onRefresh={() => void loadBootstrap(true)} />
                       </React.Suspense>
                     );

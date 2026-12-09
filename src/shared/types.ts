@@ -1151,5 +1151,7 @@ export interface PresetMateDashboardView {
   gaps: PresetGapNotice[];
   autoRules: PresetMateAutoRuleRecord[];
   pendingCandidatesCount: number;
+  checking?: boolean;
+  sources?: Array<{ id: string; name: string; service: string; state: 'ready' | 'unavailable' | 'unsupported' | 'disabled'; checkedCount: number; hasMore: boolean }>;
   labels?: Record<string, string>;
 }
