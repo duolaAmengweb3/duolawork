@@ -1101,6 +1101,7 @@ button.turn-tool-row { cursor: pointer; }
 .turn-tool-label { color: #44516a; font-size: 12px; font-weight: 500; }
 .turn-tool-detail { color: #69778c; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-tool-full { margin: 0 4px 5px 21px; color: inherit; font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.turn-progress-note { margin: 4px 4px 4px 7px; padding: 3px 0 3px 10px; border-left: 2px solid color-mix(in srgb, var(--foreground) 18%, transparent); font-size: 12px; line-height: 1.55; color: var(--muted-foreground); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .turn-tool-row[aria-expanded='true'] .turn-tool-detail { visibility: hidden; }
 .dark .turn-tool-trace, .dark .turn-tool-detail { color: #a5b2c7; }
 .dark .turn-tool-label { color: #d0daea; }

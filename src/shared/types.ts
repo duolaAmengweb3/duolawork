@@ -456,6 +456,11 @@ export interface ToolTraceItem {
   status: 'running' | 'done' | 'error';
 }
 
+export interface ProgressNoteItem {
+  text: string;
+  afterToolIndex: number;
+}
+
 export type HandoffStrategy = 'full_thread_summary' | 'delta_since_target_last_seen';
 
 export interface HandoffNoticeMeta {
@@ -536,6 +541,7 @@ export interface ThreadMessageRecord {
   body: string;
   artifactRefs: string[];
   toolTrace?: ToolTraceItem[];
+  progressNotes?: ProgressNoteItem[];
   continuedByMessageId?: string;
   completionState?: 'incomplete' | 'needs_user';
   activity?: TurnActivity;

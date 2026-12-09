@@ -41,6 +41,89 @@ const unfinishedAcpReplies = new Map([
 ]);
 
 // ACP uses the same text event for narration and the final reply.
+export function createAcpDeltaFilter(replyId: string) {
+  const markers = replyId ? ['final', 'pending', 'incomplete', 'waiting'].map((k) => `<duolawork-${k}:${replyId}>`) : [];
+  let pending = '';
+  let eatLineBreak = false;
+  let emitted = false;
+  let needsBreak = false;
+  let lastEnd = '';
+
+  const emitSafe = (part: string): string => {
+    if (!part) return '';
+    let prefix = '';
+    if (needsBreak && emitted) {
+      const trailingNl = lastEnd.endsWith('\n\n') ? 2 : lastEnd.endsWith('\n') ? 1 : 0;
+      const leadingNl = /^(?:\r?\n){2}/.test(part) ? 2 : /^\r?\n/.test(part) ? 1 : 0;
+      prefix = '\n'.repeat(Math.max(0, 2 - trailingNl - leadingNl));
+      needsBreak = false;
+    } else if (needsBreak) {
+      needsBreak = false;
+    }
+    const piece = prefix + part;
+    if (piece.trim()) emitted = true;
+    lastEnd = (lastEnd + piece).slice(-2);
+    return piece;
+  };
+
+  return {
+    onToolBoundary() {
+      if (emitted) needsBreak = true;
+    },
+    hasEmitted() {
+      return emitted;
+    },
+    push(chunk: string): string {
+      if (!chunk) return '';
+      if (!replyId) return emitSafe(chunk);
+      pending += chunk;
+      let out = '';
+      while (pending.length > 0) {
+        if (eatLineBreak) {
+          if (pending.startsWith('\r\n')) {
+            pending = pending.slice(2);
+            eatLineBreak = false;
+          } else if (pending === '\r') {
+            break;
+          } else if (pending.startsWith('\n')) {
+            pending = pending.slice(1);
+            eatLineBreak = false;
+          } else {
+            eatLineBreak = false;
+          }
+        }
+        let earliestIdx = -1;
+        let earliestLen = 0;
+        for (const marker of markers) {
+          const idx = pending.indexOf(marker);
+          if (idx !== -1 && (earliestIdx === -1 || idx < earliestIdx)) {
+            earliestIdx = idx;
+            earliestLen = marker.length;
+          }
+        }
+        if (earliestIdx !== -1) {
+          const before = pending.slice(0, earliestIdx);
+          if (before && (emitted || before.trim())) out += emitSafe(before);
+          if (emitted) needsBreak = true;
+          pending = pending.slice(earliestIdx + earliestLen);
+          eatLineBreak = true;
+          continue;
+        }
+        const lastLt = pending.lastIndexOf('<');
+        if (lastLt !== -1 && markers.some((m) => m.startsWith(pending.slice(lastLt)))) {
+          if (lastLt > 0) out += emitSafe(pending.slice(0, lastLt));
+          pending = pending.slice(lastLt);
+          break;
+        }
+        out += emitSafe(pending);
+        pending = '';
+        break;
+      }
+      return out;
+    }
+  };
+}
+
 function readChatReply(text: string, replyId: string): ChatReply | undefined {
   const starts = [...text.matchAll(new RegExp(`(?:^|\\n)<duolawork-(final|incomplete|waiting|pending):${replyId}>\\r?\\n`,'g'))];
   const start = starts.at(-1);
@@ -62,7 +145,7 @@ function extractTaglessBackgroundReply(raw: string, replyId: string, preYieldTex
 }
 
 function finalReplyInstruction(replyId: string): string {
-  return `工具和后台子任务全部结束后再交付。已完成用户要求时，先单独输出一行 <duolawork-final:${replyId}>，然后给出实际结果。后台子任务仍在运行时，使用 <duolawork-pending:${replyId}>，保留其现有任务并等待完成消息，不重复创建；后台唤醒后继续完成原授权的后续步骤，检查既有回执，不重做已完成的生成、上传或发布，最终仍使用同一个 final 标记交付。若确实无法继续，使用 <duolawork-incomplete:${replyId}>，说明已确认结果、尚未完成事项和具体阻碍。若明确需要用户提供信息、授权或完成只有用户能做的步骤，使用 <duolawork-waiting:${replyId}> 并说明操作。普通进度不使用 final 标记。`;
+  return `工具和后台子任务全部结束后再交付。已完成用户要求时，先单独输出一行 <duolawork-final:${replyId}>，然后给出实际结果。后台子任务仍在运行时，使用 <duolawork-pending:${replyId}>，保留其现有任务并等待完成消息，不重复创建；后台唤醒后继续完成原授权的后续步骤，检查既有回执，不重做已完成的生成、上传或发布，最终仍使用同一个 final 标记交付。若确实无法继续，使用 <duolawork-incomplete:${replyId}>，说明已确认结果、尚未完成事项和具体阻碍。若明确需要用户提供信息、授权或完成只有用户能做的步骤，使用 <duolawork-waiting:${replyId}> 并说明操作。执行多步任务时，可在关键步骤前用一两句简短说明进展（普通进度会实时展示给用户，不要加 final 标记）。`;
 }
 
 type AcpOption = {
@@ -505,7 +588,7 @@ export class AcpStdioDriver implements AgentDriver {
     let sawTool = false;
     let settledTool = false;
     let lastToolTextOffset = 0;
-    let streamedFinalLength = 0;
+    const liveStream = createAcpDeltaFilter(replyId);
 
     rpc.onRequest = async (method, params) => {
       if (method !== 'session/request_permission') {
@@ -654,20 +737,11 @@ export class AcpStdioDriver implements AgentDriver {
         if (upd?.sessionUpdate === 'agent_message_chunk' && upd.content?.type === 'text') {
           const chunk = String(upd.content.text || '');
           text += chunk;
-          if (!replyId) {
-            onEvent?.({ kind: 'delta', text: chunk });
-          } else if (!sawTool) {
-            const finalReply = readChatReply(text, replyId)?.text;
-            if (finalReply && finalReply.length > streamedFinalLength) {
-              onEvent?.({ kind: 'delta', text: finalReply.slice(streamedFinalLength) });
-              streamedFinalLength = finalReply.length;
-            } else {
-              progress();
-            }
-          } else {
-            progress();
-          }
+          const liveDelta = liveStream.push(chunk);
+          if (liveDelta) onEvent?.({ kind: 'delta', text: liveDelta });
+          else progress();
         } else if (upd?.sessionUpdate === 'tool_call' || upd?.sessionUpdate === 'tool_call_update') {
+          liveStream.onToolBoundary();
           const toolId=String(upd.toolCallId??'');
           if(upd.title&&toolId)toolLabels.set(toolId,String(upd.title));
           const toolStatus: 'running' | 'done' | 'error' =
@@ -915,7 +989,9 @@ export class AcpStdioDriver implements AgentDriver {
         if (unfinished) throw new Error(unfinished);
         if (replyId && sawTool && !text) throw new Error(missingFinalChatReply);
       }
-      if (replyId && text && (sawTool || !streamedFinalLength)) onEvent?.({ kind: 'delta', text });
+      if (replyId && text && (recovery || !liveStream.hasEmitted())) {
+        onEvent?.({ kind: 'delta', text: (liveStream.hasEmitted() ? '\n\n' : '') + text });
+      }
       if (!input.allowEmptyReply && !input.hasChatDelivery?.()) requireTurnReply(text);
 
       reusable = !tryRecovery;

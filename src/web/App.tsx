@@ -4980,11 +4980,21 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                             )}
                             {!isUser &&
                               (() => {
-                                if (trace.length === 0) return null;
+                                const notes = !running && m.progressNotes?.length ? m.progressNotes : [];
+                                if (trace.length === 0 && notes.length === 0) return null;
                                 const expanded = expandedToolMsgIds[m.id] === true;
                                 const activeItem = activeTool ?? trace[trace.length - 1];
-                                const preview = running && !expanded ? formatToolTraceRow(activeItem, locale) : null;
+                                const preview = running && !expanded && activeItem ? formatToolTraceRow(activeItem, locale) : null;
                                 const doneCount = trace.filter((t) => t.status === 'done').length;
+                                const rec = m.turnStatus === 'failed' || m.turnStatus === 'canceled';
+                                const summaryTxt = running
+                                  ? L('操作记录', 'Activity')
+                                  : trace.length
+                                    ? L(`${rec ? '已记录' : '已执行'} ${trace.length} 项操作`, `${rec ? 'Recorded' : 'Ran'} ${trace.length} actions`)
+                                    : L(`已记录 ${notes.length} 条过程播报`, `${notes.length} progress updates`);
+                                const notesAt = (afterIdx: number) => notes.map((n, ni) =>
+                                  (afterIdx < 0 ? n.afterToolIndex <= 0 : afterIdx >= trace.length ? n.afterToolIndex > trace.length : n.afterToolIndex === afterIdx + 1)
+                                    ? <div key={`pn-${ni}`} className="turn-progress-note">{n.text}</div> : null);
                                 return (
                                   <div className={`turn-tool-trace ${running ? 'is-running' : ''}`}>
                                     <button
@@ -5002,17 +5012,13 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                       <span className="turn-tool-chevron" aria-hidden="true">
                                         {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                                       </span>
-                                      <span className="turn-tool-summary-text">
-                                        {running
-                                          ? L('操作记录', 'Activity')
-                                          : L(
-                                              `${m.turnStatus === 'failed' || m.turnStatus === 'canceled' ? '已记录' : '已执行'} ${trace.length} 项操作`,
-                                              `${m.turnStatus === 'failed' || m.turnStatus === 'canceled' ? 'Recorded' : 'Ran'} ${trace.length} actions`
-                                            )}
-                                      </span>
+                                      <span className="turn-tool-summary-text">{summaryTxt}</span>
+                                      {!running && trace.length > 0 && notes.length > 0 && (
+                                        <span className="turn-tool-counter">{L(`· ${notes.length} 条播报`, `· ${notes.length} updates`)}</span>
+                                      )}
                                       {preview && (
                                         <span className="turn-tool-preview">
-                                          <span className="turn-tool-preview-row" key={activeItem.id || activeItem.name}>
+                                          <span className="turn-tool-preview-row" key={activeItem?.id || activeItem?.name}>
                                             <span className="turn-tool-label">{preview.label}</span>
                                             {preview.detail && <span className="turn-tool-detail">{preview.detail}</span>}
                                           </span>
@@ -5024,9 +5030,14 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                     </button>
                                     {expanded && (
                                       <div className="turn-tool-list">
-                                        {trace.map((item, idx) =>
-                                          <ToolTraceRow key={item.id || `${item.name}-${idx}`} item={item} locale={locale} />
-                                        )}
+                                        {notesAt(-1)}
+                                        {trace.map((item, idx) => (
+                                          <React.Fragment key={item.id || `${item.name}-${idx}`}>
+                                            <ToolTraceRow item={item} locale={locale} />
+                                            {notesAt(idx)}
+                                          </React.Fragment>
+                                        ))}
+                                        {notesAt(trace.length)}
                                       </div>
                                     )}
                                   </div>

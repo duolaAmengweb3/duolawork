@@ -27,7 +27,7 @@ export function parseClaudeUsage(raw:any,numTurns:number|null):ProviderUsageMetr
 type Outcome={text:string;nativeSessionId:string;providerUsage:ProviderUsageMetrics};
 type Active={input:TurnDispatchInput;onEvent?:(event:TurnStreamEvent)=>void;progress:()=>void;resolve:(value:Outcome)=>void;reject:(error:Error)=>void;
  timer:NodeJS.Timeout;streamed:string;assistant:string;result:string;sessionId:string;remaining:number;usage:ProviderUsageMetrics;
- tools:Map<string,string>;thinking?:number; canceled:Set<string>;permissionDenied:boolean};
+ tools:Map<string,string>;thinking?:number;needsBreak?:boolean; canceled:Set<string>;permissionDenied:boolean};
 
 export class ClaudeStreamClient {
  readonly child:ChildProcessWithoutNullStreams;
@@ -103,9 +103,18 @@ export class ClaudeStreamClient {
    if(event?.type==='content_block_start'&&event.content_block?.type==='thinking'){active.thinking=event.index;emit?.({kind:'activity',phase:'thinking'});}
    else if(event?.type==='content_block_stop'&&event.index===active.thinking){active.thinking=undefined;emit?.({kind:'activity',phase:'processing'});}
    else if(event?.type==='content_block_start'&&event.content_block?.type==='tool_use'){
+    if(active.streamed.trim())active.needsBreak=true;
     const item=event.content_block;active.tools.set(item.id,item.name);emit?.({kind:'tool',toolId:item.id,toolName:item.name,toolStatus:'running'});
    }else if(event?.type==='content_block_delta'&&event.delta?.type==='text_delta'){
-    active.streamed+=event.delta.text;emit?.({kind:'delta',text:event.delta.text});
+    let chunk=String(event.delta.text||'');
+    if(active.needsBreak&&chunk){
+     active.needsBreak=false;
+     const tail=active.streamed.endsWith('\n\n')?2:active.streamed.endsWith('\n')?1:0;
+     const head=/^(?:\r?\n){2}/.test(chunk)?2:/^\r?\n/.test(chunk)?1:0;
+     const add=Math.max(0,2-tail-head);
+     if(add)chunk='\n'.repeat(add)+chunk;
+    }
+    active.streamed+=chunk;if(chunk)emit?.({kind:'delta',text:chunk});
    }return;
   }
   if(frame.type==='user'&&Array.isArray(frame.message?.content)){
@@ -137,7 +146,7 @@ export class ClaudeStreamClient {
     else for(const key of ['modelRequests','inputTokens','cachedInputTokens','uncachedInputTokens','outputTokens','totalTokens'] as const)
       active.usage[key]=(active.usage[key]??0)+(usage[key]??0);
    }
-   if(--active.remaining>0){active.streamed='';active.assistant='';active.result='';emit?.({kind:'activity',phase:'processing'});return;}
+   if(--active.remaining>0){active.streamed='';active.assistant='';active.result='';active.needsBreak=false;emit?.({kind:'activity',phase:'processing'});return;}
    const text=(active.result||active.streamed||active.assistant).trim();
    if(active.permissionDenied&&!text){this.finish(undefined,new Error('操作未获批准，Claude 本轮已停止'));return;}
    this.finish({text,nativeSessionId:active.sessionId,providerUsage:active.usage});
@@ -187,7 +196,7 @@ export class ClaudeStreamClient {
   return new Promise<Outcome>((resolve,reject)=>{
    const timer=setTimeout(()=>{void this.stop('Claude 等待回复超时');},input.timeoutMs??600000).unref();
    this.active={input,onEvent,progress:progressOnOutput(onEvent),resolve,reject,timer,streamed:'',assistant:'',result:'',
-    sessionId:input.nativeSessionId,remaining:1,usage:emptyUnobservableUsage(),tools:new Map(),canceled:new Set(),permissionDenied:false};
+    sessionId:input.nativeSessionId,remaining:1,usage:emptyUnobservableUsage(),tools:new Map(),needsBreak:false,canceled:new Set(),permissionDenied:false};
    const content:any[]=[{type:'text',text:input.prompt},...(input.images??[]).map(image=>({type:'image',source:{type:'base64',media_type:image.mimeType,data:image.dataBase64}}))];
    try{this.send({type:'user',uuid:randomUUID(),session_id:input.nativeSessionId,parent_tool_use_id:null,message:{role:'user',content}});}
    catch(error){this.finish(undefined,error as Error);}

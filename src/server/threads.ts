@@ -53,6 +53,7 @@ import {
   type MessageRelayMeta,
   type PermissionMode,
   type PlanProposal,
+  type ProgressNoteItem,
   type ScopedTurnClaims,
   type ThreadMessageRecord,
   type ThreadRecord,
@@ -1421,6 +1422,14 @@ export class ThreadEngine {
     const attemptId = 'att_' + randomUUID().slice(0, 12);
     let claims: ReturnType<AuthSandbox['issueScopedToken']> | null = null;
     const toolTrace: ToolTraceItem[] = [];
+    const progressNotes: ProgressNoteItem[] = [];
+    let liveSegmentBuf = '';
+    let liveSegmentAfterTool = 0;
+    const pushProgressNote = (raw: string, afterToolIndex: number) => {
+      const clean = redactSecrets(raw.trim(), 1200).trim();
+      if (!clean || progressNotes.length >= 24) return;
+      progressNotes.push({ text: clean, afterToolIndex });
+    };
     let live: { activity: TurnActivity; tools: ToolTraceItem[]; text: string; deltaSeq: number } | null = null;
     let activePacket: BuiltHandoffPacket | null = null;
     let toolClarificationCard: ClarificationCardData | null = null;
@@ -1769,6 +1778,9 @@ export class ThreadEngine {
               if (curLive.text.length < 120_000) {
                 curLive.text += safeChunk.slice(0, 120_000 - curLive.text.length);
               }
+              if (liveSegmentBuf.length < 48_000) {
+                liveSegmentBuf += safeChunk.slice(0, 48_000 - liveSegmentBuf.length);
+              }
               curLive.deltaSeq += 1;
             }
             this.emit({
@@ -1789,8 +1801,13 @@ export class ThreadEngine {
             if (existingIdx !== undefined) {
               toolTrace[existingIdx] = { ...toolTrace[existingIdx], ...item };
             } else {
+              if (liveSegmentBuf.trim()) {
+                pushProgressNote(liveSegmentBuf, liveSegmentAfterTool);
+                liveSegmentBuf = '';
+              }
               if (item.id) toolIndexes.set(item.id, toolTrace.length);
               toolTrace.push(item);
+              liveSegmentAfterTool = toolTrace.length;
             }
             if (item.status === 'running') setActivity('executing');
             else if (curLive.activity.phase === 'executing' && !toolTrace.some(t => t.status === 'running')) setActivity('processing');
@@ -1850,11 +1867,25 @@ export class ThreadEngine {
         this.emit({ type: 'thread.space_updated', threadId: thread.id });
       }
 
+      const seg = liveSegmentBuf.trim();
+      const finalClean = cleanedBody.trim();
+      const finalRaw = responseText.trim();
+      if (seg && seg !== finalClean && seg !== finalRaw) {
+        if (finalClean && seg.endsWith(finalClean)) {
+          pushProgressNote(seg.slice(0, seg.length - finalClean.length), liveSegmentAfterTool);
+        } else if (finalRaw && seg.endsWith(finalRaw)) {
+          pushProgressNote(seg.slice(0, seg.length - finalRaw.length), liveSegmentAfterTool);
+        } else if ((!finalClean || !finalClean.includes(seg)) && (!finalRaw || !finalRaw.includes(seg))) {
+          pushProgressNote(seg, liveSegmentAfterTool);
+        }
+      }
+      const persistedNotes = progressNotes.filter((n) => n.text !== finalClean);
+
       const now = new Date().toISOString();
       this.db.sqlite
         .prepare(
           `UPDATE v2_thread_messages
-           SET body = ?, turn_status = 'completed', usage_json = ?, tool_trace_json = ?, updated_at = ?, plan_json = ?, completion_state = ?,
+           SET body = ?, turn_status = 'completed', usage_json = ?, tool_trace_json = ?, commentary_json = ?, updated_at = ?, plan_json = ?, completion_state = ?,
                inline_actions_applied = CASE WHEN ? THEN 1 ELSE inline_actions_applied END
            WHERE id = ? AND turn_status != 'canceled'`
         )
@@ -1862,6 +1893,7 @@ export class ThreadEngine {
           cleanedBody,
           JSON.stringify(attempt.usage),
           settledToolTrace.length > 0 ? JSON.stringify(settledToolTrace) : null,
+          persistedNotes.length > 0 ? JSON.stringify(persistedNotes) : null,
           now,
           proposedPlan ? JSON.stringify(proposedPlan) : null,
           result.completionState ?? null,
@@ -1951,6 +1983,10 @@ export class ThreadEngine {
       if (currentMsg?.turnStatus === 'completed') {
         return { userMessage: userMsg, agentMessage: currentMsg, handoffBytes: activePacket?.handoffBytes ?? 0 };
       }
+      if (liveSegmentBuf.trim()) {
+        pushProgressNote(liveSegmentBuf, liveSegmentAfterTool);
+        liveSegmentBuf = '';
+      }
       if (
         currentMsg?.turnStatus === 'canceled' ||
         (/interrupted|cancel/i.test(errText) && this.db.sqlite.prepare(`SELECT 1 FROM v2_workmate_flows
@@ -1966,11 +2002,13 @@ export class ThreadEngine {
              SET turn_status = 'canceled',
                  body = CASE WHEN trim(body) = '' THEN '已停止本轮生成' ELSE body END,
                  tool_trace_json = COALESCE(?, tool_trace_json),
+                 commentary_json = COALESCE(?, commentary_json),
                  updated_at = ?
              WHERE id = ?`
           )
           .run(
             canceledTrace.length > 0 ? JSON.stringify(canceledTrace) : null,
+            progressNotes.length > 0 ? JSON.stringify(progressNotes) : null,
             now,
             placeholderAgentMsg.id
           );
@@ -1988,7 +2026,7 @@ export class ThreadEngine {
       this.db.sqlite
         .prepare(
           `UPDATE v2_thread_messages
-           SET body = ?, turn_status = 'failed', tool_trace_json = ?, updated_at = ?
+           SET body = ?, turn_status = 'failed', tool_trace_json = ?, commentary_json = ?, updated_at = ?
            WHERE id = ?`
         )
         .run(
@@ -1996,6 +2034,7 @@ export class ThreadEngine {
             ? chatTimeoutMessage(this.registry.getAttempt(attemptId)?.errorMessage)
             : `暂时未能收到回复：${errText}`,
           failedTrace.length > 0 ? JSON.stringify(failedTrace) : null,
+          progressNotes.length > 0 ? JSON.stringify(progressNotes) : null,
           now,
           placeholderAgentMsg.id
         );
@@ -3391,6 +3430,9 @@ function mapMessageRow(row: Record<string, unknown>): ThreadMessageRecord {
     artifactRefs: JSON.parse(String(row.artifact_refs_json || '[]')) as string[],
     toolTrace: row.tool_trace_json
       ? (JSON.parse(String(row.tool_trace_json)) as ToolTraceItem[])
+      : undefined,
+    progressNotes: row.commentary_json
+      ? (JSON.parse(String(row.commentary_json)) as ProgressNoteItem[])
       : undefined,
     handoffMeta: row.handoff_meta_json
       ? (JSON.parse(String(row.handoff_meta_json)) as HandoffNoticeMeta)

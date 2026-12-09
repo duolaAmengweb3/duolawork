@@ -852,6 +852,9 @@ export class DuolaWorkDatabase {
     if (!msgCols.some((c) => c.name === 'tool_trace_json')) {
       this.sqlite.exec(`ALTER TABLE v2_thread_messages ADD COLUMN tool_trace_json TEXT`);
     }
+    if (!msgCols.some((c) => c.name === 'commentary_json')) {
+      this.sqlite.exec(`ALTER TABLE v2_thread_messages ADD COLUMN commentary_json TEXT`);
+    }
     if (!msgCols.some((c) => c.name === 'handoff_meta_json')) {
       this.sqlite.exec(`ALTER TABLE v2_thread_messages ADD COLUMN handoff_meta_json TEXT`);
     }
