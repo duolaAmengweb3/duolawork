@@ -412,7 +412,7 @@ try {
     // Verify packaged playwright-core loads cleanly inside DuolaWork.app.
     execFileSync(execBin, ['-e', `const pw = require('./Contents/Resources/app/node_modules/playwright-core'); if (typeof pw.chromium?.connectOverCDP !== 'function') process.exit(1);`], {
       cwd: targetApp,
-      env: { ...cleanEnv, ELECTRON_RUN_AS_NODE: '1' },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       stdio: 'inherit'
     });
     console.log('[package:mac] verified embedded playwright-core runtime inside packaged app');
