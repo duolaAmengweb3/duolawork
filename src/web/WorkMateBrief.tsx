@@ -4,12 +4,17 @@ import type { ThreadMessageRecord, WorkMateBriefView, WorkMateFlowRecord } from 
 import { useI18n } from './lib/i18n.js';
 
 const refreshEvent = 'workmate-brief-changed';
+export function summarizeBriefText(text: string, max = 280) {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > max ? clean.slice(0, max - 1) + '…' : clean;
+}
 async function request(threadId: string, patch?: object): Promise<WorkMateBriefView> {
   const response = await fetch('/api/v2/threads/' + encodeURIComponent(threadId) + '/workmates/brief', patch ? {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch)
   } : undefined);
   const result = await response.json();
   if (!response.ok || result.error) throw new Error(result.error || '暂未保存，请重试');
+  if (patch && result.enabled === false && !('enabled' in patch)) throw new Error('协作卡已关闭');
   if (patch) window.dispatchEvent(new Event(refreshEvent));
   return result;
 }
@@ -24,9 +29,11 @@ export function workMateFlowText(flow: WorkMateFlowRecord, L: (zh: string, en: s
   return L('已送达', 'Delivered') + version;
 }
 
-export function WorkMateBriefBar({ threadId, conversations, onSource }: {
+export function WorkMateBriefBar({ threadId, conversations, hasCollaboration = false, onSource, onEnabledChange }: {
   threadId: string; conversations: Array<{ id: string; title: string }>;
+  hasCollaboration?: boolean;
   onSource: (threadId: string, messageId: string) => void;
+  onEnabledChange?: (enabled: boolean) => void;
 }) {
   const { L } = useI18n();
   const [view, setView] = useState<WorkMateBriefView | null>(null);
@@ -36,9 +43,11 @@ export function WorkMateBriefBar({ threadId, conversations, onSource }: {
   const generation = useRef(0);
   const load = useCallback(async () => {
     const n = ++generation.current;
-    try { const result = await request(threadId); if (generation.current === n) { setView(result); setError(''); } }
-    catch (e) { if (generation.current === n) setError((e as Error).message); }
-  }, [threadId]);
+    try {
+      const result = await request(threadId);
+      if (generation.current === n) { setView(result); setError(''); onEnabledChange?.(result.enabled !== false); }
+    } catch (e) { if (generation.current === n) setError((e as Error).message); }
+  }, [threadId, onEnabledChange]);
   useEffect(() => { setView(null); setEditing(''); setError(''); void load(); return () => { generation.current++; }; }, [load]);
   useEffect(() => { const changed = () => { void load(); }; window.addEventListener(refreshEvent, changed);
     return () => window.removeEventListener(refreshEvent, changed); }, [load]);
@@ -50,11 +59,15 @@ export function WorkMateBriefBar({ threadId, conversations, onSource }: {
     setBusy(true); setError('');
     const n = ++generation.current;
     try { const result = await request(threadId, { briefId: brief?.id, ...patch });
-      if (generation.current >= n) { setView(result); if (closeEditor) { setEditing(''); setDraft(''); } }
+      if (generation.current >= n) {
+        setView(result); onEnabledChange?.(result.enabled !== false);
+        if (closeEditor) { setEditing(''); setDraft(''); }
+      }
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
   if (view?.enabled === false && !error) return null;
+  if (!error && (!view || (!view.briefs.length && !hasCollaboration && !open && !editing))) return null;
   const labels = { constraints: L('约束', 'Constraints'), decisions: L('取舍', 'Decisions'), deliverables: L('产物', 'Deliverables'), finding: L('发现', 'Finding') };
   return <section className="workmate-brief" aria-label={L('共享协作卡', 'Shared brief')}>
     <button className="brief-toggle" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -77,7 +90,7 @@ export function WorkMateBriefBar({ threadId, conversations, onSource }: {
           <p>{brief.goal || L('尚未记录目标，可以正常开始协作。', 'No goal yet. You can start collaborating now.')}</p>
           {(Object.keys(labels).filter(key => key !== 'finding') as Array<'constraints' | 'decisions' | 'deliverables'>).map(field => <div key={field}>
             <div className="brief-heading"><strong>{labels[field]}</strong><button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" onClick={() => { setEditing(field); setDraft(''); }}>+ {L('添加', 'Add')}</button></div>
-            {brief[field].map(item => <div className="brief-item" key={item.id}><span>{item.text}</span>
+            {brief[field].map(item => <div className="brief-item" key={item.id}><span title={item.text}>{item.text}</span>
               {item.threadId && item.sourceMessageId && <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" onClick={() => onSource(item.threadId!, item.sourceMessageId!)}>{L('原文', 'Source')}</button>}
               <button type="button" className="dw-btn dw-btn-ghost dw-btn-icon" aria-label={L('撤销这条记录', 'Remove item')} onClick={() => void save({ removeItem: { field, id: item.id } })}><X size={12} /></button></div>)}
           </div>)}
@@ -94,10 +107,10 @@ export function WorkMateBriefBar({ threadId, conversations, onSource }: {
             {note.kind === 'conflict' && note.details.current != null && <p>{L('现有：', 'Current: ')}{typeof note.details.current === 'string' ? note.details.current : JSON.stringify(note.details.current)}<br />{L('补充：', 'Incoming: ')}{typeof note.details.incoming === 'string' ? note.details.incoming : JSON.stringify(note.details.incoming)}</p>}
             {note.stale && <span>{L('已有新变更，可继续采用，也可复核。', 'Changes since review. You can still accept or review again.')}
               <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" onClick={async () => { try {
-                const response = await fetch('/api/v2/threads/' + threadId + '/workmates/watch/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flowId: note.details.flowId }) });
+                const response = await fetch('/api/v2/threads/' + encodeURIComponent(threadId) + '/workmates/watch/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flowId: note.details.flowId }) });
                 const result = await response.json(); if (!response.ok) throw new Error(result.error); void load();
               } catch (e) { setError((e as Error).message); } }}>{L('复核', 'Review again')}</button></span>}
-            {note.kind === 'conflict' && <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" onClick={() => void save({ note: { summary: L('已核对不同看法', 'Different views reviewed') }, resolveNoteIds: [note.id] })}>{L('已核对', 'Reviewed')}</button>}
+            {note.kind === 'conflict' && <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" onClick={() => void save({ resolveNoteIds: [note.id] })}>{L('已核对', 'Reviewed')}</button>}
           </div>)}
         </>}
         {!brief && !editing && <button type="button" className="dw-btn dw-btn-outline dw-btn-sm" onClick={() => { setEditing('create'); setDraft(''); }}>{L('记录协作目标', 'Add a goal')}</button>}
@@ -117,13 +130,17 @@ export function WorkMateBriefBar({ threadId, conversations, onSource }: {
   </section>;
 }
 
-export function WorkMateRemember({ message }: { message: ThreadMessageRecord }) {
+export function WorkMateRemember({ message, enabled = true }: { message: ThreadMessageRecord; enabled?: boolean }) {
   const { L } = useI18n(); const [open, setOpen] = useState(false), [status, setStatus] = useState('');
-  const [busy, setBusy] = useState(false);
-  if (!message.body.trim() || message.turnStatus === 'running' || message.turnStatus === 'queued') return null;
-  return <div className="workmate-forward"><button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-expanded={open} title={L('记入协作卡', 'Save to brief')} aria-label={L('记入协作卡', 'Save to brief')} onClick={() => setOpen(!open)}><BookmarkPlus size={13} /></button>
-    {open && <div className="workmate-form brief-tabs">{[['constraints', L('约束', 'Constraint')], ['decisions', L('取舍', 'Decision')], ['deliverables', L('产物', 'Deliverable')], ['finding', L('发现', 'Finding')]].map(([key, label]) => <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" key={key} disabled={busy} onClick={async () => {
-      setBusy(true); try { await request(message.threadId, { sourceMessageId: message.id, ...(key === 'finding' ? { note: { summary: message.body } } : { [key]: [message.body] }) }); setStatus(L('已记入协作卡', 'Saved to brief')); setOpen(false); } catch (e) { setStatus((e as Error).message); } finally { setBusy(false); }
-    }}>{label}</button>)}</div>}{status && <small role="status">{status}</small>}
+  const [draft, setDraft] = useState(''), [busy, setBusy] = useState(false);
+  if (!enabled || !message.body.trim() || message.turnStatus === 'running' || message.turnStatus === 'queued') return null;
+  return <div className="workmate-forward"><button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" aria-expanded={open} title={L('记入协作卡', 'Save to brief')} aria-label={L('记入协作卡', 'Save to brief')} onClick={() => { if (!open) setDraft(summarizeBriefText(message.body)); setOpen(!open); setStatus(''); }}><BookmarkPlus size={13} /></button>
+    {open && <div className="workmate-form">
+      <textarea className="dw-input" rows={2} aria-label={L('摘要内容', 'Summary')} value={draft} onChange={e => setDraft(e.target.value)} />
+      <div className="brief-tabs">{[['constraints', L('约束', 'Constraint')], ['decisions', L('取舍', 'Decision')], ['deliverables', L('产物', 'Deliverable')], ['finding', L('发现', 'Finding')]].map(([key, label]) => <button type="button" className="dw-btn dw-btn-ghost dw-btn-sm" key={key} disabled={busy} onClick={async () => {
+        const text = (draft.trim() || summarizeBriefText(message.body)).slice(0, 600);
+        setBusy(true); try { await request(message.threadId, { sourceMessageId: message.id, ...(key === 'finding' ? { note: { summary: text } } : { [key]: [text] }) }); setStatus(L('已记入协作卡', 'Saved to brief')); setOpen(false); } catch (e) { setStatus((e as Error).message); } finally { setBusy(false); }
+      }}>{label}</button>)}</div>
+    </div>}{status && <small role="status">{status}</small>}
   </div>;
 }

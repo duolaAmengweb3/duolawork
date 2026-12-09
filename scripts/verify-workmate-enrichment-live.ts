@@ -74,6 +74,39 @@ try {
   fs.mkdirSync(path.join(evidence, 'two-mates-artifacts'), { recursive: true });
   for (const name of ['a.md', 'b.md']) fs.copyFileSync(path.join(multi.workspace, name), path.join(evidence, 'two-mates-artifacts', name));
   cases.push({ name: 'two-mates-reverse-roles-and-change', passed: true, initialReview: changed.body.slice(0, 1500), review: finalReview.body.slice(0, 1500), artifactsIncludeEvidence: true, assignments: app.workmates.briefView(multi.main.id).briefs[0].assignments }); console.log('real multi-mate passed');
+
+  // Real workmate_watch(review: true) + Chinese untracked deliverable + soft-stale re-review loop.
+  const watched = make('watched-review');
+  const reviewer = app.workmates.create(watched.main.id, { title: '独立验收', memberId: member.id }).thread;
+  app.workmates.briefs.update(watched.main.id, { goal: '验收中文清单并在改动后复核', constraints: ['保留检查清单.md'] });
+  const deliverableMsg = await send(watched.main.id, '在当前工作目录写一个 检查清单.md，包含一行“初版清单：已校验”，写好后简短回复路径，不要改其他目录。');
+  assert.ok(fs.existsSync(path.join(watched.workspace, '检查清单.md')));
+  app.workmates.watch({ observerThreadId: reviewer.id, targetMessageId: deliverableMsg.id, review: true, instructions: '只读核对 检查清单.md 内容与 Git 状态。' });
+  const waitUntil = async (fn: () => void, ms = 120_000) => {
+    const start = Date.now(); let last: unknown;
+    while (Date.now() - start < ms) { try { fn(); return; } catch (e) { last = e; await delay(400); } }
+    throw last;
+  };
+  await waitUntil(() => {
+    const notes = app.workmates.briefView(watched.main.id).notes;
+    assert.ok(notes.some(n => n.kind === 'review'));
+  });
+  const reviewerPrompts = app.threads.listMessages(reviewer.id).filter(m => m.authorKind === 'user').map(m => m.body).join('\n');
+  assert.equal(reviewerPrompts.includes('[review_snapshot]'), false);
+  const firstReview = app.workmates.briefView(watched.main.id).notes.find(n => n.kind === 'review')!;
+  assert.equal(firstReview.stale, false);
+  await delay(760);
+  fs.writeFileSync(path.join(watched.workspace, '检查清单.md'), '修改版清单：新增一条人工修订\n');
+  const staleReview = app.workmates.briefView(watched.main.id).notes.find(n => n.id === firstReview.id)!;
+  assert.equal(staleReview.stale, true);
+  app.workmates.reviewAgain(watched.main.id, String(staleReview.details.flowId));
+  await waitUntil(() => {
+    const reviews = app.workmates.briefView(watched.main.id).notes.filter(n => n.kind === 'review');
+    assert.ok(reviews.length >= 2);
+  });
+  cases.push({ name: 'real-watch-chinese-stale-rereview', passed: true, firstReviewStaleAfterEdit: staleReview.stale, reviewCount: app.workmates.briefView(watched.main.id).notes.filter(n => n.kind === 'review').length });
+  console.log('real watch stale re-review passed');
+
   report.passed = true;
 } catch (e) { report.passed = false; report.error = (e as Error).message; throw e; }
 finally {

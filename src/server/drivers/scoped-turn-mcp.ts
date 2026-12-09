@@ -1,4 +1,4 @@
-import {THREAD_ORCHESTRATION_NAMES,THREAD_READ_NAMES} from '../thread-tools.js';
+import {THREAD_ORCHESTRATION_NAMES,isReadOnlyDynamicTool} from '../thread-tools.js';
 import {DEBUG_TOOL_NAMES} from '../debug-tools.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
@@ -144,7 +144,7 @@ export class ScopedTurnMcp {
       if (msg.method === 'ping') return { ...base, result: {} };
       if (msg.method === 'tools/list') return { ...base, result: {
         tools: [...route.tools].map(([name, tool]) => ({ name, description: tool.description, inputSchema: tool.inputSchema,
-          ...(name === 'submit_plan' || THREAD_READ_NAMES.has(name) ? {annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}} : {}) }))
+          ...(isReadOnlyDynamicTool(name) ? {annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}} : {}) }))
       } };
       if (msg.method !== 'tools/call') return { ...base, error: { code: -32601, message: 'Method not found' } };
       const tool = route.tools.get(msg.params?.name);

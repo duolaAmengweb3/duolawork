@@ -45,8 +45,24 @@ test('AC11: shared brief is usable at 1440/390/320px, retains IME draft, editor 
     await page.getByRole('button', { name: '记入协作卡', exact: true }).last().scrollIntoViewIfNeeded();
     await page.locator('.chat-message').last().locator('header').hover();
     await page.getByRole('button', { name: '记入协作卡', exact: true }).last().click({ timeout: 5000 });
+    const summaryDraft = await page.locator('.message-header-actions .workmate-form textarea').inputValue();
+    assert.ok(summaryDraft.length > 0 && summaryDraft.length <= 280);
     await page.locator('.message-header-actions .workmate-form').getByRole('button', { name: '约束', exact: true }).click();
     await page.getByText('已记入协作卡', { exact: true }).waitFor();
+    const savedBrief = app.workmates.briefView(main.id).briefs[0];
+    assert.ok(savedBrief.constraints.at(-1)!.text.length <= 280);
+
+    // Toggle enrichment off hides both the card bar and message remember button cleanly, then restores.
+    await page.evaluate(id => fetch('/api/v2/threads/' + id + '/workmates/brief', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false })
+    }), main.id);
+    await page.locator('.workmate-brief').waitFor({ state: 'hidden' });
+    assert.equal(await page.getByRole('button', { name: '记入协作卡', exact: true }).count(), 0);
+    await page.evaluate(id => fetch('/api/v2/threads/' + id + '/workmates/brief', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true })
+    }), main.id);
+    await card.waitFor({ state: 'visible' });
+
     for (const locale of ['zh', 'en']) for (const theme of ['light', 'dark']) for (const width of [1440, 390, 320]) {
       await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
       await page.evaluate(({ theme, locale }) => { localStorage.setItem('dw2-theme', theme); localStorage.setItem('dw_locale', locale); window.dispatchEvent(new StorageEvent('storage', { key: 'dw_locale', newValue: locale })); document.documentElement.classList.toggle('dark', theme === 'dark'); }, { theme, locale });
@@ -56,6 +72,15 @@ test('AC11: shared brief is usable at 1440/390/320px, retains IME draft, editor 
       await page.screenshot({ path: path.join(dir, `brief-${locale}-${theme}-${width}.png`) });
       results.push({ locale, theme, width, overflow: false });
     }
+
+    // Solo thread with no active collaboration or brief hides the brief bar completely.
+    const solo = app.threads.createThread({ title: '纯单会话', activeOwnerMemberId: 'm' });
+    app.workmates.create(solo.id, { isDefault: true });
+    await page.goto(url + '/?thread=' + solo.id);
+    await page.locator('.chat-composer').waitFor();
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('.workmate-brief').count(), 0);
+
     assert.deepEqual(errors, []);
     fs.writeFileSync(path.join(dir, 'ui-report.json'), JSON.stringify({ passed: true, draftRetained: true, imeSelectionRetained: true, readingPositionRetained: true, errors, viewports: results }, null, 2));
   } catch (error) { const pages = browser.contexts().flatMap(c => c.pages());

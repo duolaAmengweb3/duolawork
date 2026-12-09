@@ -1,6 +1,6 @@
 # WorkMate 轻量做厚版实施与验收
 
-日期：2026-12-09。候选版本：4.3.5，Android versionCode 50。依据：[轻量定稿](duolawork-workmate-bidirectional-spec.md)。
+日期：2026-12-09。候选版本：4.3.6（修复 v4.3.5 审计发现的 4 个 P1 与 3 个 P2），Android versionCode 51。依据：[轻量定稿](duolawork-workmate-bidirectional-spec.md)。
 
 ## 已实现的结果
 
@@ -34,3 +34,9 @@ AC-12 使用真实 Codex app-server 与本机 Gemini ACP、独立临时数据库
 `POST /api/v2/threads/:threadId/workmates/brief` 支持 `{"enabled":false}`，关闭卡 UI、注入与增强投递，回到原协作路径；`{"enabled":true}` 恢复。开关不删除协作卡、历史消息或任务。旧代码可忽略新增两表与三可空列，不需要回滚或重写业务数据库。
 
 发布使用现有打包、空闲激活与移动更新流程；实际版本、构建指纹、激活结果、文件完整性与受保护配置哈希单独记录，不以本地源码或构建通过代替上线证明。
+
+## v4.3.6 审计修复与复验
+
+- **P1 修复**：禁止向运行中的只读观察/巡检回合 `steer` 写任务或协作卡同步，改回正常排队待观察结束执行；原生 `steer` 写入气泡仅保留用户干净正文，不暴露内部 `[共享协作卡]` JSON；Gemini（`acp-stdio`）与 Claude（`claude-cli`）只读观察回合放行 `workmate_context` / `workmate_file_read` / `workmate_material_read` 且不扩大写权限（`app.ts` 对 `toolPolicy === 'none'` 拦截写工具）；“记入协作卡”默认预填可编辑摘要（≤ 280 字，提交上限 600 字）并在卡片内 4 行截断，防止单条长文撑爆界面与 4 KiB 注入预算；同步修复非本人消息下方协作弹窗往左侧溢出问题。
+- **P2 修复**：无协作卡且未启用多 Mate/监控的纯单会话彻底隐藏协作卡栏并保持原单行悬浮 HUD；`enabled: false` 关闭后同步隐藏消息级“记入协作卡”按钮；无实质变更的 `briefs.update()` 不触发 `syncActiveBrief` 假插话；冲突“已核对”不再生成残留发现记录也不递增版本号；`POST /workmates/notes` 支持 `kind: 'review'` 并安全过滤异常数组项；`workMateEvidence()` 启用 `core.quotepath=false` 与 `-z` 正确追踪中文文件名并兼容无首次提交的空仓库；观察回合消除重复卡注入及正文内 `[review_snapshot]` 机器行。
+- **真实复验**：除既有 3 个隔离真实样例外，在 `scripts/verify-workmate-enrichment-live.ts` 新增真实 `acp-stdio` 的 `workmate_watch(review: true)` + 中文文件 `检查清单.md` 修改后标黄与 `reviewAgain` 二次复核闭环并实测通过。

@@ -209,7 +209,9 @@ export class ThreadEngine {
   public actionHandler?: StructuredActionHandler;
   public workMateContext?: (threadId: string, briefId?: string) => string;
   private readonly activeWorkMateBriefs = new Map<string, string | null>();
+  private readonly activeReadOnlyTurns = new Set<string>();
   public workMateBriefFor(messageId: string) { return this.activeWorkMateBriefs.get(messageId); }
+  public isReadOnlyTurn(messageId: string) { return this.activeReadOnlyTurns.has(messageId); }
   public workMateConfirmContext?: (threadId: string, context: string) => void;
   public workMateWorkspace?: (threadId: string) => Pick<ThreadRecord, 'workspacePath' | 'workspaceNodeId'> | undefined;
 
@@ -991,7 +993,7 @@ export class ThreadEngine {
     return row ? mapMessageRow(row) : null;
   }
 
-  public async steerActiveTurn(message: ThreadMessageRecord, body: string, key: string, recordMessage = true) {
+  public async steerActiveTurn(message: ThreadMessageRecord, body: string, key: string, recordMessage: boolean | string = true) {
     const attempt = message.attemptId ? this.registry.getAttempt(message.attemptId) : null;
     const member = attempt && this.db.getMember(attempt.memberId);
     if (!attempt || !member) return 'queued';
@@ -1001,13 +1003,14 @@ export class ThreadEngine {
     if (!driver.steerTurn) return 'stop_and_send';
     const result = await driver.steerTurn(member, attempt, body, key);
     if (result === 'steered' && recordMessage) {
+      const storedBody = typeof recordMessage === 'string' ? recordMessage : body;
       const now = new Date().toISOString();
       const id = 'msg_' + randomUUID();
       this.db.sqlite.prepare(`
         INSERT INTO v2_thread_messages(id, thread_id, seq, author_kind, author_id, target_member_id, body,
           client_request_id, paired_message_id, created_at, updated_at)
         VALUES (?, ?, ?, 'user', 'owner', ?, ?, ?, ?, ?, ?)
-      `).run(id, message.threadId, this.nextMessageSeq(message.threadId), attempt.memberId, body,
+      `).run(id, message.threadId, this.nextMessageSeq(message.threadId), attempt.memberId, storedBody,
         'queue:' + key, message.id, now, now);
       this.emit({ type: 'thread.message', threadId: message.threadId, payload: this.getMessage(id) });
     }
@@ -1474,6 +1477,7 @@ export class ThreadEngine {
         workmates: !revising ? (() => { try { return this.workMateContext?.(thread.id, input.workMateBriefId) ?? ''; } catch { return ''; } })() : ''
       };
       try { if (this.activeWorkMateBriefs.size > 256) this.activeWorkMateBriefs.delete(this.activeWorkMateBriefs.keys().next().value!); this.activeWorkMateBriefs.set(placeholderAgentMsg.id, JSON.parse(stateBlocks.workmates || '{}').briefContext?.delivered?.briefId ?? null); } catch { /* Optional context. */ }
+      if (observing || readOnly) this.activeReadOnlyTurns.add(placeholderAgentMsg.id);
       const stateSignatures = {
         members: createHash('sha256').update(stateBlocks.members).digest('hex'),
         space: createHash('sha256').update(stateBlocks.space).digest('hex'),
@@ -2002,6 +2006,7 @@ export class ThreadEngine {
       }
       throw err;
     } finally {
+      this.activeReadOnlyTurns.delete(placeholderAgentMsg.id);
       this.activeWorkMateBriefs.delete(placeholderAgentMsg.id);
       if (live && this.liveTurns.get(placeholderAgentMsg.id) === live) this.liveTurns.delete(placeholderAgentMsg.id);
       if (claims) this.sandbox.revokeToken(claims.token);

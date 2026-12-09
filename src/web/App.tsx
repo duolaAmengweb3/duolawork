@@ -523,6 +523,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mateInbox, setMateInbox] = useState<{ threadId: string; flows: WorkMateFlowRecord[] } | null>(null);
   const [familyWatches, setFamilyWatches] = useState<WorkMateWatchRecord[]>([]);
+  const [briefEnrichmentEnabled, setBriefEnrichmentEnabled] = useState(true);
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
   const [newTaskThreadId, setNewTaskThreadId] = useState('');
   const taskDispatchRequest = useRef<{ signature: string; id: string } | null>(null);
@@ -553,6 +554,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const mainThreadId = activeMate?.mainThreadId ?? activeThreadId;
   const mainThread = threads.find(thread => thread.id === mainThreadId);
   const familyMates = sidebarMates.filter(mate => mate.mainThreadId === mainThreadId);
+  const hasActiveCollaboration = activeThreadId !== mainThreadId || familyMates.length > 1 || familyMates.some(item => !item.isDefault) || familyWatches.length > 0;
   const spaceThreadId = (viewMode === 'task' ? taskDetail?.task.mainThreadId ?? taskDetail?.task.sourceThreadId : mainThreadId) || '';
   const requestedSpaceThread = useRef(spaceThreadId);
   useLayoutEffect(() => {
@@ -1501,7 +1503,9 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         }
         if (parsed.type === 'workmate.list_updated' || parsed.type === 'workmate.updated') {
           void cur.loadBootstrap(true);
-          window.dispatchEvent(new Event('workmate-brief-changed'));
+          if (!parsed.threadId || parsed.threadId === cur.spaceThreadId || parsed.threadId === cur.activeThreadId) {
+            window.dispatchEvent(new Event('workmate-brief-changed'));
+          }
         }
         if (parsed.type?.startsWith('workmate.') || parsed.type?.startsWith('thread.') || parsed.type?.startsWith('task.')) {
           window.dispatchEvent(new CustomEvent('duolawork:mate', { detail: { type: parsed.type, threadId: parsed.threadId } }));
@@ -4279,6 +4283,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
 
               <section className="conversation-column">
                 {!isPendingThreadId(activeThread.id) && <WorkMateBriefBar key={activeThread.id} threadId={activeThread.id}
+                  hasCollaboration={hasActiveCollaboration}
+                  onEnabledChange={setBriefEnrichmentEnabled}
                   conversations={[{ id: mainThreadId, title: L('主会话', 'Main conversation') }, ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))]}
                   onSource={(id, messageId) => {
                     if (id !== activeThread.id) { pendingScrollMsgRef.current = { threadId: id, messageId }; handleSelectExistingThread(id, mainThreadId); }
@@ -4811,7 +4817,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                 {m.completionState && <span role="status" className="text-muted-foreground">{m.completionState === 'needs_user'
                                   ? L('等你处理', 'Needs your input') : L('尚未完成', 'Not finished')}</span>}
                                 <div className="message-header-actions">
-                                  <WorkMateRemember message={m} />
+                                  {!isPendingThreadId(activeThread.id) && <WorkMateRemember message={m} enabled={briefEnrichmentEnabled} />}
                                   <WorkMateForward message={m} targets={[
                                     { id: mainThreadId, title: L('主会话', 'Main conversation') },
                                     ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))

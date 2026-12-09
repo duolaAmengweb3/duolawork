@@ -16,13 +16,17 @@ export function workMateEvidence(root: string | null): WorkMateEvidence {
   const previous = cache.get(root);
   if (previous && Date.now() - previous.at < 750) return previous.value;
   const started = Date.now();
-  const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+  const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args], {
     cwd: root, encoding: 'utf8', timeout: Math.max(20, 350 - (Date.now() - started)), maxBuffer: 512 * 1024,
     stdio: ['ignore', 'pipe', 'ignore'] });
   try {
+    let head = '';
+    try { head = git('rev-parse', '--verify', 'HEAD').trim(); } catch { head = ''; }
     const status = git('status', '--porcelain=v1', '--untracked-files=all');
-    const names = git('diff', '--name-only', '-z', 'HEAD').split('\0').filter(Boolean);
-    const untracked = status.split('\n').filter(line => line.startsWith('?? ')).map(line => line.slice(3));
+    const untracked = git('status', '--porcelain=v1', '-z', '--untracked-files=all')
+      .split('\0').filter(line => line.startsWith('?? ')).map(line => line.slice(3));
+    const names = (head ? git('diff', '--name-only', '-z', 'HEAD') : git('diff', '--cached', '--name-only', '-z'))
+      .split('\0').filter(Boolean);
     const safeNames = [...new Set([...names, ...untracked])].filter(name => !secretPath.test(name) && !name.endsWith('/'));
     const files: WorkMateEvidence['files'] = [];
     for (const name of safeNames.slice(0, 1000)) {
@@ -35,13 +39,14 @@ export function workMateEvidence(root: string | null): WorkMateEvidence {
           ...(files.length < 30 && stat.size <= 512 * 1024 && Date.now() - started < 300 ? { sha256: createHash('sha256').update(fs.readFileSync(target)).digest('hex') } : {}) });
       } catch { files.push({ path: name }); }
     }
-    const diffStat = git('diff', '--no-ext-diff', '--no-textconv', '--stat', 'HEAD');
+    const diffStat = head ? git('diff', '--no-ext-diff', '--no-textconv', '--stat', 'HEAD')
+      : git('diff', '--no-ext-diff', '--no-textconv', '--stat', '--cached');
     let excerpt = '';
     if (safeNames.length && Date.now() - started < 300) {
-      try { excerpt = git('diff', '--no-ext-diff', '--no-textconv', '--unified=2', 'HEAD', '--', ...safeNames.slice(0, 5)); } catch { /* Optional excerpt. */ }
+      try { excerpt = head ? git('diff', '--no-ext-diff', '--no-textconv', '--unified=2', 'HEAD', '--', ...safeNames.slice(0, 5))
+        : git('diff', '--no-ext-diff', '--no-textconv', '--unified=2', '--cached', '--', ...safeNames.slice(0, 5)); } catch { /* Optional excerpt. */ }
     }
-    const head = git('rev-parse', 'HEAD').trim();
-    const digest = createHash('sha256').update(JSON.stringify([head, status, diffStat, files])).digest('hex');
+    const digest = createHash('sha256').update(JSON.stringify([head || 'UNBORN', status, diffStat, files])).digest('hex');
     const value = { available: true, status: redactSecrets(status).slice(0, 4000), diffStat: redactSecrets(diffStat).slice(0, 4000),
       excerpt: redactSecrets(excerpt).slice(0, 5000), files: files.slice(0, 30), digest, truncated: safeNames.length > 30 || excerpt.length > 5000 || status.length > 4000 };
     cache.set(root, { at: Date.now(), value });

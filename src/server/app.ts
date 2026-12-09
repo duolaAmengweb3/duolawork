@@ -851,6 +851,9 @@ export class DuolaWorkApp {
     }
     if (toolName.startsWith('workmate_')) {
       if (claims.principalKind !== 'thread_owner') throw new SandboxForbiddenError('forbidden_workmate', '仅会话负责人可控制 Mate');
+      if (claims.toolPolicy === 'none' && ['workmate_brief_update', 'workmate_send', 'workmate_watch', 'workmate_checkpoint', 'workmate_file_write'].includes(toolName)) {
+        throw new SandboxForbiddenError('forbidden_workmate_readonly', '只读回合不可修改协作卡或派发任务');
+      }
       if (toolName === 'workmate_context') return this.workmates.familyHistory(claims.threadId, String(args.threadId || ''),
         typeof args.fromSeq === 'number' && Number.isSafeInteger(args.fromSeq) ? args.fromSeq : undefined,
         typeof args.toSeq === 'number' && Number.isSafeInteger(args.toSeq) ? args.toSeq : undefined,

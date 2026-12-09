@@ -1,5 +1,5 @@
 import {workspaceGuidance} from '../workspace-guidance.js';
-import {THREAD_READ_NAMES} from '../thread-tools.js';
+import {isReadOnlyDynamicTool} from '../thread-tools.js';
 import { runWithChatImages, type ChatImageDelivery } from './chat-image-delivery.js';
 import { ScopedTurnMcp } from './scoped-turn-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -529,7 +529,7 @@ export class DriverRegistry {
       const effectiveMcpServers = [...input.mcpServers ?? []];
       const dynamicTools = input.toolPolicy === 'none'
         ? input.dynamicTools?.filter(tool => !tool.name.startsWith('duolabase:')) : input.dynamicTools;
-      if (input.onToolCall && (!input.readOnly || dynamicTools?.some(tool=>tool.name==='submit_plan'||THREAD_READ_NAMES.has(tool.name))) && !input.workspaceOnly &&
+      if (input.onToolCall && (!input.readOnly || dynamicTools?.some(tool => isReadOnlyDynamicTool(tool.name))) && !input.workspaceOnly &&
           (driver.kind === 'acp-stdio' || driver.kind === 'claude-cli')) {
         const scoped = await this.turnMcp.prepare({ attemptId, memberId: input.member.id,
           scopeKey: input.scopeKey, cwd: input.cwd, tools: dynamicTools });

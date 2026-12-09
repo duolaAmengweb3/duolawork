@@ -1,4 +1,4 @@
-import {THREAD_READ_NAMES,THREAD_ORCHESTRATION_NAMES} from '../thread-tools.js';
+import {isReadOnlyDynamicTool,THREAD_ORCHESTRATION_NAMES} from '../thread-tools.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -338,7 +338,7 @@ export class AcpStdioDriver implements AgentDriver {
       input.member, input.cwd, input.readOnly, input.workspaceOnly, input.permissionMode
     );
     const mcpServers = buildAcpMcpServers(input.workspaceOnly ? [] : input.readOnly
-      ? input.dynamicTools?.some(tool=>tool.name==='submit_plan'||THREAD_READ_NAMES.has(tool.name)) ? input.mcpServers?.filter(server=>server.name==='duolawork-space') : []
+      ? input.dynamicTools?.some(tool => isReadOnlyDynamicTool(tool.name)) ? input.mcpServers?.filter(server=>server.name==='duolawork-space') : []
       : input.mcpServers);
     const mcpKey = JSON.stringify(mcpServers);
     let warning: string | undefined;
@@ -512,9 +512,9 @@ export class AcpStdioDriver implements AgentDriver {
         throw new Error('巡检回合仅允许读取已提供的产物');
       }
       const cancelled = { outcome: { outcome: 'cancelled' } };
-      const planOnly=input.readOnly && input.dynamicTools?.some(tool=>tool.name==='submit_plan'||THREAD_READ_NAMES.has(tool.name)) &&
+      const planOnly=input.readOnly && input.dynamicTools?.some(tool=>isReadOnlyDynamicTool(tool.name)) &&
         (!params.sessionId||params.sessionId===sessionId) &&
-        Boolean(input.dynamicTools?.some(tool=>(tool.name==='submit_plan'||THREAD_READ_NAMES.has(tool.name))&&new RegExp('^(?:Run\\s+)?mcp(?:__|_)duolawork[-_]space(?:__|_)'+tool.name+'$','i').test(String(params.toolCall?.title??'')))) &&
+        Boolean(input.dynamicTools?.some(tool=>isReadOnlyDynamicTool(tool.name)&&new RegExp('^(?:Run\\s+)?mcp(?:__|_)duolawork[-_]space(?:__|_)'+tool.name+'$','i').test(String(params.toolCall?.title??'')))) &&
         !params.toolCall?.locations?.length && !['edit','delete','move','execute'].includes(params.toolCall?.kind);
       if(planOnly){
         const option=(params.options??[]).find((option:any)=>option.kind==='allow_once');

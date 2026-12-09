@@ -341,6 +341,7 @@ export class WorkMateEngine {
   public send(input: {
     sourceThreadId: string; targetThreadId: string; eventId: string; body: string; mode?: WorkMateFlowMode;
     kind?: WorkMateFlowRecord['kind']; watchId?: string; memberId?: string; mateInput?: boolean; preferSteer?: boolean; briefId?: string;
+    reviewSnapshot?: Record<string, unknown> | null;
   }) {
     this.assertFamily(input.sourceThreadId, input.targetThreadId);
     if (input.sourceThreadId === input.targetThreadId && input.kind !== 'task' && (!input.mateInput || !this.membership(input.sourceThreadId))) {
@@ -363,6 +364,7 @@ export class WorkMateEngine {
         brief?.id ?? null, brief?.version ?? null,
         this.optional(() => this.briefs.enabled, false) && input.preferSteer !== false && kind === 'message' && mode === 'queue' ? 0 : null);
       if (inserted.changes && member) this.db.sqlite.prepare('INSERT INTO v2_workmate_flow_members VALUES (?, ?)').run(id, member.id);
+      if (inserted.changes && input.reviewSnapshot) this.db.setSetting('workmate.flow.snapshot.' + id, input.reviewSnapshot);
       return this.db.sqlite.prepare('SELECT * FROM v2_workmate_flows WHERE source_thread_id = ? AND event_id = ?')
         .get(input.sourceThreadId, input.eventId) as unknown as FlowRow;
     });
@@ -541,9 +543,12 @@ export class WorkMateEngine {
     const target = this.target(watch.target_message_id, watch.target_run_id);
     if (!target) throw new Error('原交付不存在，可在对话中直接发起复核');
     const observer = this.threads.getThread(watch.observer_thread_id);
+    const briefId = flow.brief_id ?? this.watchBriefId(watch);
+    const snapshot = this.snapshot(target, briefId);
     return this.send({ sourceThreadId: target.threadId, targetThreadId: watch.observer_thread_id, kind: 'review',
-      eventId: `${watch.id}:rereview:${randomUUID()}`, watchId: watch.id, briefId: flow.brief_id ?? this.watchBriefId(watch),
-      body: this.watchBody(watch, this.snapshot(target, flow.brief_id ?? this.watchBriefId(watch)), true, observer ? this.db.getMember(observer.activeOwnerMemberId) : null) });
+      eventId: `${watch.id}:rereview:${randomUUID()}`, watchId: watch.id, briefId,
+      body: this.watchBody(watch, snapshot, true, observer ? this.db.getMember(observer.activeOwnerMemberId) : null),
+      reviewSnapshot: this.reviewSnapshotPayload(watch, snapshot) });
   }
 
   private bindPendingWatches(now: number) {
@@ -619,7 +624,7 @@ export class WorkMateEngine {
     if (!this.optional(() => this.briefs.enabled, false)) return;
     await Promise.allSettled(this.familyThreadIds(sourceId).filter(id => id !== sourceId).map(async id => {
       const active = this.threads.listMessages(id).findLast(message => message.turnStatus === 'running');
-      if (!active || this.threads.workMateBriefFor(active.id) !== briefId) return;
+      if (!active || this.threads.isReadOnlyTurn(active.id) || this.threads.workMateBriefFor(active.id) !== briefId) return;
       const context = this.optional(() => this.briefs.context(id, 4096, briefId), '');
       if (context) await this.threads.steerActiveTurn(active, '[共享协作卡有新变化，继续当前工作并参考新要求]\n' + context,
         `brief:${briefId}:${this.briefs.selected(id, briefId)?.version}:${active.id}`, false);
@@ -823,7 +828,17 @@ export class WorkMateEngine {
     return { target, files, items, revision, git, brief, evidenceDigest };
   }
 
-  private watchBody(watch: WatchRow, snapshot: ReturnType<WorkMateEngine['snapshot']>, review: boolean, observer: MemberRecord | null) {
+  private reviewSnapshotPayload(watch: WatchRow, snapshot: ReturnType<WorkMateEngine['snapshot']>) {
+    if (!snapshot.brief) return null;
+    return {
+      briefId: snapshot.brief.id, briefVersion: snapshot.brief.version,
+      basisDigest: briefDigest(snapshot.brief), evidenceDigest: snapshot.evidenceDigest,
+      targetMessageId: watch.target_message_id, targetRunId: watch.target_run_id,
+      snapshotDigest: snapshot.revision, evidenceAvailable: snapshot.git?.available ?? false
+    };
+  }
+
+  private watchBody(watch: WatchRow, snapshot: ReturnType<WorkMateEngine['snapshot']>, review: boolean, observer: MemberRecord | null, includeBrief = false) {
     const root = this.workspacePath(snapshot.target.threadId);
     const remote = observer?.driverKind === 'remote-bridge';
     const mentioned = [snapshot.target.request, snapshot.target.body, watch.instructions].join('\n').toLowerCase();
@@ -859,11 +874,8 @@ export class WorkMateEngine {
       authorized ? '请在验收结论后附上 <duolawork_verdict>{"verdict":"accepted 或 changes_requested","findings":"具体问题与修订要求"}</duolawork_verdict>。只有能指出交付不满足已约定标准的实际证据时，才使用 changes_requested。' : '',
       '用户要求：' + (watch.instructions || '按本次执行的目标和交付要求核对。'),
       '执行标识：' + snapshot.target.id,
-      snapshot.brief ? '[共享协作卡]\n' + this.optional(() => this.briefs.context(snapshot.target.threadId, 4096, snapshot.brief!.id), '') : '',
+      includeBrief && snapshot.brief ? '[共享协作卡]\n' + this.optional(() => this.briefs.context(snapshot.target.threadId, 4096, snapshot.brief!.id), '') : '',
       snapshot.git ? '[工作区 Git 只读摘要]\n' + JSON.stringify(snapshot.git) : '',
-      snapshot.brief && review ? '[review_snapshot] ' + JSON.stringify({ briefId: snapshot.brief.id, briefVersion: snapshot.brief.version,
-        basisDigest: briefDigest(snapshot.brief), evidenceDigest: snapshot.evidenceDigest, targetMessageId: watch.target_message_id, targetRunId: watch.target_run_id,
-        snapshotDigest: snapshot.revision, evidenceAvailable: snapshot.git?.available ?? false }) : '',
       '原始目标：' + snapshot.target.request.slice(-5000),
       '执行输出：' + snapshot.target.body.slice(-7000),
       '可见文件：' + JSON.stringify(files).slice(0, 29_000),
@@ -915,7 +927,7 @@ export class WorkMateEngine {
       const owner = this.threads.getThread(target.threadId);
       const member = owner && this.db.getMember(owner.activeOwnerMemberId);
       const evidence = member?.driverKind === 'remote-bridge'
-        ? this.watchBody(watch, this.snapshot(target, this.watchBriefId(watch)), false, member) : '';
+        ? this.watchBody(watch, this.snapshot(target, this.watchBriefId(watch)), false, member, true) : '';
       this.db.inTransaction(() => {
         const revision = this.send({ sourceThreadId: watch.observer_thread_id, targetThreadId: target.threadId,
           memberId: member?.id,
@@ -966,7 +978,7 @@ export class WorkMateEngine {
           sourceThreadId: target.threadId, targetThreadId: watch.observer_thread_id,
           eventId: review ? watch.id + ':review' : watch.id + ':check:' + String(watch.next_check_at),
           kind: review ? 'review' : 'check', watchId: watch.id, memberId: observer?.id, briefId: this.watchBriefId(watch),
-          body
+          body, reviewSnapshot: review ? this.reviewSnapshotPayload(watch, snapshot) : undefined
         });
       }
     });
@@ -1012,13 +1024,13 @@ export class WorkMateEngine {
     }
     const active = this.threads.listMessages(target.id).findLast(message => message.id !== prior?.id && runnable(message.turnStatus));
     if (active) {
-      if (row.used_steer === 0 && this.optional(() => this.briefs.enabled, false) && row.kind === 'message' && row.mode === 'queue' &&
+      if (row.used_steer === 0 && !this.threads.isReadOnlyTurn(active.id) && this.optional(() => this.briefs.enabled, false) && row.kind === 'message' && row.mode === 'queue' &&
         (!assigned?.member_id || active.authorId === assigned.member_id)) {
         const activeBriefId = this.threads.workMateBriefFor(active.id);
         const selected = this.optional(() => this.briefs.selected(target.id, activeBriefId ?? undefined), null);
         if (!row.brief_id || !selected || selected.id === row.brief_id) {
           const extra = this.optional(() => row.brief_id ? this.briefs.context(target.id, 4096, row.brief_id!) : '', '');
-          const result = await this.threads.steerActiveTurn(active, row.body + (extra ? '\n\n[共享协作卡]\n' + extra : ''), key)
+          const result = await this.threads.steerActiveTurn(active, row.body + (extra ? '\n\n[共享协作卡]\n' + extra : ''), key, row.body)
             .catch(() => 'delivery_unconfirmed' as const);
           if (result === 'steered' || result === 'delivery_unconfirmed' || result === 'stop_unconfirmed') {
             if (row.brief_id && !selected) this.optional(() => this.briefs.bind(target.id, row.brief_id!), undefined);
@@ -1074,10 +1086,17 @@ export class WorkMateEngine {
   private recordReview(row: FlowRow, message: { id: string; body: string }) {
     if (row.kind !== 'review') return;
     this.optional(() => {
-      const line = row.body.split('\n').find(line => line.startsWith('[review_snapshot] '));
-      if (!line) return;
-      const snapshot = JSON.parse(line.slice('[review_snapshot] '.length));
-      this.briefs.recordReview(row.target_thread_id, snapshot.briefId, message.body.slice(0, 1200), snapshot.snapshotDigest,
+      const settingsKey = 'workmate.flow.snapshot.' + row.id;
+      let snapshot = this.db.getSetting<Record<string, any> | null>(settingsKey, null);
+      if (snapshot) {
+        this.db.sqlite.prepare('DELETE FROM v2_settings WHERE key = ?').run(settingsKey);
+      } else {
+        const line = row.body.split('\n').find(line => line.startsWith('[review_snapshot] '));
+        if (!line) return;
+        snapshot = JSON.parse(line.slice('[review_snapshot] '.length));
+      }
+      if (!snapshot) return;
+      this.briefs.recordReview(row.target_thread_id, snapshot.briefId ?? null, message.body.slice(0, 1200), snapshot.snapshotDigest ?? '',
         { ...snapshot, flowId: row.id, reviewMessageId: message.id });
     }, undefined);
   }

@@ -51,6 +51,11 @@ const definitions: [string, string, Record<string, unknown>, string[]?][] = [
 export const THREAD_READ_NAMES = new Set([
   'orchestrator_capabilities', 'task_status', 'thread_list', 'thread_search', 'thread_read', 'submit_output', 'thread_todo_list'
 ]);
+export const WORKMATE_READ_NAMES = new Set([
+  'workmate_file_read', 'workmate_material_read', 'workmate_context'
+]);
+export const isReadOnlyDynamicTool = (name: string) =>
+  name === 'submit_plan' || THREAD_READ_NAMES.has(name) || WORKMATE_READ_NAMES.has(name);
 export const THREAD_ORCHESTRATION_NAMES = new Set(definitions.map(([name]) => name));
 export const THREAD_ORCHESTRATION_TOOLS: DynamicToolDefinition[] = definitions.map(([name, description, properties, required]) => ({
   name,
