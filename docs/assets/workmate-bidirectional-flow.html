@@ -2,55 +2,68 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>主会话与 Mate 双向协作示意</title>
+<title>主会话与 Mate 轻量双向协作示意</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:var(--foreground);font:14px/1.6 var(--font-sans,system-ui)}button{font:inherit;cursor:pointer;color:inherit}main{width:100%}.caption{font-size:12px;color:var(--muted-foreground);margin:0 0 12px}.controls{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}.controls button,.next{border:1px solid var(--border);border-radius:var(--radius,10px);background:var(--card);padding:7px 12px}.controls button[aria-pressed=true]{color:var(--primary);border-color:var(--primary);background:color-mix(in srgb,var(--primary) 10%,var(--card))}.direction{margin-left:auto}.network{display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:12px;align-items:stretch}.node{padding:16px;border:1px solid var(--border);border-radius:var(--radius,12px);background:var(--card);min-width:0}.shared{border-color:var(--primary);background:color-mix(in srgb,var(--primary) 5%,var(--card))}.name{font-weight:650;font-size:16px;margin:0 0 8px}.tag{font-size:12px;color:var(--muted-foreground)}.state{font-size:13px;margin:14px 0 0;min-height:44px;overflow-wrap:anywhere}.version{color:var(--primary);font-weight:650}.hint{margin:8px 0 0;font-size:12px;color:var(--muted-foreground)}.strip{padding:16px;background:var(--secondary);border-radius:var(--radius,12px);margin-top:12px}.strip p{margin:0}.strip .tag{display:block;margin-bottom:5px}.actions{display:flex;align-items:center;gap:12px;margin-top:12px}.step{font-size:12px;color:var(--muted-foreground)}.next{background:var(--primary);border-color:var(--primary);color:var(--primary-foreground)}.rules{margin:16px 0 0;padding-left:19px;color:var(--muted-foreground);font-size:12px}.rules li{margin:3px 0}@media(max-width:520px){.network{grid-template-columns:1fr 1fr}.shared{grid-column:1/-1;grid-row:2}.direction{margin-left:0}.name{font-size:14px}.node{padding:12px}.state{min-height:0}.controls{gap:6px}.controls button{padding:6px 9px}}
 </style>
 <main>
-  <p class="caption">交互示意 · 方案阶段 · 可切换发起方向和场景</p>
+  <p class="caption">轻量做厚示意 · 方案阶段 · 零阻塞、不误中断、自动降级保底</p>
   <div class="controls" aria-label="协作场景">
     <button data-mode="discussion" aria-pressed="false">讨论想法</button>
-    <button data-mode="requirement" aria-pressed="true">修改要求</button>
-    <button data-mode="finding" aria-pressed="false">提交新发现</button>
+    <button data-mode="constraint" aria-pressed="true">补充约束</button>
+    <button data-mode="finding" aria-pressed="false">执行新发现</button>
+    <button data-mode="handoff" aria-pressed="false">中途换角色</button>
     <button class="direction" id="direction">发起方：主会话 ⇄</button>
   </div>
-  <div class="network" aria-label="共同任务连接两个独立会话">
-    <section class="node"><p class="name">主会话</p><span class="tag">独立上下文 · 可讨论与执行</span><p class="state" id="main-state"></p></section>
-    <section class="node shared"><p class="name">同一份共同任务 <span class="version" id="version"></span></p><span class="tag">要求 · 来源 · 变化 · 交付依据</span><p class="state" id="shared-state"></p><p class="hint">双方都能补充、提问、提出异议与请求复核。</p></section>
-    <section class="node"><p class="name">Mate</p><span class="tag">独立上下文 · 可讨论与执行</span><p class="state" id="mate-state"></p></section>
+  <div class="network" aria-label="轻量共享协作卡连接独立会话">
+    <section class="node"><p class="name">主会话</p><span class="tag">独立上下文 · 随时沟通/执行</span><p class="state" id="main-state"></p></section>
+    <section class="node shared"><p class="name">轻量共享协作卡 <span class="version" id="version"></span></p><span class="tag">目标 · 约束 · 分工 · 变更游标</span><p class="state" id="shared-state"></p><p class="hint">自动按游标增量注入下轮上下文，永不拒写、不锁死。</p></section>
+    <section class="node"><p class="name">Mate</p><span class="tag">独立上下文 · 随时补充/接手</span><p class="state" id="mate-state"></p></section>
   </div>
-  <section class="strip" aria-live="polite"><span class="tag">用户看到的进展</span><p id="status"></p></section>
+  <section class="strip" aria-live="polite"><span class="tag">用户看到的进展（软提醒，不拦路）</span><p id="status"></p></section>
   <div class="actions"><button class="next" id="next">下一步</button><span class="step" id="step"></span></div>
-  <ul class="rules"><li>讨论、建议与生效要求分开保存；明确的新要求才改变共同任务。</li><li>已送达与已采用分别记录，采用声明还需要实际交付来验证。</li><li>普通回执更新状态，重要变化主动呈现，详细依据随时可查。</li></ul>
+  <ul class="rules">
+    <li>原执行不中断：优先用原生 steer 顺手注入差异，不支持时安静排队带入下一轮。</li>
+    <li>系统按游标自动带入下轮上下文：不强制模型调回执工具，漏调时无缝退回现有自由对话。</li>
+    <li>偏差标黄提醒不拦路：旧验收或版本差异标黄提示，最终仍由用户与对话自然拍板。</li>
+  </ul>
 </main>
 <script>
-let mode='requirement',source='主会话',step=0;
+let mode='constraint',source='主会话',step=0;
 const el=id=>document.getElementById(id);
 function render(){
- const receiver=source==='主会话'?'Mate':'主会话';
- let states;
- if(mode==='requirement')states=[
-  ['1',`${source}明确提出“最终需要可编辑表格”`,'等待提交这项明确要求。','准备共同任务更新。','沿用当前任务。'],
-  ['2','要求与原话来源已保存，等待对方接收。',`要求已更新，等待${receiver}接收。`,'已提交新要求。','尚未确认收到。'],
-  ['2','对方已经收到版本 2，尚未声明采用。',`${receiver}已收到，等待采用。`,'可以继续讨论其他内容。','正在核对对当前工作的影响。'],
-  ['2','对方声明按版本 2 继续，后续交付仍需核验。',`${receiver}已按新要求继续。`,'已取得采用回执。','已采用版本 2，继续执行。']
- ];
- else if(mode==='discussion')states=[
-  ['1',`${source}询问“按季度分析是否更合适？”`,'正在讨论，执行要求未改变。','提出一个想法。','继续当前任务。'],
-  ['1','记录讨论依据，保留为未决问题。','新想法可供双方补充，没有自动更改要求。','等待更多信息。','可以提供执行中掌握的背景。'],
-  ['1','双方补充理解，暂未形成执行变更。','讨论继续，原有执行正常推进。','共同梳理利弊。','补充可行性与影响。'],
-  ['1','用户明确决定后，再提交新的任务版本。','保留未决点，用户无需现在作出决定。','持续接住讨论。','按已确认要求继续。']
- ];
- else states=[
-  ['1',`${source}发现“原资料有更新版本”`,'新发现准备提交，尚未替代原有结论。','发现了可能影响结果的证据。','继续不受影响的工作。'],
-  ['1','新来源、主张与影响范围已保存。',`新发现已发给${receiver}，可追查来源。`,'附上证据并提出建议。','等待核对新发现。'],
-  ['1','双方解释分别保留，正在核对分歧。','存在不同看法，依据与未决问题均可查看。','说明依据和影响。','补证或指出不成立之处。'],
-  ['1','明确采纳的决定再更新任务；需用户判断的事项单独呈现。','当前分歧有处理结论，相关执行可以接续。','取得可追溯的处理结果。','处理结果已回传。']
- ];
- const s=states[step];el('version').textContent='v'+s[0];el('shared-state').textContent=s[1];el('status').textContent=s[2];
- el(source==='主会话'?'main-state':'mate-state').textContent=s[3];el(source==='主会话'?'mate-state':'main-state').textContent=s[4];
- el('step').textContent=`步骤 ${step+1} / 4`;el('next').textContent=step===3?'重新演示':'下一步';el('direction').textContent='发起方：'+source+' ⇄';
- document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));
+  const peer=source==='主会话'?'Mate':'主会话';
+  const scenes={
+    discussion:[
+      ['1',`${source}探讨“是否改按季度口径分析？”`,'自由讨论中，既有执行不被打断。','先在会话梳理利弊，未写入硬约束。','不受打扰，照常推进当前任务。'],
+      ['1','补充执行现场遇到的口径限制到备忘。','双方信息变厚，当前任务继续照常运行。','收到真实背景，与用户核对取舍。','补充实测情况后继续手上步骤。'],
+      ['1','若决定暂不改动，历史取舍留作参考。','未占用执行中断额度，也没制造审批卡点。','继续承接用户讨论，记录“暂不采纳”。','按原定目标正常往前跑。'],
+      ['2',`${source}明确“记入协作卡”成为新约束。`,'新约束生效，下一步自动按游标同步给对方。','已写入约束，提示将在下轮或 steer 带入。','下轮启动或 steer 自动看到最新约束。']
+    ],
+    constraint:[
+      ['2',`${source}追加约束“最终需要可编辑表格”。`,'已记录 v2 约束，原回合未被强杀中断。','无需再向另一侧重述，系统自动接管同步。','当前关键步骤继续推进，不丢失已有工作。'],
+      ['2','支持 steer 时顺手带入差异；否则安静排队。',`已送达 ${peer}（或已排队，待本轮结束后带入）。`,'状态条安静刷新，不刷多余气泡或 LLM 解释。','在上下文块里自动看到 v2 新增变更提示。'],
+      ['2',`${peer} 按 v1 完成旧步，协作卡标出版本差。`,'提示“基于旧版 v1 完成，当前 v2，建议核对”，不卡死流程。','看一眼旧产物与 diff 摘要，决定继续或微调。','无需手写回执；下轮自动对齐 v2 补全表格。'],
+      ['2','最新交付与 v2 对齐，旧标黄提醒消失。','已交付 v2 对应结果，用户与双方均可核查证据。','对照协作卡和文件差异确认满意，直接采纳。','继续专注交付，上下文完整衔接。']
+    ],
+    finding:[
+      ['2',`${source}发现原资料已过期并附上来源摘要。`,'重要发现写入协作卡备忘，主界面可见提示。','发出发现并标注影响范围，未停掉无关任务。','收到新发现摘要与原始文件按需读取入口。'],
+      ['2','双方各写入一条不同看法，服务端并列保留。','标出“存在不同看法”（软提醒），绝不因冲突拒写。','保留原判断与证据链接，等待进一步比对。','保留现场观察依据，不覆盖对方观点。'],
+      ['2','监督者检查 git diff 与最新产物全文后确认新证据成立。','关键结论对齐，相关子任务标“已有新变更，建议复核”。','在协作卡一屏看齐事实，确定新方向。','按最新对齐后的协作卡顺滑往下做。'],
+      ['2','完成修订，旧黄标自动转为最新验证结果。','整个过程零硬拦截，真假证据一目了然。','向用户简洁汇报结果变化，细节按需展开。','保留完整记录，方便后续继续接力。']
+    ],
+    handoff:[
+      ['2',`运行中把 ${source} 与 ${peer} 的“统筹 / 执行”标注互换。`,'职责标注已切换；原会话历史、模型与工作区全部保留。','顺手改一下分工标注，直接切入新角色视角。','无需停机交接审批，已有进展和成果继续有效。'],
+      ['2','新协调方自动读取协作卡目标、约束与未决项。','已由新协调方统筹推进，对话体验无缝衔接。','按游标自动接上全部决策脉络与剩余任务。','配合新分工继续推进或复核，互不阻塞。'],
+      ['2','前阶段已通过的交付快照继续有效（软继承）。','只有当新要求实际变动时，才把受影响项标黄提醒。','不重做无关步骤，省下重复返工消耗。','基于真实文件变更提交新一版输出。'],
+      ['2','后续随时还可再次互换或共同讨论收口。','主会话与 Mate 身份不锁死，按需流动完成交付。','保持用户主入口降噪清晰。','灵活接手统筹或复核，圆满交付。']
+    ]
+  };
+  const s=scenes[mode][step];
+  el('version').textContent='v'+s[0];el('shared-state').textContent=s[1];el('status').textContent=s[2];
+  el(source==='主会话'?'main-state':'mate-state').textContent=s[3];el(source==='主会话'?'mate-state':'main-state').textContent=s[4];
+  el('step').textContent=`步骤 ${step+1} / 4`;el('next').textContent=step===3?'重新演示':'下一步';el('direction').textContent='发起方：'+source+' ⇄';
+  document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));
 }
 document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>{mode=b.dataset.mode;step=0;render()}));
 el('direction').addEventListener('click',()=>{source=source==='主会话'?'Mate':'主会话';step=0;render()});
