@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -31,7 +30,7 @@ test('Electron isolates and lays out the preview, hides it for overlays, and ren
   const member = seed.db.upsertMember({id:'local-fixture',name:'本地测试成员',status:'ready',statusMessage:'',
     platformId:'codex',location:'local',driverKind:'mock',config:{},
     capabilities:{supportsIsolatedSessions:true,supportsSessionResume:true,supportsCancel:true,maxConcurrentRuns:1}});
-  seed.threads.createThread({title:'工作台预览验收',activeOwnerMemberId:member.id,workspacePath:workspace});
+  const thread = seed.threads.createThread({title:'工作台预览验收',activeOwnerMemberId:member.id,workspacePath:workspace,permissionMode:'full_access'});
   await seed.close();
 
   const fixture = http.createServer((req,res) => {
@@ -58,6 +57,7 @@ test('Electron isolates and lays out the preview, hides it for overlays, and ren
       DUOLAWORK_V2_DB:dbPath, DUOLAWORK_V2_AUTO_IMPORT:'0', DUOLAWORK_V2_PORT:'0',
       DUOLAWORK_V2_HEADLESS:captures ? '0' : '1', DUOLAWORK_CLOUD_URL:'' }
   }).catch(error => { fixture.close(); throw error; });
+  if (process.env.DEBUG) app.process().stderr?.on('data', data => process.stderr.write(data));
   try {
     const page = await app.firstWindow();
     page.setDefaultTimeout(7500);
@@ -186,16 +186,16 @@ test('Electron isolates and lays out the preview, hides it for overlays, and ren
     await preview.click();
     await check(async () => (await native())?.visible === true);
     const current = (await native())!;
-    const { inspectPreview } = createRequire(import.meta.url)('../desktop/preview-dom.cjs');
-    const toolDOM = (command: object) => app.evaluate(({webContents},{id,code}) =>
-      webContents.fromId(id)!.executeJavaScriptInIsolatedWorld(1005,[{code}]),
-    {id:current.contentsId, code:'(' + inspectPreview.toString() + ')(' + JSON.stringify(command) + ')'});
-    const initial = await toolDOM({operation:'snapshot'});
-    const targetId = initial.targets.find((target: {label:string})=>target.label==='Save note').id;
-    const checked = await toolDOM({operation:'inspect',action:'click',targetId});
-    assert.ok((await toolDOM({operation:'act',action:'click',targetId,targetStamp:'stale'})).error);
-    assert.ok((await toolDOM({operation:'act',action:'click',targetId,targetStamp:checked.targetStamp})).ok);
-    assert.match((await toolDOM({operation:'snapshot'})).text,/Saved/);
+    const tool = async (operation:string,args:object={},ok=true) => {
+      const response=await fetch(new URL('/api/v2/threads/'+thread.id+'/preview/control',page.url()),{
+        method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({tool:'preview_'+operation,arguments:args})});
+      const body=await response.json();assert.equal(response.ok,ok,JSON.stringify(body));return body;
+    };
+    const initial = await tool('snapshot');
+    const targetId = initial.targets.find((target: {name:string})=>target.name==='Save note').id;
+    assert.match((await tool('act',{action:'click',targetId:'stale'},false)).message,/目标已变化/);
+    assert.ok((await tool('act',{action:'click',targetId})).ok);
+    assert.match((await tool('snapshot')).text,/Saved/);
     const unsafe = await page.evaluate(async () => {
       const bridge = (window as any).duolaworkDesktop;
       const id = document.querySelector('.channel-open-btn.selected')?.getAttribute('data-thread-id');
@@ -217,10 +217,10 @@ test('Electron isolates and lays out the preview, hides it for overlays, and ren
       await address.fill(':' + port + pathname);
       await panel.getByRole('button',{name:'打开',exact:true}).click();
       await check(async () => (await native())?.url.endsWith(pathname) === true);
-      const result = await toolDOM({operation:'inspect',action:'scroll'});
-      assert.match(result.error,new RegExp(expect));
+      const result = await tool('act',{action:'scroll'},false);
+      assert.match(result.message,new RegExp(expect));
       if (pathname === '/private') {
-        const snapshot = await toolDOM({operation:'snapshot'});
+        const snapshot = await tool('snapshot');
         assert.equal(snapshot.sensitive,true);
         assert.deepEqual(snapshot.targets,[]);
         assert.equal(snapshot.text,'');

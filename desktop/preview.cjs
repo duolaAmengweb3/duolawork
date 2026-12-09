@@ -224,18 +224,17 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
     }
     if (host && bounds) entry.view.setBounds(bounds);
     entry.view.setVisible(Boolean(host && visible));
-    // A new WebContentsView has no renderer before loadURL. Native device
-    // emulation on that uninitialized view crashes Electron instead of rejecting.
-    if (!host || !wc(entry).getURL() || wc(entry).isLoadingMainFrame()) return;
+    if (!host || !wc(entry).getURL() || wc(entry).isCrashed() || wc(entry).isLoadingMainFrame()) return;
     const spec = entry.viewportSpec ?? (entry.viewport === 'mobile' ? { width: 390, height: 844 } : entry.viewport === 'desktop' ? { width: 1280, height: 800 } : null);
     const key = [bounds.width, bounds.height, entry.viewport, JSON.stringify(spec)].join(':');
     if (entry.emulation === key) return;
     entry.emulation = key;
-    if (!spec || entry.viewport === 'fit') wc(entry).disableDeviceEmulation();
-    else {
-      const scale = Math.min(1, bounds.width / spec.width, bounds.height / spec.height);
-      wc(entry).enableDeviceEmulation({ screenPosition: 'desktop', screenSize: spec, viewSize: spec, deviceScaleFactor: 1, scale });
-    }
+    // CDP's viewport scales presentation without changing CSS input coordinates.
+    // Electron's native scale also scales hit testing, which offsets Playwright clicks.
+    const viewport = entry.viewport === 'fit' ? null : spec;
+    const scale = viewport ? Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height) : 1;
+    entry.layoutReady = Engine.setViewport(entry, viewport, scale);
+    void entry.layoutReady.catch(() => { entry.emulation = ''; });
   }
 
   function layout() {
@@ -330,7 +329,7 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
             parent: owner && !owner.isDestroyed() ? owner : undefined,
             width: 560,
             height: 720,
-            show: process.env.DUOLAWORK_V2_HEADLESS !== '1',
+            show: false,
             autoHideMenuBar: true,
             title: 'DuolaWork · 账号登录',
             webPreferences: {
@@ -351,6 +350,7 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
 
     contents.on('did-create-window', popup => {
       entry.oauthPopups.add(popup);
+      if (process.env.DUOLAWORK_V2_HEADLESS !== '1') popup.showInactive();
       const pw = popup.webContents;
       pw.setWindowOpenHandler(() => ({ action: 'deny' }));
       pw.on('will-attach-webview', event => event.preventDefault());
@@ -361,10 +361,6 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
       }
       popup.once('closed', () => {
         entry.oauthPopups.delete(popup);
-        const owner = getWindow();
-        if (owner && !owner.isDestroyed() && process.env.DUOLAWORK_V2_HEADLESS !== '1') {
-          owner.focus();
-        }
       });
     });
 
@@ -404,7 +400,7 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
       }
     });
     contents.on('render-process-gone', () => {
-      void Engine.resetEngine(entry, true);
+      entry.recovering = Engine.resetEngine(entry, true);
       entry.errors.push('预览页已中断');
       entry.error = '请刷新预览页';
       publish(entry);
@@ -417,7 +413,7 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
     await Engine.setTheme(entry, value);
   }
 
-  async function navigate(entry, value) {
+  async function navigate(entry, value, signal) {
     if (!allow(value)) throw new Error('此地址无法在预览中打开');
     entry.pendingUrl = normalizePreviewUrl(value);
     entry.error = '';
@@ -431,6 +427,8 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
       loading.catch(() => {});
       await Engine.prepare(entry);
       await Engine.raceDialog(entry, 'navigate', () => loading);
+      signal?.throwIfAborted();
+      entry.unresponsive = false;
     } catch (error) {
       if (error.code !== 'ERR_ABORTED') {
         entry.error = '无法加载此地址';
@@ -465,12 +463,13 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
     return state(entry);
   }
 
-  async function open(threadId, args) {
+  async function open(threadId, args, signal) {
     const tabId = args.tabId || (![...entries.values()].some(entry => entry.threadId === threadId) ? 'default' : 'tab_' + randomUUID());
     const profileId = args.profileId || current(threadId)?.profileId || 'default';
     const entry = entryFor(threadId, tabId, profileId);
     activeTabs.set(threadId, tabId);
-    if (args.url) await navigate(entry, args.url);
+    if (args.url) await navigate(entry, args.url, signal);
+    signal?.throwIfAborted();
     layout();
     publish(entry);
     return state(entry);
@@ -533,49 +532,49 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
       return state(entry, threadId);
     }
     if (operation === 'open') {
-      const cur = current(threadId);
-      if (cur && wc(cur).getURL() && !wc(cur).isCrashed() && cur.error !== '请刷新预览页') {
-        await Engine.guards(cur);
-      }
-      return open(threadId, args);
+      const tabId = args.tabId || (![...entries.values()].some(entry => entry.threadId === threadId) ? 'default' : 'tab_' + randomUUID());
+      const entry = entryFor(threadId, tabId, args.profileId || current(threadId)?.profileId || 'default');
+      return Engine.enqueue(entry, async signal => {
+        // A new tab never waits for JavaScript in a different, unresponsive tab.
+        if (wc(entry).getURL() && !wc(entry).isCrashed() && !entry.unresponsive) await Engine.guards(entry);
+        signal.throwIfAborted();
+        return open(threadId, { ...args, tabId }, signal);
+      });
     }
     const entry = args.tabId ? entries.get(threadId + ':' + args.tabId) : current(threadId);
     if (!entry) throw new Error('请先打开预览地址');
     const contents = wc(entry);
-    if (operation === 'navigate') {
-      if (contents.getURL() && !contents.isCrashed() && entry.error !== '请刷新预览页') {
-        await Engine.guards(entry);
-      }
-      return navigate(entry, args.url);
-    }
-    if (!allow(contents.getURL()) || (operation !== 'dialog' && contents.isLoadingMainFrame())) {
+    if (operation !== 'navigate' && (!allow(contents.getURL()) || (operation !== 'dialog' && contents.isLoadingMainFrame()))) {
       throw new Error('预览页尚未就绪');
     }
     if (args.revision !== undefined && args.revision !== entry.revision) {
       throw new Error('预览页面已变化，请重新获取快照');
     }
-    if (operation === 'resize') {
-      await Engine.guards(entry);
-      return resize(entry, args);
-    }
-    if (operation === 'set_appearance') {
-      await Engine.guards(entry);
-      await theme(entry, args.appearance);
-      return state(entry);
-    }
     const revision = entry.revision;
-    return Engine.enqueue(entry, async () => {
+    return Engine.enqueue(entry, async signal => {
+      if (operation === 'navigate') {
+        if (contents.getURL() && !contents.isCrashed() && !entry.unresponsive && entry.error !== '请刷新预览页') await Engine.guards(entry);
+        signal.throwIfAborted();
+        return navigate(entry, args.url, signal);
+      }
+      if (operation === 'resize' || operation === 'set_appearance') {
+        await Engine.guards(entry);
+        if (operation === 'resize') return resize(entry, args);
+        await theme(entry, args.appearance);
+        return state(entry);
+      }
       const hiddenBefore = entry.host !== getWindow() && !entry.view.getVisible();
       if (hiddenBefore) entry.view.setVisible(true);
       try {
         const result = await Engine.operate(entry, operation, args);
+        signal.throwIfAborted();
         if (!['act', 'dialog', 'wait_for'].includes(operation) && revision !== entry.revision) {
           throw new Error('预览页面已变化，请重试');
         }
         publish(entry);
         return { ...result, url: state(entry).url, tabId: entry.tabId, revision };
       } finally {
-        if (hiddenBefore && !contents.isDestroyed()) entry.view.setVisible(false);
+        if (hiddenBefore && !contents.isDestroyed() && !signal.aborted) entry.view.setVisible(false);
       }
     });
   }

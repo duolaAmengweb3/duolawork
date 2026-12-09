@@ -3,6 +3,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { BaseWindow, WebContentsView, session } = require('electron');
 const { chromium } = require('playwright-core');
+const { default: PQueue } = require('p-queue');
 const { createWebContentsTransport } = require('./preview-cdp-transport.cjs');
 const {
   sensitive,
@@ -13,7 +14,7 @@ const {
   send,
   initialize,
   inspectContext,
-  guards,
+  guards: checkPage,
   resetDebugger
 } = require('./preview-guard.cjs');
 
@@ -22,41 +23,28 @@ const interactiveRoles = new Set([
   'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'slider', 'spinbutton',
   'listbox', 'treeitem', 'gridcell', 'menubar', 'tablist', 'textarea'
 ]);
-const MAX_SNAPSHOT_BYTES = 48 * 1024;
+const MAX_SNAPSHOT_BYTES = 8 * 1024;
+const MAX_RESPONSE_BYTES = 18 * 1024;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const utf8Prefix = (value, bytes) => Buffer.from(String(value ?? '')).subarray(0, bytes).toString('utf8').replace(/\uFFFD$/, '');
 
-function withTimeout(promise, ms, message) {
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms);
-    })
-  ]).finally(() => clearTimeout(timer));
-}
-
-function unescapeQuoted(raw) {
-  if (!raw) return '';
-  return raw.replace(/\\(.)/g, (_, ch) => (ch === 'n' ? '\n' : ch === 't' ? '\t' : ch));
-}
-
-function parseAiYaml(yaml) {
+function snapshotNodes(nodes) {
   const tree = [];
   const targets = [];
   const refs = new Set();
-  for (const line of String(yaml || '').split('\n')) {
-    const match = /^\s*-\s+([a-zA-Z][\w-]*)(?:\s+"((?:\\.|[^"\\])*)")?(?:.*?)\[ref=([a-zA-Z0-9_-]+)\]/.exec(line);
-    if (!match) continue;
-    const role = match[1];
-    const name = redact(unescapeQuoted(match[2])).trim().slice(0, 300);
-    const ref = match[3];
-    refs.add(ref);
-    const node = { ref, id: ref, role, name };
-    tree.push(node);
-    if (interactiveRoles.has(role) || (role === 'generic' && Boolean(name) && /\[cursor=pointer\]/.test(line))) {
-      targets.push(node);
+  const visit = values => {
+    for (const value of values ?? []) {
+      if (!value || typeof value !== 'object') continue;
+      if (value.ref) {
+        refs.add(value.ref);
+        const node = { id: value.ref, role: value.role, name: redact(value.name).trim().slice(0, 80) };
+        tree.push(node);
+        if (interactiveRoles.has(value.role) || value.cursor === 'pointer') targets.push(node);
+      }
+      visit(value.children);
     }
-  }
+  };
+  visit(Array.isArray(nodes) ? nodes : [nodes]);
   return { tree, targets, refs };
 }
 
@@ -72,21 +60,42 @@ async function resetEngine(entry, detach = false) {
 }
 
 function enqueue(entry, fn) {
-  const tail = entry.actionQueue || Promise.resolve();
-  const run = async () => {
+  entry.actionQueue ??= new PQueue({ concurrency: 1, timeout: 12_000 });
+  entry.lifetime ??= new AbortController();
+  return entry.actionQueue.add(async ({ signal }) => {
+    entry.operationSignal = signal;
+    const stop = () => {
+      if (signal.reason?.name !== 'TimeoutError') return;
+      entry.unresponsive = true;
+      // Playwright cancellation stops its waits. V8 also needs to stop a script that never yields.
+      // Disconnect the client first so abandoned operations cannot publish stale results.
+      try { entry.pw?.transport?.close?.('operation-timeout'); } catch {}
+      const terminate = Promise.allSettled([undefined, ...(entry.childSessions?.keys() ?? [])].map(sessionId =>
+        send(entry, 'Runtime.terminateExecution', {}, sessionId)
+      ));
+      entry.recovering = Promise.race([terminate, delay(1000)]).then(() => resetEngine(entry, true));
+    };
+    signal.addEventListener('abort', stop, { once: true });
     try {
-      return await fn();
-    } catch (error) {
-      const msg = String(error?.message || error || '');
-      if (/Timeout|超时|Target closed|Target crashed|Session closed|Execution context was destroyed|Connection closed|Page crashed|预览页面已关闭/i.test(msg)) {
-        await resetEngine(entry).catch(() => {});
-      }
-      throw error;
+      await entry.recovering;
+      // Chromium pauses emulation commands while a JavaScript dialog is open.
+      // Dismissing that dialog must not wait for the pending layout command.
+      if (!entry.dialog) await entry.layoutReady;
+      signal.throwIfAborted();
+      const result = await fn(signal);
+      signal.throwIfAborted();
+      return result;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      if (entry.operationSignal === signal) entry.operationSignal = undefined;
     }
-  };
-  const next = tail.then(run, run);
-  entry.actionQueue = next.catch(() => {});
-  return next;
+  }, { signal: entry.lifetime.signal }).catch(async error => {
+    if (error?.name === 'TimeoutError') {
+      await entry.recovering;
+      throw new Error('网页操作超时，请重新打开地址或获取快照后继续。');
+    }
+    throw error;
+  });
 }
 
 async function ensurePage(entry) {
@@ -100,7 +109,7 @@ async function ensurePage(entry) {
   });
   let browser;
   try {
-    browser = await withTimeout(chromium.connectOverCDP(transport), 10_000, '连接预览引擎超时');
+    browser = await chromium.connectOverCDP(transport, { timeout: 8000 });
   } catch (error) {
     try { transport.close('connect-failed'); } catch {}
     throw error;
@@ -122,7 +131,15 @@ async function ensurePage(entry) {
     if (entry.pw?.page === page) entry.pw = null;
   });
   entry.pw = { transport, browser, page };
+  // Keep native actionability checks running in a background view without focusing an OS window.
+  await send(entry, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+  page.setDefaultTimeout(8000);
+  page.setDefaultNavigationTimeout(10_000);
   return page;
+}
+
+async function guards(entry, allowSensitive = false) {
+  return checkPage(entry, await ensurePage(entry), allowSensitive);
 }
 
 async function setTheme(entry, value) {
@@ -136,6 +153,14 @@ async function setTheme(entry, value) {
   await debug.sendCommand('Emulation.setEmulatedMedia', {
     features: value === 'system' ? [] : [{ name: 'prefers-color-scheme', value }]
   });
+}
+
+function setViewport(entry, spec, scale) {
+  return spec ? send(entry, 'Emulation.setDeviceMetricsOverride', {
+    width: spec.width, height: spec.height, deviceScaleFactor: 1, mobile: false,
+    screenWidth: spec.width, screenHeight: spec.height,
+    viewport: { x: 0, y: 0, width: spec.width, height: spec.height, scale }
+  }) : send(entry, 'Emulation.clearDeviceMetricsOverride');
 }
 
 async function inspectTarget(entry, page, ref) {
@@ -161,7 +186,7 @@ async function inspectTarget(entry, page, ref) {
         readOnly: Boolean(el.readOnly || el.getAttribute?.('aria-readonly') === 'true'),
         isContentEditable: Boolean(el.isContentEditable)
       };
-    }, undefined, { timeout: 2500 });
+    }, undefined, { timeout: 2500, signal: entry.operationSignal });
   } catch {
     throw new Error('网页目标已变化或不可访问，请重新获取快照');
   }
@@ -187,43 +212,59 @@ async function snapshot(entry, args) {
   const depth = typeof args.depth === 'number' && Number.isFinite(args.depth) && args.depth >= 1
     ? Math.min(20, Math.floor(args.depth))
     : undefined;
-  const rawYaml = await page.ariaSnapshot({ mode: 'ai', ...(depth ? { depth } : {}), timeout: 10_000 });
+  const subject = typeof args.selector === 'string' && args.selector.trim() ? page.locator(args.selector) : page;
+  const options = { mode: 'ai', ...(depth ? { depth } : {}), timeout: 8000, signal: entry.operationSignal };
+  const json = await subject.ariaSnapshotJSON(options);
+  const rawYaml = await subject.ariaSnapshot(options);
   if (revision !== entry.revision) throw new Error('预览页面已变化，请重新获取快照');
   const redactedYaml = redact(rawYaml);
-  const { tree, targets, refs } = parseAiYaml(redactedYaml);
+  const { tree, targets, refs } = snapshotNodes(json);
   const axSensitive = tree.some(node => ['textbox', 'searchbox', 'combobox'].includes(node.role) && sensitive.test(node.name));
   if (axSensitive) {
     return { title: '', text: '', snapshot: '', tree: [], targets: [], sensitive: true };
   }
   entry.snapshotRefs = refs;
-  const truncated = Buffer.byteLength(redactedYaml) > MAX_SNAPSHOT_BYTES;
-  const safeYaml = truncated
-    ? Buffer.from(redactedYaml).subarray(0, MAX_SNAPSHOT_BYTES).toString('utf8') + '\n# [已截断，可传入 depth 参数缩小快照范围]'
-    : redactedYaml;
+  const lines = [];
+  let yamlBytes = 0;
+  for (const line of redactedYaml.split('\n')) {
+    const bytes = Buffer.byteLength(line) + 1;
+    if (yamlBytes + bytes > MAX_SNAPSHOT_BYTES) break;
+    lines.push(line); yamlBytes += bytes;
+  }
+  const safeYaml = lines.join('\n');
   const main = await inspectContext(entry, checks.contexts[0], 'snapshot');
+  if ((await guards(entry, true)).sensitive) {
+    entry.snapshotRefs.clear();
+    return { title: '', text: '', snapshot: '', tree: [], targets: [], sensitive: true };
+  }
   let screenshotBase64;
   if (args.screenshot) {
-    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r()))).catch(() => {});
-    const image = await withTimeout(
-      entry.view.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true }),
-      8000,
-      '预览截图超时'
-    );
-    await guards(entry);
+    const image = await entry.view.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
+    if ((await guards(entry, true)).sensitive) {
+      entry.snapshotRefs.clear();
+      return { title: '', text: '', snapshot: '', tree: [], targets: [], sensitive: true };
+    }
     if (revision !== entry.revision) throw new Error('预览页面已变化，请重试');
     if (!image.isEmpty()) screenshotBase64 = image.toPNG().toString('base64');
   }
-  return {
+  const result = {
     title: main.title,
-    text: main.text,
+    text: utf8Prefix(main.text, 4000),
     snapshot: safeYaml,
-    ...(truncated ? { snapshotTruncated: true } : {}),
-    tree,
-    targets,
+    tree: tree.slice(0, 200),
+    targets: targets.slice(0, 200),
     sensitive: false,
-    screenshotBase64,
-    errors: entry.errors.slice(-20)
+    errors: entry.errors.slice(-5).map(error => utf8Prefix(error, 200))
   };
+  const truncated = safeYaml !== redactedYaml || result.text !== main.text || tree.length > 200 || targets.length > 200;
+  if (truncated || Buffer.byteLength(JSON.stringify(result)) > MAX_RESPONSE_BYTES) {
+    result.snapshotTruncated = true;
+    result.snapshotHint = '快照已精简；可传 selector 指定页面区域，或传 depth 缩小范围。控件引用由 Playwright 生成。';
+  }
+  while (Buffer.byteLength(JSON.stringify(result)) > MAX_RESPONSE_BYTES && (result.tree.length || result.targets.length)) {
+    result.tree.pop(); result.targets.pop();
+  }
+  return { ...result, screenshotBase64 };
 }
 
 async function act(entry, args, inspectOnly = false) {
@@ -248,7 +289,7 @@ async function act(entry, args, inspectOnly = false) {
   if (args.targetStamp !== targetStamp) throw new Error('网页目标已变化，请重新确认');
 
   if (args.action === 'click') {
-    await locator.click({ timeout: 12_000 });
+    await locator.click({ timeout: 8000, signal: entry.operationSignal });
   } else if (args.action === 'type') {
     if (typeof args.text !== 'string' || args.text.length > 16_000 || sensitive.test(args.text) || secretToken.test(args.text)) {
       throw new Error('请手动输入私密内容，普通文本最多 16,000 字符');
@@ -257,9 +298,9 @@ async function act(entry, args, inspectOnly = false) {
       throw new Error('此控件不支持普通文本输入');
     }
     try {
-      await locator.fill(args.text, { timeout: 12_000 });
+      await locator.fill(args.text, { timeout: 8000, signal: entry.operationSignal });
     } catch (error) {
-      if (!info.isContentEditable) throw error;
+      if (!info.isContentEditable || entry.operationSignal?.aborted) throw error;
       await locator.click({ timeout: 5000 });
       await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
       await page.keyboard.press('Backspace');
@@ -267,21 +308,21 @@ async function act(entry, args, inspectOnly = false) {
     }
   } else if (args.action === 'select') {
     if (info.tag !== 'SELECT') throw new Error('此控件不是原生下拉框，请直接点击展开选择');
-    await locator.selectOption(String(args.value ?? ''), { timeout: 10_000 });
+    await locator.selectOption(String(args.value ?? ''), { timeout: 8000, signal: entry.operationSignal });
   } else if (args.action === 'upload') {
     if (!Array.isArray(args.files) || !args.files.length) throw new Error('请选择上传文件');
-    await locator.setInputFiles(args.files, { timeout: 10_000 });
+    await locator.setInputFiles(args.files, { timeout: 8000, signal: entry.operationSignal });
   } else if (args.action === 'press') {
     const key = String(args.key ?? '');
     if (!/^(Enter|Escape|Tab|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown|(?:Control|Meta|Alt|Shift)\+\w|[A-Za-z0-9 ])$/.test(key)) {
       throw new Error('不支持的按键');
     }
     await locator.focus({ timeout: 5000 });
-    await locator.press(key, { timeout: 8000 });
+    await locator.press(key, { timeout: 8000, signal: entry.operationSignal });
   } else if (args.action === 'hover') {
-    await locator.hover({ timeout: 10_000 });
+    await locator.hover({ timeout: 8000, signal: entry.operationSignal });
   } else if (args.action === 'drag') {
-    await locator.dragTo(destination.locator, { timeout: 12_000 });
+    await locator.dragTo(destination.locator, { timeout: 8000, signal: entry.operationSignal });
   } else {
     throw new Error('不支持的预览操作');
   }
@@ -289,7 +330,7 @@ async function act(entry, args, inspectOnly = false) {
 }
 
 async function evaluate(entry, args) {
-  const { contexts: list } = await guards(entry);
+  await guards(entry);
   const expression = args.expression;
   if (typeof expression !== 'string' || expression.length > 64_000) {
     throw new Error('求值表达式过长或格式不正确');
@@ -298,18 +339,9 @@ async function evaluate(entry, args) {
       /document\s*\.\s*cookie|localStorage|sessionStorage|indexedDB|credentials|clipboard|password|input[^\n]*value|fetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon/i.test(expression)) {
     throw new Error('此表达式涉及私密数据、网络写入或验证，请手动操作');
   }
-  const result = await send(entry, 'Runtime.evaluate', {
-    expression,
-    contextId: list[0].contextId,
-    returnByValue: true,
-    awaitPromise: true,
-    timeout: 5000
-  });
+  const value = await (await ensurePage(entry)).evaluate(expression);
   await guards(entry);
-  if (result.exceptionDetails) {
-    throw new Error('网页表达式执行失败：' + redact(result.exceptionDetails.text));
-  }
-  const raw = JSON.stringify(result.result?.value ?? result.result?.description ?? null);
+  const raw = JSON.stringify(value ?? null);
   const text = redact(raw);
   const over = Buffer.byteLength(text) > 65536;
   return { text: over ? Buffer.from(text).subarray(0, 65536).toString('utf8') : text, truncated: over };
@@ -322,23 +354,16 @@ async function waitFor(entry, args) {
   if (challenge.test([args.text, args.selector, args.url].join(' '))) {
     throw new Error('人机验证须由用户手动完成，不能自动等待或操作');
   }
-  const until = Date.now() + Math.max(100, Math.min(15_000, Number(args.timeoutMs) || 5000));
-  while (Date.now() < until) {
-    const { contexts: list } = await guards(entry);
-    const result = await send(entry, 'Runtime.evaluate', {
-      expression: '(' + function (input) {
-        return (!input.text || (document.body?.innerText ?? '').includes(input.text)) &&
-          (!input.selector || Boolean(document.querySelector(input.selector))) &&
-          (!input.url || location.href.includes(input.url));
-      }.toString() + ')(' + JSON.stringify({ text: args.text, selector: args.selector, url: args.url }) + ')',
-      contextId: list[0].contextId,
-      returnByValue: true
-    });
-    if (result.exceptionDetails) throw new Error('等待条件格式无效');
-    if (result.result?.value) return { ok: true };
-    await delay(100);
-  }
-  throw new Error('等待网页条件超时');
+  await guards(entry);
+  const page = await ensurePage(entry);
+  const options = { timeout: Math.max(100, Math.min(10_000, Number(args.timeoutMs) || 5000)), signal: entry.operationSignal };
+  await Promise.all([
+    ...(args.text ? [page.getByText(args.text, { exact: false }).first().waitFor({ ...options, state: 'visible' })] : []),
+    ...(args.selector ? [page.locator(args.selector).first().waitFor({ ...options, state: 'attached' })] : []),
+    ...(args.url ? [page.waitForURL(url => url.href.includes(args.url), options)] : [])
+  ]);
+  await guards(entry);
+  return { ok: true };
 }
 
 async function dialog(entry, args) {
@@ -488,6 +513,7 @@ function holderClose(record) {
 }
 
 function dispose(entry) {
+  entry.lifetime?.abort(new Error('预览页面已关闭'));
   if (entry.recording) {
     entry.recording.stopping = true;
     holderClose(entry.recording);
@@ -552,5 +578,6 @@ module.exports = {
   raceDialog,
   enqueue,
   resetEngine,
-  setTheme
+  setTheme,
+  setViewport
 };

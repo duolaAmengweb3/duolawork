@@ -194,11 +194,23 @@ test('v4.3 Playwright engine supports AI YAML snapshots, Shadow DOM, OOPIF, OAut
 
     // Switch back to default tab and run OAuth popup flow
     const defaultSnap = await call('snapshot', { tabId: 'default' });
+    await app.evaluate(({ app }) => {
+      const state = globalThis as any;
+      state.previewFocusEvents = 0;
+      state.previewFocusListener = () => { state.previewFocusEvents++; };
+      app.on('browser-window-focus', state.previewFocusListener);
+    });
     await call('act', { tabId: 'default', action: 'click', targetId: findTarget(defaultSnap, 'OAuth login') });
     await eventually(async () => {
       const res = await call('evaluate', { tabId: 'default', expression: 'document.getElementById("oauth-result").textContent' });
       return JSON.parse(res.text) === 'oauth-ok';
     });
+    await eventually(async () => await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length) === winCountBefore);
+    assert.equal(await app.evaluate(({ app }) => {
+      const state = globalThis as any;
+      app.off('browser-window-focus', state.previewFocusListener);
+      return state.previewFocusEvents;
+    }), 0, 'Background OAuth must not activate a window when it opens or closes');
     await call('evaluate', { tabId: 'default', expression: 'window.open("about:blank"); true' });
     await delay(80);
     assert.equal(await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length), winCountBefore);

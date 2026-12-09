@@ -9,7 +9,7 @@ const definitions:[string,string,Record<string,unknown>,string[]?][]=[
  ['navigate','在预览标签页导航到 HTTPS 或本机回环地址。',{...tab,url:str},['url']],
  ['resize','设置手机、平板、桌面或自定义预览尺寸。',{...tab,preset:{type:'string',enum:['fill','desktop','mobile','tablet','iphone-se','iphone-16','pixel-9','ipad-pro','freeform']},width:num,height:num,orientation:{type:'string',enum:['portrait','landscape']},mode:{type:'string',enum:['fill','freeform']}}],
  ['set_appearance','切换预览的浅色、深色或系统主题。',{...tab,appearance:{type:'string',enum:['light','dark','system']}},['appearance']],
- ['snapshot','读取完整无障碍树（Playwright AI YAML 与稳定 aria-ref），可同时取得 PNG。遇到验证或私密输入立即停止。',{...tab,screenshot:bool,depth:num}],
+ ['snapshot','读取 Playwright AI 快照与原生控件引用，可用 selector 指定页面区域，也可取得 PNG。遇到验证或私密输入立即停止。',{...tab,screenshot:bool,depth:num,selector:str}],
  ['act','使用快照的 aria-ref 操作控件，或滚动和按键。禁止私密输入与人机验证。',{...tab,action:{type:'string',enum:['click','type','hover','select','drag','upload','press','scroll']},targetId:str,text:str,deltaY:num,deltaX:num,value:str,key:str,toTargetId:str,files:{type:'array',items:str}},['action']],
  ['evaluate','在预览中求值 JavaScript。返回最多 64 KiB，拒绝私密页面与凭证读取。',{...tab,expression:str},['expression']],
  ['wait_for','等待普通网页条件，遇到人机验证立即交还人工。',{...tab,text:str,selector:str,url:str,timeoutMs:num}],
@@ -59,7 +59,7 @@ export class PreviewWorkspace{
   if(name==='preview_set_appearance')return invoke('set_appearance',{appearance:args.appearance});
   if(name==='preview_snapshot'){
    if(args.screenshot&&mode!=='full_access')await confirm(state.url,'共享当前网页截图');
-   const{screenshotBase64,...snapshot}=await invoke('snapshot',{screenshot:args.screenshot===true,revision:state.revision,...(typeof args.depth==='number'?{depth:args.depth}:{})});
+   const{screenshotBase64,...snapshot}=await invoke('snapshot',{screenshot:args.screenshot===true,revision:state.revision,...(typeof args.depth==='number'?{depth:args.depth}:{}),...(typeof args.selector==='string'?{selector:args.selector}:{})});
    if(typeof screenshotBase64==='string'&&screenshotBase64.length<=8*1024*1024){const bytes=Buffer.from(screenshotBase64,'base64');if(bytes.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')throw new Error('预览未返回有效 PNG');const id=randomUUID();this.snapshots.set(threadId,{id,bytes});if(this.snapshots.size>6)this.snapshots.delete(this.snapshots.keys().next().value!);this.changed?.(threadId);
     return{...snapshot,screenshotUrl:this.get(threadId).snapshotUrl,image:{base64:screenshotBase64,mimeType:'image/png'}};}return snapshot;
   }

@@ -40,7 +40,7 @@ function inspectPreview(command) {
   const challengeText = pageText()
     .replace(/(?:this site is )?protected by recaptcha(?:\s+enterprise)?(?:\s+and the google[^.\n]*\.?)?/gi, '')
     .replace(/受\s*recaptcha\s*保护/gi, '');
-  const fields = [...document.querySelectorAll('input,textarea,[contenteditable=true]')];
+  const fields = [...document.querySelectorAll('input,textarea,[contenteditable]:not([contenteditable=false])')];
   if (challenge.test(document.title) || challenge.test(challengeText) ||
       [...document.querySelectorAll('iframe')].some(onScreenChallengeFrame) ||
       [...document.querySelectorAll('.g-recaptcha,.h-captcha,.cf-turnstile,#challenge-form')].some(
@@ -58,61 +58,11 @@ function inspectPreview(command) {
   const visibleFrames = [...document.querySelectorAll('iframe')].filter(visible);
   const sensitivePage = safeText !== rawText || fields.some(el => visible(el) && fieldSensitive(el)) ||
     visibleFrames.some(el => sensitive.test(el.title + ' ' + el.getAttribute('src')));
-  const describe = el => {
-    const label = redact(clean(el.getAttribute('aria-label') ||
-      [...(el.labels ?? [])].map(label => label.textContent).join(' ') || el.innerText || el.placeholder || el.getAttribute('title')));
-    return { tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || null, label, type: el.getAttribute('type') || null };
-  };
-
-  if (command.operation === 'guard') return { sensitive: sensitivePage, captureBlocked: visibleFrames.some(frame => !frame.contentDocument) };
-  if (command.operation === 'snapshot') {
-    const targets = new Map();
-    const list = [];
-    if (!sensitivePage) {
-      for (const el of document.querySelectorAll('button,a[href],input,textarea,[role=button],[role=link],[role=textbox],[contenteditable=true]')) {
-        if (!visible(el) || el.disabled || fieldSensitive(el) || (el.tagName === 'INPUT' && !['text','search','url','email','number','button','submit','checkbox','radio',''].includes(el.type))) continue;
-        const id = 'p_' + (globalThis.dwPreviewTargetSequence = (globalThis.dwPreviewTargetSequence || 0) + 1);
-        targets.set(id, el);
-        list.push({ id, ...describe(el) });
-        if (list.length >= 45) break;
-      }
-    }
-    globalThis.dwPreviewTargets = targets;
-    return { title: sensitivePage ? '' : redact(clean(document.title)), text: sensitivePage ? '' : safeText.slice(0, 5000),
-      targets: list, sensitive: sensitivePage, captureBlocked: visibleFrames.some(frame => !frame.contentDocument) };
+  if (sensitivePage && command.operation !== 'guard' && command.operation !== 'snapshot') {
+    return { error: '页面包含私密输入，请手动操作。' };
   }
-  if (sensitivePage) return { error: '页面包含私密输入，请手动操作。' };
-  if (command.action === 'scroll') {
-    if (command.operation === 'act') scrollBy(0, command.deltaY);
-    return { ok: true, label: '滚动页面' };
-  }
-  const el = globalThis.dwPreviewTargets?.get(command.targetId);
-  if (!el?.isConnected || !visible(el) || el.disabled || fieldSensitive(el)) return { error: '网页目标已变化，请重新获取快照。' };
-  const label = describe(el).label;
-  const targetStamp = JSON.stringify([label, el.getAttribute('href'), el.form?.action ?? el.closest('form')?.action,
-    el.formAction, el.type, el.tagName, el.name]);
-  if (command.operation === 'inspect') return { ok: true, label, targetStamp };
-  if (targetStamp !== command.targetStamp) return { error: '网页目标已变化，请重新确认。' };
-
-  if (command.action === 'click') {
-    el.scrollIntoView({ block: 'center' });
-    el.click();
-  } else {
-    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el.isContentEditable) ||
-        el.readOnly || (el instanceof HTMLInputElement && !['text','search','url','email','number'].includes(el.type))) {
-      return { error: '该控件不支持普通文本输入。' };
-    }
-    const value = command.text;
-    el.focus();
-    if (el.isContentEditable) el.textContent = value;
-    else {
-      const prototype = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(el, value);
-    }
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-  return { ok: true, label };
+  return { title: sensitivePage ? '' : redact(clean(document.title)), text: sensitivePage ? '' : safeText.slice(0, 5000),
+    sensitive: sensitivePage, captureBlocked: visibleFrames.some(frame => !frame.contentDocument) };
 }
 
 function cdp(entry) {
@@ -152,54 +102,87 @@ async function initialize(entry) {
   await send(entry, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
 }
 
-async function contexts(entry) {
+// Use Playwright's selector engine: it pierces open Shadow DOM and routes cross-origin frames.
+async function contexts(entry, page) {
   await initialize(entry);
-  const result = [];
-  for (const [sessionId, targetInfo] of [[undefined, undefined], ...entry.childSessions.entries()]) {
-    if (targetInfo?.url && isInvisibleRecaptchaUrl(targetInfo.url)) continue;
-    try {
-      const tree = await send(entry, 'Page.getFrameTree', {}, sessionId);
-      const mainId = tree.frameTree.frame.id;
-      const frames = [];
-      const collect = node => {
-        frames.push(node.frame);
-        for (const child of node.childFrames ?? []) collect(child);
-      };
-      collect(tree.frameTree);
-      for (const frame of frames) {
-        if (frame.url && isInvisibleRecaptchaUrl(frame.url)) continue;
-        try {
-          const world = await send(entry, 'Page.createIsolatedWorld', { frameId: frame.id, worldName: 'duolawork-preview-safe' }, sessionId);
-          result.push({ sessionId, frameId: frame.id, contextId: world.executionContextId, isMainFrame: !sessionId && frame.id === mainId });
-        } catch {}
-      }
-    } catch {}
-  }
-  return result;
+  return page.frames().filter(frame => !isInvisibleRecaptchaUrl(frame.url()))
+    .map(frame => ({ frame, isMainFrame: frame === page.mainFrame() }));
 }
 
-async function inspectContext(entry, context, operation = 'guard') {
-  const result = await send(entry, 'Runtime.evaluate', {
-    expression: '(' + inspectPreview.toString() + ')(' + JSON.stringify({ operation }) + ')',
-    contextId: context.contextId,
-    returnByValue: true,
-    awaitPromise: true
-  }, context.sessionId);
-  if (result.exceptionDetails) throw new Error('无法安全读取此预览页面');
-  const value = result.result?.value ?? {};
+async function inspectContext(_entry, context, operation = 'guard') {
+  const value = await context.frame.evaluate(inspectPreview, { operation });
   if (value.error) throw new Error(value.error);
   return value;
 }
 
-async function guards(entry, allowSensitive = false) {
+async function nativeFields(frame) {
+  return frame.locator('input,textarea,[contenteditable]:not([contenteditable=false]),iframe,.g-recaptcha,.h-captcha,.cf-turnstile,#challenge-form').evaluateAll(elements => {
+    const privateName = /pass(?:word|code)?|credential|secret|(?:api|access)[-_ ]?key|token|otp|one[-_ ]?time|cvv|cvc|card[-_ ]?(?:number|expiry)|recovery[-_ ]?code|密码|验证码|密钥/i;
+    const validation = /captcha|turnstile|challenge-platform|verify(?:ing)? (?:that )?you(?: are|'re) human|人机验证|人机校验/i;
+    let privatePage = false, challengePage = false;
+    for (const element of elements) {
+      const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+      if (!rect.width || !rect.height || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+      if (element.matches('input,textarea,[contenteditable]:not([contenteditable=false])') && (element.type === 'password' ||
+          privateName.test([element.name, element.id, element.autocomplete, element.placeholder, element.getAttribute('aria-label')].join(' ')))) privatePage = true;
+      if (element.tagName === 'IFRAME') {
+        const source = element.getAttribute('src') || '';
+        if (privateName.test(element.title+' '+source)) privatePage = true;
+        const badge = element.closest('.grecaptcha-badge') || /\/recaptcha\/(?:api2|enterprise)\/anchor/i.test(source) &&
+          (/[?&]size=invisible\b/i.test(source) || rect.width <= 265 && rect.height <= 80);
+        if (!badge && rect.bottom > 0 && rect.right > 0 && validation.test(element.title+' '+source)) challengePage = true;
+      } else if (element.matches('.g-recaptcha,.h-captcha,.cf-turnstile,#challenge-form') && element.getAttribute('data-size') !== 'invisible' && !element.closest('.grecaptcha-badge')) challengePage = true;
+    }
+    return { privatePage, challengePage };
+  });
+}
+
+// Closed Shadow DOM is outside Playwright's locator contract. Chromium's native snapshot
+// supplies field attributes and layout without injecting another DOM walker or reading values.
+async function closedShadowPrivate(entry) {
+  for (const [sessionId, info] of [[undefined, undefined], ...entry.childSessions.entries()]) {
+    if (isInvisibleRecaptchaUrl(info?.url)) continue;
+    const snapshot = await send(entry, 'DOMSnapshot.captureSnapshot', { computedStyles: ['visibility', 'display', 'opacity'] }, sessionId);
+    const strings = snapshot.strings;
+    for (const document of snapshot.documents) {
+      const { nodes, layout } = document;
+      const roots = new Set((nodes.shadowRootType?.index ?? []).filter((_, i) => strings[nodes.shadowRootType.value[i]] === 'closed'));
+      if (!roots.size) continue;
+      const shown = new Set(layout.nodeIndex.filter((_, i) => {
+        const bounds = layout.bounds[i], styles = (layout.styles[i] ?? []).map(index => strings[index]);
+        return bounds[2] > 0 && bounds[3] > 0 && styles[0] !== 'hidden' && styles[1] !== 'none' && styles[2] !== '0';
+      }));
+      for (let i = 0; i < nodes.nodeName.length; i++) {
+        if (!shown.has(i)) continue;
+        // DOMSnapshot marks each node in a shadow tree; the field itself may carry the flag.
+        let parent = i;
+        while (parent >= 0 && !roots.has(parent)) parent = nodes.parentIndex[parent];
+        if (parent < 0) continue;
+        const fields = {};
+        for (let j = 0; j < nodes.attributes[i].length; j += 2) {
+          const name = strings[nodes.attributes[i][j]];
+          if (['type', 'name', 'id', 'autocomplete', 'placeholder', 'aria-label', 'contenteditable'].includes(name)) fields[name] = strings[nodes.attributes[i][j + 1]] ?? '';
+        }
+        if (!['INPUT', 'TEXTAREA'].includes(strings[nodes.nodeName[i]]) && (fields.contenteditable === undefined || fields.contenteditable === 'false')) continue;
+        if (fields.type === 'password' || sensitive.test(Object.values(fields).join(' ')) || /card[-_ ]?(?:number|expiry)|recovery[-_ ]?code/i.test(Object.values(fields).join(' '))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function guards(entry, page, allowSensitive = false) {
   if (entry.dialog) throw new Error('网页有待处理的对话框，请先使用 preview_dialog 或手动处理');
-  const list = await contexts(entry);
+  const list = await contexts(entry, page);
   if (!list.length) throw new Error('预览页尚未就绪');
   let privatePage = false;
   for (const context of list) {
+    const fields = await nativeFields(context.frame);
+    if (fields.challengePage) throw new Error('页面要求人机验证。请在预览窗口中手动完成。');
     const state = await inspectContext(entry, context);
-    if (state.sensitive) privatePage = true;
+    if (fields.privatePage || state.sensitive) privatePage = true;
   }
+  if (!privatePage) privatePage = await closedShadowPrivate(entry);
   if (privatePage && !allowSensitive) throw new Error('页面包含私密输入，请手动操作。');
   return { contexts: list, sensitive: privatePage };
 }
@@ -210,6 +193,7 @@ function protectedAx(nodes) {
 }
 
 function resetDebugger(entry) {
+  entry.emulation = '';
   entry.cdpReady = false;
   entry.childSessions?.clear();
   entry.snapshotRefs?.clear();

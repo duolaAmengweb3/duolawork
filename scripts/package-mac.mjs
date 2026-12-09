@@ -232,6 +232,12 @@ fs.chmodSync(path.join(ptyNative,'spawn-helper'),0o755);
 
 // Ship playwright-core runtime only (without vite viewer, types, maps, or tools/wasm) for built-in browser automation.
 const pwSource = path.dirname(createRequire(import.meta.url).resolve('playwright-core/package.json'));
+const queueSource = path.dirname(createRequire(import.meta.url).resolve('p-queue'));
+const queueRoot = path.dirname(queueSource);
+const queueTarget = path.join(embeddedAppDir, 'node_modules', 'p-queue');
+fs.mkdirSync(queueTarget, { recursive: true });
+for (const name of ['package.json', 'license']) fs.copyFileSync(path.join(queueRoot, name), path.join(queueTarget, name));
+fs.cpSync(queueSource, path.join(queueTarget, 'dist'), { recursive: true, filter: source => !source.endsWith('.d.ts') && !source.endsWith('.map') });
 const pwTarget = path.join(embeddedAppDir, 'node_modules', 'playwright-core');
 fs.mkdirSync(pwTarget, { recursive: true });
 for (const name of ['package.json', 'LICENSE', 'NOTICE', 'browsers.json', 'index.js', 'index.mjs']) {
