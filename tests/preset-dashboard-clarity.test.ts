@@ -43,14 +43,26 @@ test('Inbox dashboard reuses saved accounts, separates feature scope from failur
   }
   await page.setViewportSize({width:1440,height:900});await page.evaluate(()=>localStorage.setItem('dw_locale','zh'));await page.reload({waitUntil:'networkidle'});
   mode='mail';await page.getByTestId('preset-scan-btn').click();await page.getByTestId('preset-card').first().waitFor();assert.equal(await page.getByTestId('preset-gaps').count(),0);
+  for(const locale of ['zh','en'])for(const theme of ['light','dark'])for(const width of [1440,390,320]){
+   await page.evaluate(locale=>localStorage.setItem('dw_locale',locale),locale);await page.reload({waitUntil:'networkidle'});await page.getByTestId('preset-card').first().waitFor();
+   await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);await page.setViewportSize({width,height:width===1440?900:844});
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+   assert.ok(await page.getByTestId('preset-dashboard').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+   if(shots)await page.getByTestId('preset-dashboard').screenshot({path:path.join(shots,`results-${locale}-${theme}-${width}.png`)});
+  }
+  await page.setViewportSize({width:1440,height:900});await page.evaluate(()=>localStorage.setItem('dw_locale','zh'));await page.reload({waitUntil:'networkidle'});
   await page.getByTestId('preset-source-details').click();await page.getByTestId('preset-source-info').getByText(/无需重复授权/).waitFor();
   if(shots)await page.getByTestId('preset-dashboard').screenshot({path:path.join(shots,'results-sources-zh-1440.png')});
   await page.getByTestId('preset-source-details').click();
   const composer=page.locator('.chat-composer textarea');await composer.fill('保留我的补充要求');await page.getByTestId('preset-quote-card').first().click();assert.equal(await composer.inputValue(),'保留我的补充要求');assert.equal(app.registry.mockDriver.recordedPrompts.length,0);
-  mode='error';await page.getByTestId('preset-scan-btn').click();await page.getByTestId('preset-gaps').getByText(/已有授权待核验/).waitFor();assert.ok(await page.getByTestId('preset-card').count()>0,'One failed source does not hide saved results');
+  mode='error';await page.getByTestId('preset-scan-btn').click();await page.getByTestId('preset-attention').waitFor();assert.equal(await page.getByTestId('preset-gaps').count(),0,'Problems stay behind one attention button');assert.ok(await page.getByTestId('preset-card').count()>0,'One failed source does not hide saved results');
   if(shots)await page.getByTestId('preset-dashboard').screenshot({path:path.join(shots,'partial-error-zh-1440.png')});
+  await page.getByTestId('preset-attention').click();await page.getByTestId('preset-gaps').getByText(/已有授权待核验/).waitFor();
+  await page.getByTestId('preset-attention').click();assert.equal(await page.getByTestId('preset-gaps').count(),0);
+  await page.setViewportSize({width:320,height:844});await page.getByTestId('preset-collapse-btn').click();await page.getByTestId('preset-attention').click();await page.getByTestId('preset-gaps').waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.getByTestId('preset-attention').click();await page.getByTestId('preset-collapse-btn').click();
+
   await page.route('**/api/v2/presets/*/dashboard',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'读取暂时不可用，请重试'})}));
-  await page.reload({waitUntil:'networkidle'});await page.getByTestId('preset-dashboard').getByText('读取暂时不可用，请重试').waitFor();
+  await page.reload({waitUntil:'networkidle'});await page.getByTestId('preset-attention').waitFor();assert.equal(await page.getByTestId('preset-dashboard').getByText('读取暂时不可用，请重试').count(),0);await page.getByTestId('preset-attention').click();await page.getByTestId('preset-dashboard').getByText('读取暂时不可用，请重试').waitFor();
   await page.unroute('**/api/v2/presets/*/dashboard');await page.getByTestId('preset-dashboard').getByRole('button',{name:'重试',exact:true}).click();await page.getByTestId('preset-card').first().waitFor();
  }finally{await browser.close();await app.close();fs.rmSync(temp,{recursive:true,force:true});}
 });

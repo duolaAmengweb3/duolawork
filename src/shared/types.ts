@@ -1152,6 +1152,6 @@ export interface PresetMateDashboardView {
   autoRules: PresetMateAutoRuleRecord[];
   pendingCandidatesCount: number;
   checking?: boolean;
-  sources?: Array<{ id: string; name: string; service: string; state: 'ready' | 'unavailable' | 'unsupported' | 'disabled'; checkedCount: number; hasMore: boolean }>;
+  sources?: Array<{ id: string; name: string; service: string; state: 'ready' | 'unavailable' | 'unsupported' | 'disabled'; checkedCount: number; hasMore: boolean; detail?: string; detailEn?: string }>;
   labels?: Record<string, string>;
 }

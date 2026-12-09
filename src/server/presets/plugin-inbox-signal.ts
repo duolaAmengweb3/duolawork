@@ -82,7 +82,8 @@ function parse163Message(item: any, detailRaw: any): ParsedMail {
     id: String(merged.uid ?? merged.id ?? merged.messageId ?? ''),
     folder: String(merged.folder || 'INBOX'),
     subject: String(merged.subject || '(无主题邮件)'),
-    from: String(merged.from || merged.sender || '未知发件人'),
+    from: typeof (merged.from || merged.sender) === 'string' ? merged.from || merged.sender
+      : String(merged.from?.text || merged.from?.name || merged.from?.address || '未知发件人'),
     date: String(merged.date || merged.receivedAt || ''),
     bodyText: [merged.subject, merged.snippet, merged.text, merged.body].filter(Boolean).join('\n'),
     flags: Array.isArray(merged.flags) ? merged.flags.map(String) : [...(merged.seen ? ['Seen'] : []), ...(merged.flagged ? ['Flagged'] : [])]
@@ -103,6 +104,8 @@ function classifyEmail(
 
   const isGmail = conn.service === 'google-gmail';
   const amount = extractAmount(full);
+  const date = Date.parse(mail.date);
+  const dateLabel = Number.isFinite(date) ? new Date(date).toLocaleString('zh-CN', {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}) : '';
   const markActions = !isGmail && canMark163 ? [
     {
       actionType: 'mark_seen',
@@ -142,8 +145,8 @@ function classifyEmail(
       moduleKind: 'action_list',
       severity: evidenceLevel === 'confirmed' ? 'medium' : 'low',
       evidenceLevel,
-      title: `订阅与账单线索：${mail.subject}`,
-      summary: `来自 ${mail.from} · ${evidenceNote}${isGmail ? '（Gmail 只读，仅出摘要与跟踪）' : ''}`,
+      title: mail.subject,
+      summary: `${mail.from} · ${evidenceNote}`,
       sourceLabel: conn.name,
       details: { connectorId: conn.id, service: conn.service, from: mail.from, date: mail.date, amount, evidenceNote },
       actions: markActions
@@ -158,8 +161,8 @@ function classifyEmail(
     moduleKind: isSecurity && !isGmail && canMark163 ? 'action_list' : 'digest_list',
     severity: isSecurity ? 'high' : 'medium',
     evidenceLevel: isSecurity ? 'confirmed' : 'inferred',
-    title: `${isSecurity ? '高优告警' : '重要邮件'}：${mail.subject}`,
-    summary: `发件人 ${mail.from}${mail.date ? ` · ${mail.date}` : ''}${amount ? ` · 涉及金额 ${amount}` : ''}`,
+    title: mail.subject,
+    summary: `${isSecurity ? '安全提醒 · ' : ''}${mail.from}${dateLabel ? ` · ${dateLabel}` : ''}${amount ? ` · ${amount}` : ''}`,
     sourceLabel: conn.name,
     details: { connectorId: conn.id, service: conn.service, from: mail.from, date: mail.date, amount },
     actions: isSecurity && !isGmail && canMark163 ? markActions : undefined
@@ -176,8 +179,8 @@ export const inboxSignalPlugin: PresetMatePlugin = {
     scope: 'personal_global',
     defaultModuleTitles: {
       metrics: '账号与信号概览',
-      actionList: '订阅核对与可逆标记',
-      digestList: '重要通知与高优摘要'
+      actionList: '待你核对',
+      digestList: '重要邮件'
     },
     supportedServices: ['google-gmail', 'netease-163-mail', 'feishu', 'duolawork-feishu'],
     supportsLocalDirectories: false

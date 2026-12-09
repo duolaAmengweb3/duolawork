@@ -262,7 +262,9 @@ export class PresetMateEngine {
       const canRead = capabilities.some(cap => cap.connectorId === c.id && ['available', 'readonly', 'limited'].includes(cap.status));
       return {id: c.id, name: c.name, service: c.service,
         state: (c.status !== 'active' ? 'disabled' : c.error || issues.some(g => g.sourceId === c.id) ? 'unavailable' : canRead ? 'ready' : 'unsupported') as 'ready' | 'unavailable' | 'unsupported' | 'disabled',
-        checkedCount: Number(coverage.fetchedCount) || 0, hasMore: Boolean(coverage.hasMore)};
+        checkedCount: Number(coverage.fetchedCount) || 0, hasMore: Boolean(coverage.hasMore),
+        detail: c.service === 'google-gmail' ? '邮件摘要与订阅提醒；当前不提供自动归档' : c.service === 'netease-163-mail' ? '重要邮件与订阅提醒，可标记已读或星标' : canRead ? '使用已有连接检查内容' : '此连接暂未提供本看板的汇总能力',
+        detailEn: c.service === 'google-gmail' ? 'Mail summaries and billing reminders; no automatic archiving' : c.service === 'netease-163-mail' ? 'Mail summaries, billing reminders and read/star flags' : canRead ? 'Checks content with saved connections' : 'Summaries are not supported here yet'};
     });
 
     return {
@@ -285,7 +287,7 @@ export class PresetMateEngine {
       pendingCandidatesCount,
       sources,
       checking: this.runningInstances.has(instanceId),
-      labels: PRESET_UI_LABELS
+      labels: instance.presetId === 'inbox-signal' ? {...PRESET_UI_LABELS, confirmed:'明确线索', inferred:'待核对', unknown:'待核对'} : PRESET_UI_LABELS
     };
   }
 

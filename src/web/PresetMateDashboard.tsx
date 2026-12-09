@@ -15,6 +15,7 @@ export default function PresetMateDashboard({
 }) {
   const { L: tr } = useI18n();
   const [showInfo, setShowInfo] = useState(false);
+  const [showIssues, setShowIssues] = useState(false);
   const [dash, setDash] = useState<PresetMateDashboardView | null>(null);
   const [conns, setConns] = useState<Array<{ id: string; name: string; status: string; service: string }> | null>(null);
   const [allDig, setAllDig] = useState(false);
@@ -62,7 +63,7 @@ export default function PresetMateDashboard({
   };
 
   const cur = dash?.instance ?? instance, cfg = cur.config, col = Boolean(cfg.collapsed), L = dash?.labels ?? {};
-  const mt = dash?.manifest.defaultModuleTitles ?? { metrics: '概览', actionList: '待确认', digestList: '摘要' };
+  const mt = dash?.manifest.defaultModuleTitles ?? { actionList: '待确认', digestList: '摘要' };
   const visDig = allDig ? (dash?.digestCards ?? []) : (dash?.digestCards ?? []).slice(0, dash?.digestDefaultVisible ?? 5);
 
   const checking = busy === 'scan' || Boolean(dash?.checking);
@@ -71,7 +72,7 @@ export default function PresetMateDashboard({
   const readyCount = mailSources.filter(s => s.state === 'ready').length;
   const checkedCount = mailSources.reduce((n, s) => n + s.checkedCount, 0);
   const issues = (dash?.gaps ?? []).filter(g => ['auth_required', 'offline', 'rate_limited'].includes(g.kind));
-  const notes = (dash?.gaps ?? []).filter(g => !['auth_required', 'offline', 'rate_limited', 'incomplete_cursor'].includes(g.kind));
+
   const inbox = cur.presetId === 'inbox-signal';
   const openSetup = () => {
     if (conns) return setConns(null);
@@ -80,7 +81,9 @@ export default function PresetMateDashboard({
       .then(({ ok, d }) => { if (!ok) throw Error(); setConns((d.connectors ?? []).filter((c: any) => dash?.manifest.supportedServices.includes(c.service) && c.status === 'active')); })
       .catch(() => setErr('暂时无法读取已有连接，请重试'));
   };
-  const stateLabel = checking ? tr('检查中', 'Checking') : cur.status === 'active' ? tr('已开启', 'Enabled') : L[cur.status] || cur.status;
+  const stateLabel = checking ? tr('检查中', 'Checking') : ['disabled', 'paused'].includes(cur.status) ? L[cur.status] || cur.status : tr('已开启', 'Enabled');
+  const errors = [...new Set([err, cur.lastError, ...(dash?.actionCards ?? []).flatMap(c => c.actions.map(a => a.error))].filter(Boolean))];
+  const needsAttention = issues.length > 0 || errors.length > 0;
   const empty = !dash?.actionCards.length && !dash?.digestCards.length;
   const noMail = inbox && !readyCount && !issues.length;
 
@@ -92,18 +95,27 @@ export default function PresetMateDashboard({
         <span className={`dw-pm-pill is-${cur.status}`}>{stateLabel}</span>
 
         <div className="dw-pm-btns">
-          {b(<><RefreshCw size={13} aria-hidden="true" /><span>{checking ? tr('检查中…', 'Checking…') : inbox ? tr('检查新邮件', 'Check now') : tr('检查更新', 'Check now')}</span></>, () => void act('scan', '/scan'), 'preset-scan-btn', 'dw-btn', checking || cur.status === 'disabled' || cur.status === 'paused')}
+          {needsAttention && <button type="button" className="dw-pm-attention" data-testid="preset-attention" aria-expanded={showIssues}
+            aria-label={tr('查看检查详情', 'View check details')} title={tr('查看检查详情', 'View check details')}
+            onClick={() => setShowIssues(v => !v)}>!</button>}
+          {b(<><RefreshCw size={13} aria-hidden="true" /><span>{checking ? tr('检查中…', 'Checking…') : tr('检查更新', 'Check now')}</span></>, () => void act('scan', '/scan'), 'preset-scan-btn', 'dw-btn', checking || cur.status === 'disabled' || cur.status === 'paused')}
           {b(<><Settings2 size={13} aria-hidden="true" /><span>{tr('设置', 'Settings')}</span></>, openSetup, 'preset-setup-btn')}
           {b(<>{col ? <ChevronDown size={14} /> : <ChevronUp size={14} />}<span>{col ? tr('展开', 'Expand') : tr('收起', 'Collapse')}</span></>, () => void patch({ collapsed: !col }), 'preset-collapse-btn')}
         </div>
       </header>
+          {showIssues && needsAttention && <div className="dw-pm-gaps" role="status" data-testid="preset-gaps">
+            <div className="dw-pm-context"><Info size={14} /><strong>{tr('检查详情', 'Check details')}</strong></div>
+            {errors.map((error, i) => <p key={`error-${i}`}>{error}</p>)}
+            {issues.map((g, i) => <p key={i} title={g.summary}>{g.sourceLabel} · {g.kind === 'auth_required' ? tr('已有授权待核验', 'Saved authorization needs checking') : g.kind === 'rate_limited' ? tr('稍后继续检查', 'Will retry later') : tr('暂时无法读取', 'Temporarily unavailable')}</p>)}
+            {b(tr('重试现有连接', 'Retry saved connections'), () => void act('scan', '/scan'), undefined, 'dw-btn', checking)}
+          </div>}
       {!col && !dash && <div className="dw-pm-body" aria-busy={!err}>
         {!err ? <div className="dw-pm-skeleton" aria-label={tr('正在读取看板', 'Loading dashboard')}><i /><i /><i /></div>
-          : <div className="dw-pm-empty"><p>{err}</p>{b(tr('重试', 'Retry'), () => void load())}</div>}
+          : <div className="dw-pm-empty"><p>{tr('暂时没有可展示的结果', 'No results to show')}</p>{b(tr('重试', 'Retry'), () => void load())}</div>}
       </div>}
       {!col && dash && (
         <div className="dw-pm-body">
-          {err && <div className="dw-pm-err" role="alert">{err}{b(tr('重试', 'Retry'), () => { setErr(''); void load(); })}</div>}
+
           <div className="dw-pm-overview">
             <div className="dw-pm-context"><span>{inbox
               ? readyCount ? tr(`已复用 ${readyCount} 个邮箱连接`, `${readyCount} existing mail connections`) : tr('使用凭证器中的已有连接', 'Using your saved connections')
@@ -112,16 +124,12 @@ export default function PresetMateDashboard({
             </div>
             <p>{inbox ? tr(`最近 ${cfg.lookbackDays} 天 · ${checkedCount ? `最近已检查 ${checkedCount} 封邮件` : '按账号持续检查重要邮件与订阅线索'}`, `Last ${cfg.lookbackDays} days · ${checkedCount ? `${checkedCount} messages checked` : 'Checking mail and bills'}`) : cur.coverageSummary}</p>
           </div>
-          {issues.length > 0 && <div className="dw-pm-gaps" role="status" data-testid="preset-gaps">
-            <div className="dw-pm-context"><Info size={14} /><strong>{tr('有账号暂时无法读取，已有结果保留', 'Some accounts are unavailable')}</strong></div>
-            {issues.map((g, i) => <p key={i} title={g.summary}>{g.sourceLabel} · {g.kind === 'auth_required' ? tr('已有授权待核验', 'Saved authorization needs checking') : g.kind === 'rate_limited' ? tr('稍后继续检查', 'Will retry later') : tr('暂时无法读取', 'Temporarily unavailable')}</p>)}
-            {b(tr('重试现有连接', 'Retry saved connections'), () => void act('scan', '/scan'), undefined, 'dw-btn', checking)}
-          </div>}
-          {!empty && <div className="dw-pm-metrics" data-testid="preset-metrics">{dash.metrics.filter(m => !['inflight', 'connection_issues'].includes(m.key) || Number(m.value) > 0).map(m => <div key={m.key} className={`dw-pm-metric is-${m.tone || 'neutral'}`}><b>{m.value}</b><span>{m.label}</span></div>)}</div>}
+
+          {!empty && <div className="dw-pm-metrics" data-testid="preset-metrics">{dash.metrics.filter(m => m.key !== 'connection_issues' && m.key !== 'backlog' && (m.key !== 'inflight' || Number(m.value) > 0)).map(m => <div key={m.key} className={`dw-pm-metric is-${m.tone || 'neutral'}`}><b>{m.value}</b><span>{m.label}</span></div>)}</div>}
           {showInfo && <div className="dw-pm-source-info" data-testid="preset-source-info">
             <p>{tr('沿用已有凭证和连接，无需重复授权。', 'Uses your saved connections.')}</p>
-            {sources.map(s => <div key={s.id}><strong>{s.name}</strong><span>{s.state === 'ready' ? tr('已连接', 'Connected') : s.state === 'unsupported' ? tr('已连接，暂不支持此看板的自动汇总', 'Summaries unavailable') : tr('等待恢复检查', 'Waiting to resume checks')}</span></div>)}
-            {notes.map((g, i) => <p key={i} className="dw-pm-scope-note">{g.summary}</p>)}
+            {sources.map(s => <div key={s.id}><strong>{s.name}</strong><span>{s.state === 'ready' ? tr('已连接', 'Connected') : s.state === 'unsupported' ? tr('已连接，暂不支持此看板的自动汇总', 'Summaries unavailable') : tr('等待恢复检查', 'Waiting to resume checks')}</span><small>{tr(s.detail || '', s.detailEn || s.detail || '')}</small></div>)}
+
           </div>}
           {conns !== null && (
             <div className="dw-pm-setup" data-testid="preset-setup">
@@ -148,9 +156,9 @@ export default function PresetMateDashboard({
             </div>
           )}
           {empty && <div className="dw-pm-result-empty" data-testid="preset-result-empty">
-            <ListTodo size={22} aria-hidden="true" /><strong>{checking ? tr('正在检查新邮件', 'Checking new messages') : issues.length ? tr('保留已有结果，稍后继续检查', 'Saved results remain') : noMail ? tr('暂未找到可读取的邮箱', 'No readable mailbox found') : !cur.lastSuccessAt ? tr('等待首次检查', 'Ready to check') : tr('本轮暂未发现需要处理的事项', 'Nothing found in this pass')}</strong>
+            <ListTodo size={22} aria-hidden="true" /><strong>{checking ? tr('正在检查新邮件', 'Checking new messages') : needsAttention ? tr('暂时没有可展示的结果', 'No results to show') : noMail ? tr('暂未找到可读取的邮箱', 'No readable mailbox found') : !cur.lastSuccessAt ? tr('等待首次检查', 'Ready to check') : tr('本轮暂未发现需要处理的事项', 'Nothing found in this pass')}</strong>
             <p>{tr('重要邮件和订阅线索会汇总在这里。', 'Important mail and billing updates appear here.')}</p>
-            {!checking && b(noMail ? tr('查看已有数据源', 'View saved sources') : tr('立即检查', 'Check now'), () => noMail ? openSetup() : void act('scan', '/scan'), undefined, 'dw-btn', cur.status === 'disabled' || cur.status === 'paused')}
+
           </div>}
           {([
             ['action_list', mt.actionList, dash.actionCards, dash.actionCards.length, 'preset-mod-actions', 'preset-toggle-actions', 'preset-quote-mod-actions', 'preset-card'],
@@ -181,7 +189,6 @@ export default function PresetMateDashboard({
                         {b('忽略', () => void act(c.id, `/cards/${encodeURIComponent(c.id)}/ignore`))}
                         {b('↘ 引用聊聊', () => onQuote({ kind: 'preset_card', id: c.id, title: c.title, snippet: `[${c.title}] ${c.summary} (${c.sourceLabel})` }), key === 'action_list' ? 'preset-quote-card' : undefined)}
                       </div>
-                      {key === 'action_list' && c.actions.some(a => a.error) && <div className="dw-pm-err">{c.actions.find(a => a.error)?.error}</div>}
                     </div>
                   ))}
                   {key === 'digest_list' && !allDig && dash.digestTotalCount > visDig.length && b(`展开其余 ${dash.digestTotalCount - visDig.length} 条（共 ${dash.digestTotalCount} 条）`, () => setAllDig(true), 'preset-digest-more', 'dw-btn dw-pm-more')}
