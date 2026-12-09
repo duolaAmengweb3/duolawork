@@ -15,7 +15,7 @@ export default defineConfig({
     outDir: path.join(rootDir, 'dist/web'),
     emptyOutDir: true,
     assetsInlineLimit: 0,
-    rollupOptions:{output:{experimentalMinChunkSize:10000,manualChunks(id){if(id.includes('/node_modules/@xterm/'))return 'xterm';}}}
+    rollupOptions:{output:{experimentalMinChunkSize:12000,manualChunks(id){if(id.includes('/node_modules/@xterm/'))return 'xterm';if(/\/src\/web\/(?:SettingsPage|SettingsNotifications|ConnectorsPage|VaultPage|SchedulesPage|MembersUsagePage)\.tsx$/.test(id))return 'admin-pages';}}}
   },
   server: {
     port: 5178,

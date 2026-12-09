@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Copy, QrCode, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useI18n } from './lib/i18n.js';
@@ -53,6 +53,7 @@ export default function ConnectPhoneModal({
       return '';
     }
   });
+  const addrRef = useRef(addr);
   const [form, setForm] = useState({
     open: false,
     on: false,
@@ -69,7 +70,27 @@ export default function ConnectPhoneModal({
       ...(server ? { server } : {})
     });
     if (!r.ok) return;
-    setMagic(r.data as MagicState);
+    let nextMagic = r.data as MagicState;
+    if (server !== undefined && nextMagic.code) {
+      let synced = server;
+      while (true) {
+        const latest = addrRef.current.trim() || location.origin;
+        if (latest === synced) break;
+        synced = latest;
+        const qrRes = await jreq('/api/v2/auth/magic-qr', 'POST', {
+          code: nextMagic.code,
+          server: latest
+        });
+        if (!qrRes.ok) break;
+        nextMagic = {
+          ...nextMagic,
+          pairUrl: qrRes.data.pairUrl || '',
+          qr: qrRes.data.qr ?? null,
+          originError: qrRes.data.originError || ''
+        };
+      }
+    }
+    setMagic(nextMagic);
     setNow(Date.now());
   };
 
@@ -85,7 +106,7 @@ export default function ConnectPhoneModal({
           return;
         }
       }
-      await refreshQr(addr.trim() || location.origin);
+      await refreshQr(addrRef.current.trim() || location.origin);
     })();
   }, []);
 
@@ -154,7 +175,7 @@ export default function ConnectPhoneModal({
               {magic && (
                 <div className="cpm-act">
                   <span className="cpm-pill">{expired ? L('已失效', 'Expired') : L(`剩余有效时间 ${mmss}`, `Valid ${mmss}`)}</span>
-                  <button type="button" onClick={() => void refreshQr(remote?.enabled ? undefined : addr.trim() || location.origin)}>
+                  <button type="button" onClick={() => void refreshQr(remote?.enabled ? undefined : addrRef.current.trim() || location.origin)}>
                     <RefreshCw size={11} />
                     <span>{L('刷新二维码', 'Refresh QR')}</span>
                   </button>
@@ -181,6 +202,7 @@ export default function ConnectPhoneModal({
                     value={addr}
                     onChange={ev => {
                       const next = ev.target.value;
+                      addrRef.current = next;
                       setAddr(next);
                       try {
                         if (next.trim()) localStorage.setItem('dw-mobile-pair-origin', next.trim());
@@ -191,6 +213,7 @@ export default function ConnectPhoneModal({
                           code: magic.code,
                           server: next.trim() || location.origin
                         }).then(r => {
+                          if (addrRef.current !== next || !r.ok) return;
                           setMagic(prev => (prev ? { ...prev, pairUrl: r.data.pairUrl || '', qr: r.data.qr ?? null, originError: r.data.originError || '' } : prev));
                         });
                       }

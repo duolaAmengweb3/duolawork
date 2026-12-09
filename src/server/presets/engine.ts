@@ -31,6 +31,12 @@ import type {
 
 export const PERSONAL_GLOBAL_PROJECT_ID = '__personal_global__';
 
+const PRESET_UI_LABELS: Record<string, string> = {
+  confirmed: '已核实', inferred: '推断', unknown: '未知', static_hit: '静态命中', context_check: '核对', reproduced: '已复现',
+  active: '正常', paused: '随项目暂停', disabled: '停用', auth_required: '待授权', degraded: '受限',
+  available: '可用', readonly: '只读', limited: '受限', unsupported: '待补齐', offline: '离线'
+};
+
 const parseJson = <T>(raw: unknown, fallback: T): T => {
   try { return JSON.parse(String(raw ?? '')) as T; } catch { return fallback; }
 };
@@ -255,7 +261,8 @@ export class PresetMateEngine {
       capabilities,
       gaps: allGaps,
       autoRules,
-      pendingCandidatesCount
+      pendingCandidatesCount,
+      labels: PRESET_UI_LABELS
     };
   }
 
@@ -805,7 +812,7 @@ export class PresetMateEngine {
         { key: 'open', label: '待确认', value: actionCards.filter(c => c.state === 'open' || c.state === 'conflict').length, tone: 'warn' }
       ],
       actionCards, digestCards, digestDefaultVisible: 5, digestTotalCount: digestCards.length,
-      capabilities: [], gaps: [], autoRules: this.listAutoRules(instanceId), pendingCandidatesCount: 0
+      capabilities: [], gaps: [], autoRules: this.listAutoRules(instanceId), pendingCandidatesCount: 0, labels: PRESET_UI_LABELS
     };
   }
 

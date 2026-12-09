@@ -1145,4 +1145,5 @@ export interface PresetMateDashboardView {
   gaps: PresetGapNotice[];
   autoRules: PresetMateAutoRuleRecord[];
   pendingCandidatesCount: number;
+  labels?: Record<string, string>;
 }

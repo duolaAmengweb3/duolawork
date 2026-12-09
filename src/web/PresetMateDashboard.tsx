@@ -1,12 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PresetMateConfig, PresetMateDashboardView, PresetMateInstanceRecord } from '../shared/types.js';
 import type { SpaceReferenceChip } from './CollaborationSpacePanel.js';
 
-const L: Record<string, string> = {
-  confirmed: '已核实', inferred: '推断', unknown: '未知', static_hit: '静态命中', context_check: '核对', reproduced: '已复现',
-  active: '正常', paused: '随项目暂停', disabled: '停用', auth_required: '待授权', degraded: '受限',
-  available: '可用', readonly: '只读', limited: '受限', unsupported: '待补齐', offline: '离线'
-};
+const b = (c: any, on: () => void, t?: string, k = 'dw-btn', ds?: boolean, ti?: string, st?: string) =>
+  <button type="button" className={k} data-testid={t} data-action-status={st} disabled={ds} title={ti} onClick={on}>{c}</button>;
 
 export default function PresetMateDashboard({
   instance, hasDesktopDialog, onQuote, onRefresh
@@ -15,20 +12,18 @@ export default function PresetMateDashboard({
   onQuote: (ref: SpaceReferenceChip) => void; onRefresh: () => void;
 }) {
   const [dash, setDash] = useState<PresetMateDashboardView | null>(null);
-  const [setup, setSetup] = useState(false);
+  const [conns, setConns] = useState<Array<{ id: string; name: string }> | null>(null);
   const [allDig, setAllDig] = useState(false);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
-  const [conns, setConns] = useState<Array<{ id: string; name: string }>>([]);
-  const [dir, setDir] = useState('');
+  const dirRef = useRef<HTMLInputElement>(null);
 
-  const req = useCallback(async (url: string, body?: unknown, method = 'POST') => {
-    const r = await fetch(url, { method, ...(body !== undefined ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
+  const req = useCallback(async (u: string, body?: unknown, method = 'POST') => {
+    const r = await fetch(u, { method, ...(body !== undefined ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
     return { ok: r.ok, d: await r.json().catch(() => ({})) };
   }, []);
-  const api = useCallback((sub: string, body?: unknown, method = 'POST') =>
-    req(`/api/v2/presets/${encodeURIComponent(instance.id)}${sub}`, body, method), [req, instance.id]);
-
+  const api = useCallback((s: string, body?: unknown, m = 'POST') =>
+    req(`/api/v2/presets/${encodeURIComponent(instance.id)}${s}`, body, m), [req, instance.id]);
   const load = useCallback(async () => {
     const { ok, d } = await api('/dashboard', undefined, 'GET').catch(() => ({ ok: false, d: {} }));
     if (ok && d.dashboard) setDash(d.dashboard);
@@ -49,19 +44,17 @@ export default function PresetMateDashboard({
     await load();
   };
 
-  const act = async (key: string, sub: string, body?: unknown) => {
-    setErr(''); setBusy(key);
+  const act = async (k: string, s: string, body?: unknown) => {
+    setErr(''); setBusy(k);
     try {
-      const { ok, d } = await api(sub, body);
+      const { ok, d } = await api(s, body);
       if (!ok) setErr(d.message || '失败');
       if (d.dashboard) setDash(d.dashboard);
       onRefresh();
     } finally { setBusy(''); }
   };
 
-  const cur = dash?.instance ?? instance;
-  const cfg = cur.config;
-  const col = Boolean(cfg.collapsed);
+  const cur = dash?.instance ?? instance, cfg = cur.config, col = Boolean(cfg.collapsed), L = dash?.labels ?? {};
   const mt = dash?.manifest.defaultModuleTitles ?? { metrics: '概览', actionList: '待确认', digestList: '摘要' };
   const visDig = allDig ? (dash?.digestCards ?? []) : (dash?.digestCards ?? []).slice(0, dash?.digestDefaultVisible ?? 5);
 
@@ -72,30 +65,23 @@ export default function PresetMateDashboard({
         <span className={`dw-pm-pill is-${cur.status}`}>{L[cur.status] || cur.status}</span>
         <span className="dw-pm-cov" title={cur.coverageSummary || ''}>{cur.coverageSummary || '请配置后扫描'}</span>
         <div className="dw-pm-btns">
-          <button type="button" className="dw-btn" data-testid="preset-scan-btn" disabled={busy === 'scan' || cur.status === 'disabled' || cur.status === 'paused'} onClick={() => void act('scan', '/scan')}>
-            {busy === 'scan' ? '巡检中…' : '↻ 扫一次'}
-          </button>
-          <button type="button" className="dw-btn" data-testid="preset-setup-btn" onClick={() => {
-            const nxt = !setup; setSetup(nxt);
-            if (nxt && !conns.length) void req('/api/v2/presets/probe', { presetId: instance.presetId, config: cfg, projectId: instance.projectId }).then(({ d }) => Array.isArray(d.connectors) && setConns(d.connectors)).catch(() => {});
-          }}>⚙ 配置</button>
-          <button type="button" className="dw-btn" data-testid="preset-collapse-btn" onClick={() => void patch({ collapsed: !col })}>
-            {col ? '▾ 展开' : '▴ 收起'}
-          </button>
+          {b(busy === 'scan' ? '巡检中…' : '↻ 扫一次', () => void act('scan', '/scan'), 'preset-scan-btn', 'dw-btn', busy === 'scan' || cur.status === 'disabled' || cur.status === 'paused')}
+          {b('⚙ 配置', () => {
+            if (conns) return setConns(null);
+            setConns([]);
+            void req('/api/v2/presets/probe', { presetId: instance.presetId, config: cfg, projectId: instance.projectId }).then(({ d }) => Array.isArray(d.connectors) && setConns(d.connectors)).catch(() => {});
+          }, 'preset-setup-btn')}
+          {b(col ? '▾ 展开' : '▴ 收起', () => void patch({ collapsed: !col }), 'preset-collapse-btn')}
         </div>
       </header>
       {!col && dash && (
         <div className="dw-pm-body">
           {err && <div className="dw-pm-err">{err}</div>}
           {dash.gaps.length > 0 && <div className="dw-pm-gaps" data-testid="preset-gaps">{dash.gaps.map((g, i) => <div key={i}>⚠ {g.summary}</div>)}</div>}
-          <div className="dw-pm-metrics" data-testid="preset-metrics">
-            {dash.metrics.map(m => <div key={m.key} className={`dw-pm-metric is-${m.tone || 'neutral'}`}><b>{m.value}</b><span>{m.label}</span></div>)}
-          </div>
-          {setup && (
+          <div className="dw-pm-metrics" data-testid="preset-metrics">{dash.metrics.map(m => <div key={m.key} className={`dw-pm-metric is-${m.tone || 'neutral'}`}><b>{m.value}</b><span>{m.label}</span></div>)}</div>
+          {conns !== null && (
             <div className="dw-pm-setup" data-testid="preset-setup">
-              <div className="dw-pm-row"><b>能力矩阵与数据源</b>
-                <button type="button" className="dw-btn" onClick={() => void patch({ enabled: !cfg.enabled }, cfg.enabled ? 'disabled' : 'active')}>{cfg.enabled ? '停用' : '启用'}</button>
-              </div>
+              <div className="dw-pm-row"><b>能力矩阵与数据源</b>{b(cfg.enabled ? '停用' : '启用', () => void patch({ enabled: !cfg.enabled }, cfg.enabled ? 'disabled' : 'active'))}</div>
               <div className="dw-pm-caps">{dash.capabilities.map((c, i) => <div key={i} className="dw-pm-cap"><span>{c.connectorName}·{c.label}</span><em className={`is-${c.status}`}>{L[c.status] || c.status}</em>{c.reason && <small>{c.reason}</small>}</div>)}</div>
               {conns.length > 0 && <div className="dw-pm-checks">{conns.map(c => {
                 const on = cfg.connectorIds.includes(c.id);
@@ -104,14 +90,14 @@ export default function PresetMateDashboard({
               {dash.manifest.supportsLocalDirectories && (
                 <div className="dw-pm-dirs">
                   <div className="dw-pm-row">
-                    <input className="dw-input" placeholder="目录路径…" value={dir} onChange={e => setDir(e.target.value)} />
-                    <button type="button" className="dw-btn" onClick={() => { if (dir.trim()) { const p = dir.trim(); setDir(''); void patch({ localDirectories: [...new Set([...cfg.localDirectories, p])] }); } }}>添加</button>
-                    {hasDesktopDialog && <button type="button" className="dw-btn" onClick={() => void req('/api/v2/desktop/choose-directory', {}).then(({ d }) => d.path && patch({ localDirectories: [...new Set([...cfg.localDirectories, d.path])] }))}>选文件夹</button>}
+                    <input ref={dirRef} className="dw-input" placeholder="目录路径…" />
+                    {b('添加', () => { const p = dirRef.current?.value.trim(); if (p) { dirRef.current!.value = ''; void patch({ localDirectories: [...new Set([...cfg.localDirectories, p])] }); } })}
+                    {hasDesktopDialog && b('选文件夹', () => void req('/api/v2/desktop/choose-directory', {}).then(({ d }) => d.path && patch({ localDirectories: [...new Set([...cfg.localDirectories, d.path])] })))}
                   </div>
-                  {cfg.localDirectories.map(d => <div key={d} className="dw-pm-dir-item"><code>{d}</code><button type="button" onClick={() => void patch({ localDirectories: cfg.localDirectories.filter(x => x !== d) })}>✕</button></div>)}
+                  {cfg.localDirectories.map(d => <div key={d} className="dw-pm-dir-item"><code>{d}</code>{b('✕', () => void patch({ localDirectories: cfg.localDirectories.filter(x => x !== d) }), undefined, '')}</div>)}
                 </div>
               )}
-              <div className="dw-pm-row"><span>时间窗</span>{[7, 30, 90, 180].map(d => <button key={d} type="button" className={`dw-btn ${cfg.lookbackDays === d ? 'is-on' : ''}`} onClick={() => void patch({ lookbackDays: d })}>{d}天</button>)}</div>
+              <div className="dw-pm-row"><span>时间窗</span>{[7, 30, 90, 180].map(d => <span key={d}>{b(`${d}天`, () => void patch({ lookbackDays: d }), undefined, `dw-btn ${cfg.lookbackDays === d ? 'is-on' : ''}`)}</span>)}</div>
               {dash.autoRules.length > 0 && <div className="dw-pm-rules">{dash.autoRules.map(r => <label key={r.id}><input type="checkbox" checked={r.enabled} onChange={() => void api(`/rules/${encodeURIComponent(r.id)}`, { enabled: !r.enabled }, 'PATCH').then(load)} /><span>{r.label} ({r.presetVersion})</span></label>)}</div>}
             </div>
           )}
@@ -123,8 +109,8 @@ export default function PresetMateDashboard({
             return (
               <div key={key} className="dw-pm-mod" data-testid={modId}>
                 <div className="dw-pm-mod-hd">
-                  <button type="button" className="dw-pm-toggle" data-testid={togId} onClick={() => void patch({ collapsedModules: { ...cfg.collapsedModules, [key]: !mCol } })}>{mCol ? '▸' : '▾'} {title} ({total})</button>
-                  <button type="button" className="dw-pm-qbtn" data-testid={qId} onClick={() => onQuote({ kind: 'preset_module', id: `${cur.id}:${key}`, title: `${cur.title}·${title}`, snippet: `[${cur.title}·${title}·${total}条] ${list.slice(0, 3).map(c => c.title).join('/')}` })}>↘ 引用本模块</button>
+                  {b(`${mCol ? '▸' : '▾'} ${title} (${total})`, () => void patch({ collapsedModules: { ...cfg.collapsedModules, [key]: !mCol } }), togId, 'dw-pm-toggle')}
+                  {b('↘ 引用本模块', () => onQuote({ kind: 'preset_module', id: `${cur.id}:${key}`, title: `${cur.title}·${title}`, snippet: `[${cur.title}·${title}·${total}条] ${list.slice(0, 3).map(c => c.title).join('/')}` }), qId, 'dw-pm-qbtn')}
                 </div>
                 {!mCol && <div className="dw-pm-list">
                   {list.length === 0 && <div className="dw-pm-empty">暂无记录</div>}
@@ -134,21 +120,19 @@ export default function PresetMateDashboard({
                       <p>{c.summary}</p>
                       <div className="dw-pm-card-acts">
                         {key === 'action_list' && c.actions.map(a => {
-                          const b = busy === a.id || a.status === 'running';
-                          if (a.capabilityStatus === 'unsupported' || a.capabilityStatus === 'readonly') return <button key={a.id} type="button" className="dw-btn" disabled title={a.disabledReason}>{a.label}</button>;
-                          if (a.status === 'succeeded' && a.reversible && !a.rolledBack) return <button key={a.id} type="button" className="dw-btn" disabled={b} onClick={() => void act(a.id, `/actions/${encodeURIComponent(a.id)}/rollback`, {})}>撤销</button>;
+                          const run = busy === a.id || a.status === 'running';
+                          if (a.capabilityStatus === 'unsupported' || a.capabilityStatus === 'readonly') return <span key={a.id}>{b(a.label, () => {}, undefined, 'dw-btn', true, a.disabledReason)}</span>;
+                          if (a.status === 'succeeded' && a.reversible && !a.rolledBack) return <span key={a.id}>{b('撤销', () => void act(a.id, `/actions/${encodeURIComponent(a.id)}/rollback`, {}), undefined, 'dw-btn', run)}</span>;
                           if (a.status === 'succeeded') return <span key={a.id} className="dw-pm-done">{a.rolledBack ? '已恢复' : '已完成'}</span>;
-                          return <button key={a.id} type="button" className="dw-btn" data-action-status={a.status} disabled={b} onClick={() => void act(a.id, `/actions/${encodeURIComponent(a.id)}/execute`, {})}>{b ? '执行中…' : a.status === 'unknown' ? '回读核对' : a.label}</button>;
+                          return <span key={a.id}>{b(run ? '执行中…' : a.status === 'unknown' ? '回读核对' : a.label, () => void act(a.id, `/actions/${encodeURIComponent(a.id)}/execute`, {}), undefined, 'dw-btn', run, undefined, a.status)}</span>;
                         })}
-                        <button type="button" className="dw-btn" onClick={() => void act(c.id, `/cards/${encodeURIComponent(c.id)}/ignore`)}>忽略</button>
-                        <button type="button" className="dw-btn" data-testid={key === 'action_list' ? 'preset-quote-card' : undefined} onClick={() => onQuote({ kind: 'preset_card', id: c.id, title: c.title, snippet: `[${c.title}] ${c.summary} (${c.sourceLabel})` })}>↘ 引用聊聊</button>
+                        {b('忽略', () => void act(c.id, `/cards/${encodeURIComponent(c.id)}/ignore`))}
+                        {b('↘ 引用聊聊', () => onQuote({ kind: 'preset_card', id: c.id, title: c.title, snippet: `[${c.title}] ${c.summary} (${c.sourceLabel})` }), key === 'action_list' ? 'preset-quote-card' : undefined)}
                       </div>
                       {key === 'action_list' && c.actions.some(a => a.error) && <div className="dw-pm-err">{c.actions.find(a => a.error)?.error}</div>}
                     </div>
                   ))}
-                  {key === 'digest_list' && !allDig && dash.digestTotalCount > visDig.length && (
-                    <button type="button" className="dw-btn dw-pm-more" data-testid="preset-digest-more" onClick={() => setAllDig(true)}>展开其余 {dash.digestTotalCount - visDig.length} 条（共 {dash.digestTotalCount} 条）</button>
-                  )}
+                  {key === 'digest_list' && !allDig && dash.digestTotalCount > visDig.length && b(`展开其余 ${dash.digestTotalCount - visDig.length} 条（共 ${dash.digestTotalCount} 条）`, () => setAllDig(true), 'preset-digest-more', 'dw-btn dw-pm-more')}
                 </div>}
               </div>
             );

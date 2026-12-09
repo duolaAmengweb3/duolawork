@@ -11,7 +11,7 @@ import { WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
 import type { DelegationView } from './DelegationPanel.js';
 import { ThreadStatusHud, MobileHudStrip } from './ThreadStatusHud.js';
 import { WorkMateBriefBar, WorkMateRemember } from './WorkMateBrief.js';
-import { WorkMateForward } from './WorkMateForward.js';
+import { ReplyIcon, WorkMateForward } from './WorkMateForward.js';
 import type { WorkMateConflict } from './WorkMateConflicts.js';
 import type { MessageRelayMeta, WorkMateFlowRecord, WorkMateRecord, WorkMateWatchRecord } from '../shared/types.js';
 import { localizeOutcomeLabel, outcomeStatus } from '../shared/task-progress.js';
@@ -97,6 +97,7 @@ import {
   type WorkbenchNavPage
 } from './CollaborationSpacePanel.js';
 import {
+  copyText,
   MarkdownView,
   triggerMediaDownload,
   type MarkdownImageActions,
@@ -430,6 +431,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [presetInstances, setPresetInstances] = useState<PresetMateInstanceRecord[]>([]);
   const [presetCatalog, setPresetCatalog] = useState<PresetMateManifest[]>([]);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
@@ -2781,6 +2783,23 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     setTimeout(() => inputRef.current?.focus(), 40);
   };
 
+  const copyMessageBody = (id: string, text: string) => {
+    copyText(text);
+    setCopiedMsgId(id);
+    setTimeout(() => setCopiedMsgId((cur) => (cur === id ? null : cur)), 1500);
+  };
+
+  const quoteMessageToComposer = (id: string, text: string, author: string) => {
+    if (!activeThreadId) return;
+    const preview = text.replace(/\s+/g, ' ').trim().slice(0, 120);
+    addDraftRefs(activeThreadId, [{
+      kind: 'message',
+      id,
+      title: `${author}: ${preview.slice(0, 36)}`,
+      snippet: `「${author}」：${preview}`
+    }]);
+  };
+
   const handleQuoteToChat = (ref: SpaceReferenceChip) => {
     const targetId = spaceChatThread?.id;
     if (!targetId) return;
@@ -4626,8 +4645,11 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         }
                       }}
                     />
-                  ) : (
-                    visibleMessages.map((m) => {
+                  ) : (() => {
+                    const fwdTargets = [{ id: mainThreadId, title: L('主会话', 'Main conversation') }, ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))];
+                    const fwdOthers = threads.filter(t => t.id !== mainThreadId && !familyMates.some(fm => fm.thread.id === t.id) && t.status === 'active').slice(0, 8).map(t => ({ id: t.id, title: t.title }));
+                    const copyLbl = L('复制', 'Copy'), copiedLbl = L('已复制', 'Copied'), quoteLbl = L('引用', 'Quote');
+                    return visibleMessages.map((m) => {
                       if (m.authorKind === 'switch_notice') {
                         if (m.handoffMeta) {
                           return m.handoffMeta.fromMemberId === m.handoffMeta.toMemberId
@@ -4896,10 +4918,6 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                   ? L('等你处理', 'Needs your input') : L('尚未完成', 'Not finished')}</span>}
                                 <div className="message-header-actions">
                                   {!isPendingThreadId(activeThread.id) && <WorkMateRemember message={m} enabled={briefEnrichmentEnabled} />}
-                                  <WorkMateForward message={m} targets={[
-                                    { id: mainThreadId, title: L('主会话', 'Main conversation') },
-                                    ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))
-                                  ]} />
                                   {!isPendingThreadId(activeThread.id) && m.body.trim() && (
                                     <button
                                       type="button"
@@ -5124,12 +5142,28 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                 </div>
                               );
                             })()}
+                            {Boolean(displayBody.trim() && !running && m.turnStatus !== 'queued' && !isPendingThreadId(activeThread.id)) && (() => {
+                              const cpL = copiedMsgId === m.id ? copiedLbl : copyLbl;
+                              return (
+                              <div className="message-footer-actions" data-testid="message-footer-actions">
+                                <button type="button" data-testid="msg-copy-btn" className={`msg-footer-btn${copiedMsgId === m.id ? ' is-copied' : ''}`}
+                                  aria-label={cpL} title={cpL} onClick={() => copyMessageBody(m.id, displayBody || m.body)}>
+                                  {copiedMsgId === m.id ? <Check size={13} strokeWidth={2} /> : <Copy size={13} strokeWidth={1.75} />}
+                                </button>
+                                <button type="button" data-testid="msg-quote-btn" className="msg-footer-btn"
+                                  aria-label={quoteLbl} title={quoteLbl} onClick={() => quoteMessageToComposer(m.id, displayBody || m.body, senderName)}>
+                                  <ReplyIcon />
+                                </button>
+                                <WorkMateForward message={m} sourceTitle={activeThread.title} targets={fwdTargets} otherThreads={fwdOthers} />
+                              </div>
+                              );
+                            })()}
                           </div>
                         </article>
                         </React.Fragment>
                       );
-                    })
-                  )}
+                    });
+                  })()}
                 </div>
 
                 {controlsEnabled && Boolean(waitingForTurn || activeQueue?.items.length || activeApprovals?.approvals.length) &&
@@ -5220,7 +5254,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         const RefIcon =
                           ref.kind === 'todo'
                             ? CheckCircle2
-                            : ref.kind === 'link'
+                            : ref.kind === 'link' || ref.kind === 'message'
                               ? Link2
                               : ref.kind === 'document'
                                 ? FileText
@@ -5237,6 +5271,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                   } else {
                                     setHudPopoverOpen(true);
                                   }
+                                } else if (ref.kind === 'message') {
+                                  flashMessageHighlight(ref.id);
                                 } else if (ref.kind === 'file') {
                                   void openMaterialPopout({ kind: 'file', id: ref.id, threadId: activeThread.id, title: ref.title });
                                 } else {

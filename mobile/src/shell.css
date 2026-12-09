@@ -662,9 +662,17 @@ body {
   border-radius: 8px;
 }
 
-.native-content .workmate-forward > button {
-  min-width: 30px;
-  min-height: 30px;
+.native-content .message-footer-actions {
+  opacity: 1;
+  gap: 4px;
+}
+
+.native-content .workmate-forward > button,
+.native-content .msg-footer-btn {
+  min-width: 28px;
+  min-height: 28px;
+  width: 28px;
+  height: 28px;
 }
 
 /* Mobile 1-line HUD strip + Sheet controls */

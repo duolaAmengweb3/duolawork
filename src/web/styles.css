@@ -1983,3 +1983,15 @@ button.turn-tool-row { cursor: pointer; }
 .dw-pm-card-acts .dw-btn,.dw-pm-more{padding:2px 8px;font-size:11px;height:24px}
 .dw-pm-done{font-size:11px;color:var(--primary)}
 @media(max-width:600px){.dw-pm-wrap{margin:4px 6px}.dw-pm-bar{flex-wrap:wrap}.dw-pm-wrap.is-collapsed .dw-pm-bar{flex-wrap:nowrap}}
+.message-footer-actions{display:flex;align-items:center;gap:2px;margin-top:4px;position:relative;opacity:.78;transition:opacity .15s ease}
+.owner-message .message-footer-actions{justify-content:flex-end}
+.chat-message:is(:hover,:focus-within) .message-footer-actions,.message-footer-actions:has(.workmate-forward > button[aria-expanded="true"]){opacity:1}
+.msg-footer-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border-radius:6px;color:var(--muted-foreground);cursor:pointer;transition:background .15s ease,color .15s ease}
+.msg-footer-btn:hover{background:var(--muted);color:var(--foreground)}
+.msg-footer-btn.is-copied{color:var(--primary)}
+.message-footer-actions .workmate-forward{display:inline-flex;align-items:center;gap:4px;position:relative}
+.message-footer-actions .workmate-forward>small{font-size:11px;color:var(--muted-foreground);white-space:nowrap}
+.message-footer-actions .workmate-forward .workmate-form{position:absolute;z-index:20;inset-block-end:calc(100% + 6px);inset-block-start:auto;inset-inline-start:0;width:min(296px,82vw);max-height:260px;overflow:auto;padding:10px;background:var(--card);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.14)}
+.message-footer-actions .workmate-forward .workmate-form.is-down{inset-block-start:calc(100% + 6px);inset-block-end:auto}
+.owner-message .message-footer-actions .workmate-forward .workmate-form{inset-inline-start:auto;inset-inline-end:0}
+@media(max-width:600px){.message-footer-actions{opacity:1;gap:4px}.msg-footer-btn{width:28px;height:28px}}

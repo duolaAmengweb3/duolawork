@@ -22,6 +22,20 @@ import {
 } from 'lucide-react';
 import { useI18n } from './lib/i18n.js';
 
+export function copyText(text: string): void {
+  const fb = () => {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  };
+  if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(text).catch(fb);
+  else fb();
+}
+
 export interface MarkdownHeadingItem {
   id: string;
   level: number;
@@ -107,12 +121,7 @@ function CodeBlockCard({
 }): React.JSX.Element {
   const { L } = useI18n();
   const [copied, setCopied] = useState(false);
-  const handleCopy = () => {
-    void navigator.clipboard?.writeText(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    });
-  };
+  const handleCopy = () => { copyText(code); setCopied(true); setTimeout(() => setCopied(false), 1800); };
   return (
     <div className="dw-code-block">
       <div className="dw-code-header">
@@ -383,12 +392,9 @@ function LocalFileRefChip({ parsed, label, canPreview, resolver }: {
   const [copied, setCopied] = useState(false);
   const Icon = parsed.previewKind === 'text' ? FileText : File;
   const fullRef = parsed.lineRange ? `${parsed.cleanPath}#${parsed.lineRange}` : parsed.cleanPath;
-  const copy = () => {
-    void navigator.clipboard?.writeText(parsed.cleanPath).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1400);
-  };
+  const copy = () => { copyText(parsed.cleanPath); setCopied(true); setTimeout(() => setCopied(false), 1400); };
   const isAbs = /^(?:\/|[A-Za-z]:[/\\])/.test(parsed.cleanPath);
+  const cpT = L('复制路径', 'Copy path'), qtT = L('引用进对话', 'Quote to chat'), rvT = L('在访达中显示', 'Reveal in Finder');
   return (
     <span className="dw-local-file-chip">
       <button type="button" className="dw-space-ref-chip"
@@ -397,14 +403,14 @@ function LocalFileRefChip({ parsed, label, canPreview, resolver }: {
         onClick={() => canPreview ? resolver!.onOpenWorkspaceFile!(parsed.cleanPath, label, parsed.previewKind) : copy()}>
         <Icon size={12} /><span>{label}</span>
       </button>
-      <button type="button" className="dw-local-file-act" title={L('复制路径', 'Copy path')} aria-label={L('复制路径', 'Copy path')} onClick={copy}>
+      <button type="button" className="dw-local-file-act" title={cpT} aria-label={cpT} onClick={copy}>
         {copied ? <Check size={11} /> : <Copy size={11} />}
       </button>
-      {resolver?.onQuoteLocalFile && <button type="button" className="dw-local-file-act" title={L('引用进对话', 'Quote to chat')} aria-label={L('引用进对话', 'Quote to chat')}
+      {resolver?.onQuoteLocalFile && <button type="button" className="dw-local-file-act" title={qtT} aria-label={qtT}
         onClick={() => resolver.onQuoteLocalFile!({ path: parsed.cleanPath, label, lineRange: parsed.lineRange })}>
         <Link2 size={11} />
       </button>}
-      {isAbs && resolver?.onRevealLocalFile && <button type="button" className="dw-local-file-act" title={L('在访达中显示', 'Reveal in Finder')} aria-label={L('在访达中显示', 'Reveal in Finder')}
+      {isAbs && resolver?.onRevealLocalFile && <button type="button" className="dw-local-file-act" title={rvT} aria-label={rvT}
         onClick={() => resolver.onRevealLocalFile!(parsed.cleanPath)}>
         <Folder size={11} />
       </button>}
