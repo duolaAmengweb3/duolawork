@@ -230,6 +230,25 @@ fs.mkdirSync(ptyNative,{recursive:true});
 for(const name of ['pty.node','spawn-helper'])fs.copyFileSync(path.join(ptySource,'prebuilds',nativePlatform,name),path.join(ptyNative,name));
 fs.chmodSync(path.join(ptyNative,'spawn-helper'),0o755);
 
+// Ship playwright-core runtime only (without vite viewer, types, maps, or tools/wasm) for built-in browser automation.
+const pwSource = path.dirname(createRequire(import.meta.url).resolve('playwright-core/package.json'));
+const pwTarget = path.join(embeddedAppDir, 'node_modules', 'playwright-core');
+fs.mkdirSync(pwTarget, { recursive: true });
+for (const name of ['package.json', 'LICENSE', 'NOTICE', 'browsers.json', 'index.js', 'index.mjs']) {
+  const srcFile = path.join(pwSource, name);
+  if (fs.existsSync(srcFile)) fs.copyFileSync(srcFile, path.join(pwTarget, name));
+}
+const pwExcluded = new Set([
+  path.join(pwSource, 'lib', 'vite'),
+  path.join(pwSource, 'lib', 'tools'),
+  path.join(pwSource, 'lib', 'webp_codec.wasm'),
+  path.join(pwSource, 'lib', 'webp_codec.LICENSE')
+]);
+fs.cpSync(path.join(pwSource, 'lib'), path.join(pwTarget, 'lib'), {
+  recursive: true,
+  filter: source => !pwExcluded.has(source) && !source.endsWith('.map') && !source.endsWith('.d.ts') && !source.endsWith('.test.js')
+});
+
 fs.writeFileSync(
   path.join(embeddedAppDir, 'package.json'),
   JSON.stringify(
@@ -389,6 +408,14 @@ try {
     const replay=await (await fetch(terminalBase+'/output')).json();assert.equal(replay.data,screen.data,'PTY buffer must survive reconnect');
     assert.equal((await fetch(terminalBase,{method:'DELETE'})).status,200);
     console.log('[package:mac] signed Electron N-API PTY executed pwd && node -v and replayed its buffer');
+
+    // Verify packaged playwright-core loads cleanly inside DuolaWork.app.
+    execFileSync(execBin, ['-e', `const pw = require('./Contents/Resources/app/node_modules/playwright-core'); if (typeof pw.chromium?.connectOverCDP !== 'function') process.exit(1);`], {
+      cwd: targetApp,
+      env: { ...cleanEnv, ELECTRON_RUN_AS_NODE: '1' },
+      stdio: 'inherit'
+    });
+    console.log('[package:mac] verified embedded playwright-core runtime inside packaged app');
 
   } finally {
     await stopChild(pass1.child);
