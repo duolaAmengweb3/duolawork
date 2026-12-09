@@ -201,11 +201,14 @@ export interface MarkdownSpaceFolderRef {
 export interface MarkdownSpaceResolver {
   threadId?: string;
   hasWorkspace?: boolean;
+  workspacePath?: string | null;
   items: MarkdownSpaceItemRef[];
   folders: MarkdownSpaceFolderRef[];
   onOpenItem: (item: MarkdownSpaceItemRef) => void;
   onOpenFolder: (folderId: string) => void;
   onOpenWorkspaceFile?: (filePath: string, label: string, previewKind: string) => void;
+  onQuoteLocalFile?: (ref: { path: string; label: string; lineRange?: string }) => void;
+  onRevealLocalFile?: (filePath: string) => void;
 }
 
 type ResolvedSpaceTarget =
@@ -345,7 +348,7 @@ function extractSpaceFileId(src: string): string | null {
   try { return decodeURIComponent(m[1]); } catch { return null; }
 }
 
-function parseFileHref(raw: string): { cleanPath: string; previewKind: string } | null {
+function parseFileHref(raw: string): { cleanPath: string; previewKind: string; lineRange?: string } | null {
   const s = raw.trim();
   if (!s || s.startsWith('#') || s.startsWith('/api/v2/') || /^(?:https?|mailto|tel|javascript|vbscript|data):/i.test(s)) return null;
   let p = s;
@@ -354,10 +357,59 @@ function parseFileHref(raw: string): { cleanPath: string; previewKind: string } 
     try { p = decodeURIComponent(u); } catch { p = u; }
     p = p.replace(/^\/([A-Za-z]:)/, '$1');
   }
+  const anchor = p.match(/(?:#(L\d+(?:-L?\d+)?)|:(\d+(?::\d+)?))$/);
   const cleanPath = p.replace(/(?:#.*|:\d+(?::\d+)?)$/, '').trim();
   if (!cleanPath || cleanPath.startsWith('//') || !(/^(?:\/|\.\.?\/|[A-Za-z]:[/\\])/.test(cleanPath) || /\.[a-z0-9]{1,10}$/i.test(cleanPath))) return null;
   const fileName = cleanPath.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop();
-  return fileName ? { cleanPath, previewKind: detectPreviewKind(fileName, '') || 'binary' } : null;
+  return fileName ? { cleanPath, previewKind: detectPreviewKind(fileName, '') || 'binary', lineRange: anchor?.[1] || anchor?.[2] } : null;
+}
+
+function isInsideWorkspace(cleanPath: string, workspacePath?: string | null): boolean {
+  if (!workspacePath) return false;
+  const norm = (v: string) => v.replace(/\\/g, '/').replace(/\/+$/, '').replace(/^\/private\/(var|tmp)(?=\/)/, '/$1');
+  const target = norm(cleanPath);
+  if (!/^(?:\/|[A-Za-z]:\/)/.test(target)) return !target.split('/').includes('..');
+  const root = norm(workspacePath);
+  return Boolean(root) && (target === root || target.startsWith(root + '/'));
+}
+
+function LocalFileRefChip({ parsed, label, canPreview, resolver }: {
+  parsed: { cleanPath: string; previewKind: string; lineRange?: string };
+  label: string;
+  canPreview: boolean;
+  resolver?: MarkdownSpaceResolver;
+}) {
+  const { L } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const Icon = parsed.previewKind === 'text' ? FileText : File;
+  const fullRef = parsed.lineRange ? `${parsed.cleanPath}#${parsed.lineRange}` : parsed.cleanPath;
+  const copy = () => {
+    void navigator.clipboard?.writeText(parsed.cleanPath).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
+  };
+  const isAbs = /^(?:\/|[A-Za-z]:[/\\])/.test(parsed.cleanPath);
+  return (
+    <span className="dw-local-file-chip">
+      <button type="button" className="dw-space-ref-chip"
+        {...(canPreview ? { 'data-workspace-file': parsed.cleanPath } : { 'data-local-file': parsed.cleanPath })}
+        title={fullRef}
+        onClick={() => canPreview ? resolver!.onOpenWorkspaceFile!(parsed.cleanPath, label, parsed.previewKind) : copy()}>
+        <Icon size={12} /><span>{label}</span>
+      </button>
+      <button type="button" className="dw-local-file-act" title={L('复制路径', 'Copy path')} aria-label={L('复制路径', 'Copy path')} onClick={copy}>
+        {copied ? <Check size={11} /> : <Copy size={11} />}
+      </button>
+      {resolver?.onQuoteLocalFile && <button type="button" className="dw-local-file-act" title={L('引用进对话', 'Quote to chat')} aria-label={L('引用进对话', 'Quote to chat')}
+        onClick={() => resolver.onQuoteLocalFile!({ path: parsed.cleanPath, label, lineRange: parsed.lineRange })}>
+        <Link2 size={11} />
+      </button>}
+      {isAbs && resolver?.onRevealLocalFile && <button type="button" className="dw-local-file-act" title={L('在访达中显示', 'Reveal in Finder')} aria-label={L('在访达中显示', 'Reveal in Finder')}
+        onClick={() => resolver.onRevealLocalFile!(parsed.cleanPath)}>
+        <Folder size={11} />
+      </button>}
+    </span>
+  );
 }
 
 export function triggerMediaDownload(src: string, label: string, onDownloadLocal?: (src: string, name: string) => void): void {
@@ -492,20 +544,19 @@ function renderResolvedHref(
     ? (() => { const it = resolver?.items.find((x) => x.kind === 'file' && x.id === spaceId); return it ? { type: 'item', item: it } : null; })()
     : parsed ? resolveSpaceRef(parsed.cleanPath, resolver) : null;
   const spaceItem = matchedTarget?.type === 'item' && matchedTarget.item.kind === 'file' ? matchedTarget.item : undefined;
-  const canReadWs = Boolean(resolver?.threadId && resolver.hasWorkspace);
+  const canReadWs = Boolean(resolver?.threadId && resolver.hasWorkspace && parsed && isInsideWorkspace(parsed.cleanPath, resolver.workspacePath));
   const src = spaceId ? href : spaceItem ? `/api/v2/space/files/${encodeURIComponent(spaceItem.id)}`
     : parsed && canReadWs ? `/api/v2/threads/${encodeURIComponent(resolver!.threadId!)}/workspace-file?path=${encodeURIComponent(parsed.cleanPath)}`
     : allowedMediaUrl ? href : '';
   const kind = spaceItem?.previewKind || (spaceId ? detectPreviewKind(label, '') : parsed?.previewKind) || (isImgToken ? 'image' : '');
 
-  if (kind === 'video' || kind === 'audio') {
-    if (!src) return null;
+  if ((kind === 'video' || kind === 'audio') && src) {
     const onOpen = spaceItem && resolver ? () => resolver.onOpenItem(spaceItem)
       : spaceId && actions?.onOpenInSpace ? () => actions.onOpenInSpace!(spaceId)
       : parsed && canReadWs && resolver?.onOpenWorkspaceFile ? () => resolver.onOpenWorkspaceFile!(parsed.cleanPath, label, kind) : undefined;
     return <ChatMediaItem key={key} src={src} kind={kind} alt={label} onOpen={onOpen} actions={actions} />;
   }
-  if (isImgToken || kind === 'image') {
+  if (isImgToken || (kind === 'image' && src)) {
     return src ? <ChatMediaItem key={key} src={src} alt={label} actions={actions} /> : null;
   }
   if (matchedTarget && resolver) {
@@ -514,14 +565,8 @@ function renderResolvedHref(
   if (/^(?:https?:\/\/|\/api\/v2\/)/i.test(href)) {
     return <a key={key} href={href} target="_blank" rel="noreferrer">{label}</a>;
   }
-  if (parsed && canReadWs && resolver?.onOpenWorkspaceFile) {
-    const Icon = parsed.previewKind === 'text' ? FileText : File;
-    return (
-      <button key={key} type="button" className="dw-space-ref-chip" data-workspace-file={parsed.cleanPath}
-        title={parsed.cleanPath} onClick={() => resolver.onOpenWorkspaceFile!(parsed.cleanPath, label, parsed.previewKind)}>
-        <Icon size={12} /><span>{label}</span>
-      </button>
-    );
+  if (parsed && !isImgToken) {
+    return <LocalFileRefChip key={key} parsed={parsed} label={label} canPreview={Boolean(canReadWs && resolver?.onOpenWorkspaceFile)} resolver={resolver} />;
   }
   return null;
 }
@@ -548,7 +593,7 @@ function renderInline(
 ): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   const tokenRegex =
-    /(`[^`]+`|~~[^~]+~~|\*\*[^*]+\*\*|\*[^*]+\*|!\[([^\]]*)\]\(([^\s)]+)\)|\[([^\]]+)\]\(([^\s)]+)\)|《([^《》\n]{2,140})》|「([^「」\n]{2,140})」|(https?:\/\/[^\s<>()[\]"'，。；、！？）】》]+))/g;
+    /(`[^`]+`|~~[^~]+~~|\*\*[^*]+\*\*|\*[^*]+\*|!\[([^\]]*)\]\(([^\s)]+)\)|\[([^\]]+)\]\((file:\/\/[^\n)]+|[^\s)]+)\)|《([^《》\n]{2,140})》|「([^「」\n]{2,140})」|(https?:\/\/[^\s<>()[\]"'，。；、！？）】》]+))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let part = 0;

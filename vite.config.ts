@@ -15,7 +15,7 @@ export default defineConfig({
     outDir: path.join(rootDir, 'dist/web'),
     emptyOutDir: true,
     assetsInlineLimit: 0,
-    rollupOptions:{output:{manualChunks(id){if(id.includes('/node_modules/@xterm/'))return 'xterm';}}}
+    rollupOptions:{output:{experimentalMinChunkSize:10000,manualChunks(id){if(id.includes('/node_modules/@xterm/'))return 'xterm';}}}
   },
   server: {
     port: 5178,

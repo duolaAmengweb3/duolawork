@@ -1,6 +1,6 @@
 import { ProjectThreads } from './ProjectThreads.js';
 import { MateTabBar, type WingDeliverableItem } from './MateTabBar.js';
-import type { ProjectRecord, SettingsTab, MemberQuotaSnapshot, ThreadLiveStatus, ThreadTodoRecord } from '../shared/types.js';
+import type { ProjectRecord, SettingsTab, MemberQuotaSnapshot, ThreadLiveStatus, ThreadTodoRecord, PresetMateInstanceRecord, PresetMateManifest } from '../shared/types.js';
 import { mobileRuntime, useWorkbenchMedia } from './lib/mobile-runtime.js';
 import { MobileSheet } from './lib/mobile-sheet.js';
 import type { MobileTarget } from '../shared/notification-types.js';
@@ -142,6 +142,7 @@ import type {PullRequestTarget} from './ThreadProjectBar.js';
 const WorkspaceHint = React.lazy(()=>import('./WorkspaceDirectoryDialog.js').then(module=>({default:module.WorkspaceHint})));
 const ConversationControls = React.lazy(() => import('./ConversationControls.js'));
 const TurnActivityOrb = React.lazy(() => import('./TurnActivityOrb.js').catch(() => ({ default: () => null })));
+const PresetMateDashboard = React.lazy(() => import('./PresetMateDashboard.js'));
 
 interface TaskWithLatestRun extends TaskRecord {
   executionThreadId: string;
@@ -208,6 +209,7 @@ function formatShortTime(iso: string, locale: 'zh' | 'en'): string {
 interface DesktopBridge {
   isDesktop?: boolean;
   chooseDirectory?: (defaultPath?: string) => Promise<string | null>;
+  revealInFolder?: (filePath: string) => Promise<{ ok?: boolean; error?: string }>;
   setTheme?: (theme: 'light' | 'dark') => Promise<unknown>;
   setActiveThread?: (threadId: string) => void;
   showNotification?: (notice: unknown) => Promise<unknown>;
@@ -425,6 +427,9 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [tasks, setTasks] = useState<TaskWithLatestRun[]>([]);
   const [duolabaseStatus, setDuolabaseStatus] = useState<DuolaBasePublicStatus>(DEFAULT_DB_STATUS);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [presetInstances, setPresetInstances] = useState<PresetMateInstanceRecord[]>([]);
+  const [presetCatalog, setPresetCatalog] = useState<PresetMateManifest[]>([]);
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
@@ -886,22 +891,24 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   }, [threads, sidebarMates, mainThreadId, seenThreads]);
 
   const { runningCount, waitingCount, urgentIds, sidebarThreads } = useMemo(() => {
+    const personalPresetThreadIds = new Set(presetInstances.filter(p => p.scope === 'personal_global' && p.threadId).map(p => p.threadId!));
+    const projectVisible = visibleThreads.filter(t => !personalPresetThreadIds.has(t.id));
     let run = 0;
     let wait = 0;
     const urgent = new Set<string>();
-    for (const t of visibleThreads) {
+    for (const t of projectVisible) {
       const s = threadSummariesById.get(t.id);
       if (s?.isRunning) run += 1;
       if (s?.isWaiting) wait += 1;
       if (s?.isRunning || s?.isWaiting) urgent.add(t.id);
     }
     const filtered = sidebarFilter === 'running'
-      ? visibleThreads.filter(t => threadSummariesById.get(t.id)?.isRunning)
+      ? projectVisible.filter(t => threadSummariesById.get(t.id)?.isRunning)
       : sidebarFilter === 'waiting'
-        ? visibleThreads.filter(t => threadSummariesById.get(t.id)?.isWaiting)
-        : visibleThreads;
+        ? projectVisible.filter(t => threadSummariesById.get(t.id)?.isWaiting)
+        : projectVisible;
     return { runningCount: run, waitingCount: wait, urgentIds: urgent, sidebarThreads: filtered };
-  }, [visibleThreads, threadSummariesById, sidebarFilter]);
+  }, [visibleThreads, presetInstances, threadSummariesById, sidebarFilter]);
 
   useEffect(() => {
     if (viewMode !== 'thread' || !activeThread || isPendingThreadId(activeThread.id)) return;
@@ -959,6 +966,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     }
     setArchives(data.archives || []);
     setProjects(data.projects || []);
+    if (Array.isArray(data.presetInstances)) setPresetInstances(data.presetInstances);
+    if (Array.isArray(data.presetCatalog)) setPresetCatalog(data.presetCatalog);
     if (data.buildInfo?.id) {
       setBuildId(String(data.buildInfo.id));
     }
@@ -1499,6 +1508,11 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           views.invalidate(approvalUrl);
           if (parsed.threadId === cur.activeThreadId) void views.json(approvalUrl, 0).catch(() => {});
           void cur.loadBootstrap(true);
+          return;
+        }
+        if (parsed.type === 'preset.updated') {
+          void cur.loadBootstrap(true);
+          window.dispatchEvent(new Event('preset-mate-updated'));
           return;
         }
         if (parsed.type === 'workmate.list_updated' || parsed.type === 'workmate.updated') {
@@ -2903,6 +2917,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     return {
       threadId: activeThreadId,
       hasWorkspace: Boolean(activeThread?.workspacePath),
+      workspacePath: activeThread?.workspacePath ?? null,
       folders: spaceFolders.map((f) => ({
         id: f.id,
         title: f.title,
@@ -2929,7 +2944,25 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       },
       onOpenWorkspaceFile: (filePath, label, previewKind) => {
         void openMaterialPopout({ kind: 'workspace_file', id: filePath, threadId: activeThreadId, title: label || filePath.split('/').pop() || filePath, previewKind });
-      }
+      },
+      onQuoteLocalFile: ({ path: filePath, label, lineRange }) => {
+        if (!activeThreadId) return;
+        const fullRef = lineRange ? `${filePath}#${lineRange}` : filePath;
+        addDraftRefs(activeThreadId, [{
+          id: fullRef,
+          kind: 'local_file',
+          title: label || filePath.split(/[/\\]/).pop() || filePath,
+          subLabel: lineRange || undefined,
+          snippet: `[${label || filePath}](${fullRef})`
+        }]);
+      },
+      ...(getDesktopBridge()?.revealInFolder ? {
+        onRevealLocalFile: (filePath: string) => {
+          void getDesktopBridge()!.revealInFolder!(filePath).then(r => {
+            if (r && r.ok === false) showChatNotice(r.error || L('文件不存在', 'File not found'));
+          });
+        }
+      } : {})
     };
   }, [activeThreadId, activeThread?.workspacePath, spaceFolders, spaceItems, setSpaceSelection]);
 
@@ -3794,6 +3827,40 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
               </div>
             );
           })()}
+          <div className="dw-pm-side" data-testid="preset-sidebar-group">
+            <div className="dw-pm-side-hd">
+              <span>{L('预设管家', 'Preset Mates')}</span>
+              <button type="button" data-testid="preset-add-btn" onClick={() => setPresetMenuOpen(v => !v)}>+ {L('启用', 'Add')}</button>
+            </div>
+            {presetMenuOpen && (
+              <div className="dw-pm-menu" data-testid="preset-catalog-menu">
+                {presetCatalog.map(m => (
+                  <button key={m.id} type="button" data-testid={`preset-enable-${m.id}`} onClick={() => {
+                    setPresetMenuOpen(false);
+                    const projectId = m.scope === 'project'
+                      ? (activeThread?.projectId && activeThread.projectId !== '__personal_global__' ? activeThread.projectId : (projects[0]?.id || 'default'))
+                      : null;
+                    void fetch('/api/v2/presets', {
+                      method: 'POST', headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ presetId: m.id, projectId })
+                    }).then(r => r.json()).then(async d => {
+                      await loadBootstrap(true);
+                      if (d.instance?.threadId) handleSelectExistingThread(d.instance.threadId);
+                    });
+                  }}>{m.title} ({m.scope === 'project' ? L('当前项目', 'Project') : L('个人', 'Global')})</button>
+                ))}
+              </div>
+            )}
+            {presetInstances.filter(p => p.scope === 'personal_global' && p.threadId).map(p => (
+              <div key={p.id} className={`channel-row ${viewMode === 'thread' && activeThreadId === p.threadId ? 'selected' : ''}`}>
+                <button type="button" className="channel-open-btn" data-testid={`preset-nav-${p.presetId}`} onClick={() => handleSelectExistingThread(p.threadId!)}>
+                  <span className={`thread-status-dot is-${p.status === 'auth_required' || p.status === 'degraded' ? 'wait' : 'idle'}`} aria-hidden="true" />
+                  <span className="channel-copy">{p.title}</span>
+                  {p.pendingCount > 0 && <span className="dw-pm-badge">{p.pendingCount}</span>}
+                </button>
+              </div>
+            ))}
+          </div>
           <ProjectThreads
             projects={projects}
             threads={sidebarThreads}
@@ -4282,14 +4349,25 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 )}
 
               <section className="conversation-column">
-                {!isPendingThreadId(activeThread.id) && <WorkMateBriefBar key={activeThread.id} threadId={activeThread.id}
-                  hasCollaboration={hasActiveCollaboration}
-                  onEnabledChange={setBriefEnrichmentEnabled}
-                  conversations={[{ id: mainThreadId, title: L('主会话', 'Main conversation') }, ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))]}
-                  onSource={(id, messageId) => {
-                    if (id !== activeThread.id) { pendingScrollMsgRef.current = { threadId: id, messageId }; handleSelectExistingThread(id, mainThreadId); }
-                    else flashMessageHighlight(messageId);
-                  }} />}
+                {(() => {
+                  const activePreset = !isPendingThreadId(activeThread.id) ? presetInstances.find(p => p.threadId === activeThread.id) : undefined;
+                  if (activePreset) {
+                    return (
+                      <React.Suspense fallback={null}>
+                        <PresetMateDashboard instance={activePreset} hasDesktopDialog={hasDesktopDialog}
+                          onQuote={(ref) => addDraftRefs(activeThread.id, [ref])} onRefresh={() => void loadBootstrap(true)} />
+                      </React.Suspense>
+                    );
+                  }
+                  return !isPendingThreadId(activeThread.id) && <WorkMateBriefBar key={activeThread.id} threadId={activeThread.id}
+                    hasCollaboration={hasActiveCollaboration}
+                    onEnabledChange={setBriefEnrichmentEnabled}
+                    conversations={[{ id: mainThreadId, title: L('主会话', 'Main conversation') }, ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))]}
+                    onSource={(id, messageId) => {
+                      if (id !== activeThread.id) { pendingScrollMsgRef.current = { threadId: id, messageId }; handleSelectExistingThread(id, mainThreadId); }
+                      else flashMessageHighlight(messageId);
+                    }} />;
+                })()}
 
                 {!__DW_NATIVE_SHELL__ && !isWideTwinLayout && !isPendingThreadId(activeThread.id) && (
                   <div className="comm-hud-overlay">

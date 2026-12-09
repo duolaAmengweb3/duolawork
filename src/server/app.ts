@@ -14,7 +14,9 @@ export { MobileReleaseStore };
 import { RemoteAccessManager } from './remote-access.js';
 import { DesktopHost, bridgeAuthorized } from './desktop-host.js';
 export { connectDesktopHost } from './desktop-host.js';
-export { runtimeProfile } from './runtime-profile.js';
+import { runtimeProfile } from './runtime-profile.js';
+export { runtimeProfile };
+import { createPresetMateEngine, PresetMateEngine } from './presets/index.js';
 import { isQuietHours, Notifications } from './notifications.js';
 import { noticeSounds, type MobileStatus, type NoticeSound, type WorkbenchNotice } from '../shared/notification-types.js';
 import { getWorkMateStage } from './workmate-workspace.js';
@@ -112,6 +114,7 @@ export interface DuolaWorkAppOptions {
   chooseDirectory?: (defaultPath?: string) => Promise<string | null>;
   setTheme?: (theme: 'light' | 'dark') => void;
   previewNative?: PreviewNative;
+  enablePresetScheduler?: boolean;
   externalMcpCaller?: (toolName: string, args: Record<string, unknown>) => Promise<unknown>;
 }
 
@@ -164,6 +167,8 @@ export class DuolaWorkApp {
   public readonly scheduler: TaskScheduler;
   public readonly space: SpaceStore;
   public readonly workmates: WorkMateEngine;
+  public readonly presets: PresetMateEngine;
+  private readonly enablePresetScheduler: boolean;
   public readonly threadTodos: ThreadTodosStore;
   public readonly duolabase: DuolaBaseClient;
   private readonly staticWebDir: string | null;
@@ -302,6 +307,11 @@ export class DuolaWorkApp {
       : null;
     this.notifications = new Notifications(this.db, payload => this.threads.emit({ type: 'notification.created', payload }),
       args => this.duolabase.callTool('connector_call', args, 12_000), this.auth.notificationOrigin());
+    this.presets = createPresetMateEngine(this.db, this.threads, this.space, this.duolabase, this.notifications);
+    this.presets.onChanged = (instance) => {
+      this.broadcastSse({ type: 'preset.updated', payload: { instance } });
+    };
+    this.enablePresetScheduler = options.enablePresetScheduler ?? (!runtimeProfile().testing && this.autoImportAgentHub);
     this.registry.onQuota = quota => this.notifications.inspectQuota(quota);
     this.nodeHub.onNodeHeartbeat = () => {
       const settings = this.notifications.settings;
@@ -1384,6 +1394,9 @@ export class DuolaWorkApp {
     }
 
     this.scheduler.start(15_000);
+    if (this.enablePresetScheduler && !this.draining && process.env.DUOLAWORK_START_DRAINED !== '1') {
+      this.presets.start();
+    }
     const runBackgroundReconcile = () => {
       if (this.reconcileInProgress) return;
       this.workmates.kick();
@@ -1450,6 +1463,7 @@ export class DuolaWorkApp {
     this.sseClients.clear();
     this.threadTools.close();
     this.delegations.close();
+    this.presets.close();
     this.workmates.close();
     this.pullRequests.close();
     await this.projectScripts.close();
@@ -2364,10 +2378,14 @@ export class DuolaWorkApp {
         const id = decodeURIComponent(projectMatch[1]);
         if (!getProject(this.db, id)) return sendJson(res, 404, { message: '项目不存在' });
         if (method === 'DELETE') {
+          this.presets.pauseProjectInstances(id);
           deleteProject(this.db, id);
           return sendJson(res, 200, { ok: true });
         }
-        return sendJson(res, 200, { project: updateProject(this.db, id, await readJsonBody(req)) });
+        const body = await readJsonBody(req);
+        const project = updateProject(this.db, id, body);
+        if (body.archived === true) this.presets.pauseProjectInstances(id);
+        return sendJson(res, 200, { project });
       }
       if (pathname === '/api/v2/bootstrap' && method === 'GET') {
         if (this.legacyMembersSyncPromise) {
@@ -2433,6 +2451,8 @@ export class DuolaWorkApp {
             sessionId: authCheck.sessionId ?? null
           },
           protocolVersion: this.threads.getProtocolVersion(),
+          presetCatalog: this.presets.listManifests(),
+          presetInstances: this.presets.listInstances(),
           buildInfo: this.buildInfo,
           hasDesktopDialog: Boolean(this.chooseDirectoryHandler)
         });
@@ -4157,6 +4177,107 @@ export class DuolaWorkApp {
         });
         sendJson(res, out.httpStatus, out);
         return;
+      }
+
+      // Official Preset Mates routes (/api/v2/presets*)
+      if (pathname === '/api/v2/presets/catalog' && method === 'GET') {
+        return sendJson(res, 200, { catalog: this.presets.listManifests() });
+      }
+      if (pathname === '/api/v2/presets/quote-snapshot' && method === 'GET') {
+        const kind = url.searchParams.get('kind') === 'preset_module' ? 'preset_module' : 'preset_card';
+        const refId = String(url.searchParams.get('id') || '');
+        const snapshot = this.presets.getQuotedRefSnapshot(kind, refId);
+        if (!snapshot) return sendJson(res, 404, { message: '引用快照不存在' });
+        return sendJson(res, 200, { snapshot });
+      }
+      if (pathname === '/api/v2/presets/probe' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const out = await this.presets.probeCapabilities({
+          presetId: String(body.presetId || ''),
+          config: (body.config as Record<string, unknown>) ?? undefined,
+          projectId: typeof body.projectId === 'string' ? body.projectId : undefined
+        });
+        return sendJson(res, 200, {
+          capabilities: out.capabilities,
+          gaps: out.gaps,
+          connectors: out.connectors.map(c => ({ ...c, tools: [...c.tools] }))
+        });
+      }
+      if (pathname === '/api/v2/presets' && method === 'GET') {
+        const scope = url.searchParams.get('scope') ?? undefined;
+        const projectId = url.searchParams.get('projectId') ?? undefined;
+        return sendJson(res, 200, { instances: this.presets.listInstances({ scope, projectId }) });
+      }
+      if (pathname === '/api/v2/presets' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const instance = this.presets.enableInstance({
+          presetId: String(body.presetId || ''),
+          projectId: typeof body.projectId === 'string' ? body.projectId : null,
+          title: typeof body.title === 'string' ? body.title : undefined,
+          config: (body.config as Record<string, unknown>) ?? undefined
+        });
+        return sendJson(res, 201, { instance });
+      }
+      const presetActionMatch = pathname.match(/^\/api\/v2\/presets\/([^/]+)\/actions\/([^/]+)\/(execute|rollback)$/);
+      if (presetActionMatch && method === 'POST') {
+        const instanceId = decodeURIComponent(presetActionMatch[1]);
+        const actionId = decodeURIComponent(presetActionMatch[2]);
+        const op = presetActionMatch[3];
+        if (op === 'execute') {
+          const body = await readJsonBody(req).catch((): Record<string, any> => ({}));
+          const resExec = await this.presets.executeAction(
+            instanceId, actionId, typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined
+          );
+          return sendJson(res, 200, { ...resExec, dashboard: await this.presets.getDashboard(instanceId) });
+        }
+        const resRb = await this.presets.rollbackAction(instanceId, actionId);
+        return sendJson(res, 200, { ...resRb, dashboard: await this.presets.getDashboard(instanceId) });
+      }
+      const presetCardIgnoreMatch = pathname.match(/^\/api\/v2\/presets\/([^/]+)\/cards\/([^/]+)\/ignore$/);
+      if (presetCardIgnoreMatch && method === 'POST') {
+        const instanceId = decodeURIComponent(presetCardIgnoreMatch[1]);
+        const cardId = decodeURIComponent(presetCardIgnoreMatch[2]);
+        this.presets.ignoreCard(instanceId, cardId);
+        return sendJson(res, 200, { dashboard: await this.presets.getDashboard(instanceId) });
+      }
+      const presetRulesMatch = pathname.match(/^\/api\/v2\/presets\/([^/]+)\/rules(?:\/([^/]+))?$/);
+      if (presetRulesMatch && method === 'POST' && !presetRulesMatch[2]) {
+        const instanceId = decodeURIComponent(presetRulesMatch[1]);
+        const body = await readJsonBody(req);
+        const rule = this.presets.createAutoRule(instanceId, {
+          connectorId: String(body.connectorId || ''),
+          actionType: String(body.actionType || ''),
+          ruleKey: String(body.ruleKey || ''),
+          label: String(body.label || body.actionType || '自动规则')
+        });
+        return sendJson(res, 201, { rule });
+      }
+      if (presetRulesMatch && presetRulesMatch[2] && method === 'PATCH') {
+        const instanceId = decodeURIComponent(presetRulesMatch[1]);
+        const ruleId = decodeURIComponent(presetRulesMatch[2]);
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { autoRules: this.presets.toggleAutoRule(instanceId, ruleId, Boolean(body.enabled)) });
+      }
+      const presetScanMatch = pathname.match(/^\/api\/v2\/presets\/([^/]+)\/scan$/);
+      if (presetScanMatch && method === 'POST') {
+        const instanceId = decodeURIComponent(presetScanMatch[1]);
+        const result = await this.presets.scanNow(instanceId, 'manual');
+        return sendJson(res, 200, { result, dashboard: await this.presets.getDashboard(instanceId) });
+      }
+      const presetIdMatch = pathname.match(/^\/api\/v2\/presets\/([^/]+?)(?:\/(dashboard))?$/);
+      if (presetIdMatch && method === 'GET') {
+        const instanceId = decodeURIComponent(presetIdMatch[1]);
+        return sendJson(res, 200, { dashboard: await this.presets.getDashboard(instanceId) });
+      }
+      if (presetIdMatch && !presetIdMatch[2] && method === 'PATCH') {
+        const instanceId = decodeURIComponent(presetIdMatch[1]);
+        const body = await readJsonBody(req);
+        const instance = this.presets.updateInstanceConfig(instanceId, {
+          status: typeof body.status === 'string' ? body.status as any : undefined,
+          title: typeof body.title === 'string' ? body.title : undefined,
+          config: (body.config as Record<string, unknown>) ?? undefined
+        });
+        return sendJson(res, 200, { instance });
       }
 
       // Reconcile endpoint

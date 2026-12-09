@@ -635,6 +635,19 @@ app.whenReady().then(async () => {
   }
   ipcMain.handle('dw2:open-popout', (event, opts) => isAllowedSender(event) ? openPopout(opts) : { ok: false });
 
+  ipcMain.handle('dw2:reveal-in-folder', (event, rawPath) => {
+    if (!isAllowedSender(event) || typeof rawPath !== 'string') return { ok: false, error: '无效的路径请求' };
+    const clean = rawPath.trim();
+    if (!path.isAbsolute(clean)) return { ok: false, error: '仅支持绝对路径定位' };
+    try {
+      const real = fs.realpathSync(clean);
+      shell.showItemInFolder(real);
+      return { ok: true, path: real };
+    } catch {
+      return { ok: false, error: '文件或目录不存在' };
+    }
+  });
+
   const profile = runtimeProfile();
   duolaApp = await startServerClient({ rootDir, execPath: process.execPath, profile, buildInfo, connectDesktopHost,
     handler: async (method, args) => {

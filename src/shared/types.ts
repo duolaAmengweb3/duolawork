@@ -1017,3 +1017,132 @@ export interface ThreadTodoRecord {
   updatedAt: number;
   completedAt?: number | null;
 }
+
+export type PresetMateScope = 'personal_global' | 'project';
+export type PresetActionStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'unknown' | 'conflict';
+export type PresetEvidenceLevel = 'confirmed' | 'inferred' | 'unknown' | 'static_hit' | 'context_check' | 'reproduced';
+export type PresetCapabilityStatus = 'available' | 'readonly' | 'limited' | 'unsupported' | 'offline' | 'auth_required';
+
+export interface PresetCapabilityEntry {
+  connectorId: string;
+  connectorName: string;
+  service: string;
+  capability: string;
+  label: string;
+  status: PresetCapabilityStatus;
+  reason?: string;
+}
+
+export interface PresetGapNotice {
+  sourceId: string;
+  sourceLabel: string;
+  kind: 'auth_required' | 'rate_limited' | 'offline' | 'unsupported' | 'incomplete_cursor' | 'read_only';
+  summary: string;
+}
+
+export interface PresetMateManifest {
+  id: 'kb-file-hygiene' | 'inbox-signal' | 'code-guard' | string;
+  version: string;
+  title: string;
+  titleEn: string;
+  description: string;
+  scope: PresetMateScope;
+  defaultModuleTitles: { metrics: string; actionList: string; digestList: string };
+  supportedServices: string[];
+  supportsLocalDirectories: boolean;
+}
+
+export interface PresetMateConfig {
+  enabled: boolean;
+  connectorIds: string[];
+  localDirectories: string[];
+  lookbackDays: number;
+  intervalMinutes: number;
+  collapsed: boolean;
+  collapsedModules: Record<string, boolean>;
+}
+
+export interface PresetMateInstanceRecord {
+  id: string;
+  presetId: string;
+  title: string;
+  scope: PresetMateScope;
+  projectId: string | null;
+  threadId: string | null;
+  status: 'active' | 'paused' | 'disabled' | 'auth_required' | 'degraded';
+  config: PresetMateConfig;
+  lastRunAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+  coverageSummary: string;
+  pendingCount: number;
+  unknownCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PresetMateActionRecord {
+  id: string;
+  cardId: string;
+  instanceId: string;
+  actionType: string;
+  label: string;
+  status: PresetActionStatus;
+  reversible: boolean;
+  rolledBack: boolean;
+  atomicConditional: boolean;
+  capabilityStatus: PresetCapabilityStatus;
+  disabledReason?: string;
+  targetSummary: string;
+  payload: Record<string, unknown>;
+  receipt: Record<string, unknown> | null;
+  error: string | null;
+  updatedAt: string;
+}
+
+export interface PresetMateCardRecord {
+  id: string;
+  instanceId: string;
+  presetVersion: string;
+  connectorId: string;
+  externalObjectId: string;
+  ruleKey: string;
+  evidenceVersion: string;
+  moduleKind: 'action_list' | 'digest_list';
+  severity: 'high' | 'medium' | 'low';
+  evidenceLevel: PresetEvidenceLevel;
+  title: string;
+  summary: string;
+  sourceLabel: string;
+  details: Record<string, unknown>;
+  state: 'open' | 'ignored' | 'resolved' | 'conflict' | 'archived';
+  createdAt: string;
+  updatedAt: string;
+  actions: PresetMateActionRecord[];
+}
+
+export interface PresetMateAutoRuleRecord {
+  id: string;
+  instanceId: string;
+  connectorId: string;
+  actionType: string;
+  ruleKey: string;
+  label: string;
+  enabled: boolean;
+  presetVersion: string;
+  createdAt: string;
+}
+
+export interface PresetMateDashboardView {
+  instance: PresetMateInstanceRecord;
+  manifest: PresetMateManifest;
+  metrics: Array<{ key: string; label: string; value: number | string; tone?: 'neutral' | 'warn' | 'bad' }>;
+  actionCards: PresetMateCardRecord[];
+  digestCards: PresetMateCardRecord[];
+  digestDefaultVisible: number;
+  digestTotalCount: number;
+  capabilities: PresetCapabilityEntry[];
+  gaps: PresetGapNotice[];
+  autoRules: PresetMateAutoRuleRecord[];
+  pendingCandidatesCount: number;
+}

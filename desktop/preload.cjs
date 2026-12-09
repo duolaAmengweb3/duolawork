@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('duolaworkDesktop', {
   isDesktop: true,
   chooseDirectory: (defaultPath) => ipcRenderer.invoke('dw2:choose-directory', defaultPath),
+  revealInFolder: (filePath) => ipcRenderer.invoke('dw2:reveal-in-folder', filePath),
   setTheme: (theme) => ipcRenderer.invoke('dw2:set-theme', theme),
   openPopoutWindow: (opts) => ipcRenderer.invoke('dw2:open-popout', opts),
   setAlwaysOnTop: (alwaysOnTop) => ipcRenderer.invoke('dw2:set-always-on-top', Boolean(alwaysOnTop)),

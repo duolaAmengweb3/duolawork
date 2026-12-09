@@ -343,6 +343,110 @@ export class DuolaWorkDatabase {
         PRIMARY KEY (workspace, path)
       );
 
+      CREATE TABLE IF NOT EXISTS v2_preset_mates (
+        id TEXT PRIMARY KEY,
+        preset_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        scope TEXT NOT NULL CHECK(scope IN ('personal_global', 'project')),
+        project_id TEXT,
+        thread_id TEXT REFERENCES v2_threads(id) ON DELETE SET NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        config_json TEXT NOT NULL DEFAULT '{}',
+        last_run_at TEXT,
+        last_success_at TEXT,
+        last_error TEXT,
+        coverage_summary TEXT NOT NULL DEFAULT '',
+        run_seq INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_preset_mates_scope ON v2_preset_mates(scope, preset_id, project_id);
+
+      CREATE TABLE IF NOT EXISTS v2_preset_runs (
+        id TEXT PRIMARY KEY,
+        instance_id TEXT NOT NULL REFERENCES v2_preset_mates(id) ON DELETE CASCADE,
+        trigger_kind TEXT NOT NULL,
+        run_seq INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        stage_a_stats_json TEXT NOT NULL DEFAULT '{}',
+        stage_b_stats_json TEXT NOT NULL DEFAULT '{}',
+        gaps_json TEXT NOT NULL DEFAULT '[]',
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_preset_runs_instance ON v2_preset_runs(instance_id, run_seq DESC);
+
+      CREATE TABLE IF NOT EXISTS v2_preset_cursors (
+        instance_id TEXT NOT NULL REFERENCES v2_preset_mates(id) ON DELETE CASCADE,
+        source_key TEXT NOT NULL,
+        cursor_value TEXT NOT NULL DEFAULT '',
+        pending_candidates_json TEXT NOT NULL DEFAULT '[]',
+        coverage_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (instance_id, source_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS v2_preset_cards (
+        id TEXT PRIMARY KEY,
+        instance_id TEXT NOT NULL REFERENCES v2_preset_mates(id) ON DELETE CASCADE,
+        preset_version TEXT NOT NULL,
+        dedupe_key TEXT NOT NULL,
+        connector_id TEXT NOT NULL,
+        external_object_id TEXT NOT NULL,
+        rule_key TEXT NOT NULL,
+        evidence_version TEXT NOT NULL,
+        module_kind TEXT NOT NULL CHECK(module_kind IN ('action_list', 'digest_list')),
+        severity TEXT NOT NULL,
+        evidence_level TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        source_label TEXT NOT NULL DEFAULT '',
+        details_json TEXT NOT NULL DEFAULT '{}',
+        state TEXT NOT NULL DEFAULT 'open',
+        last_run_seq INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(instance_id, dedupe_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_preset_cards_instance ON v2_preset_cards(instance_id, module_kind, state);
+
+      CREATE TABLE IF NOT EXISTS v2_preset_actions (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES v2_preset_cards(id) ON DELETE CASCADE,
+        instance_id TEXT NOT NULL REFERENCES v2_preset_mates(id) ON DELETE CASCADE,
+        action_type TEXT NOT NULL,
+        label TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        reversible INTEGER NOT NULL DEFAULT 0,
+        rolled_back INTEGER NOT NULL DEFAULT 0,
+        atomic_conditional INTEGER NOT NULL DEFAULT 0,
+        capability_status TEXT NOT NULL DEFAULT 'available',
+        disabled_reason TEXT,
+        target_summary TEXT NOT NULL DEFAULT '',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        before_state_json TEXT NOT NULL DEFAULT '{}',
+        receipt_json TEXT,
+        error TEXT,
+        idempotency_key TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_preset_actions_card ON v2_preset_actions(card_id, instance_id);
+
+      CREATE TABLE IF NOT EXISTS v2_preset_auto_rules (
+        id TEXT PRIMARY KEY,
+        instance_id TEXT NOT NULL REFERENCES v2_preset_mates(id) ON DELETE CASCADE,
+        connector_id TEXT NOT NULL,
+        action_type TEXT NOT NULL,
+        rule_key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        preset_version TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(instance_id, connector_id, action_type, rule_key)
+      );
+
       CREATE TABLE IF NOT EXISTS v2_handoff_cursors (
         thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
         member_id TEXT NOT NULL REFERENCES v2_members(id),
