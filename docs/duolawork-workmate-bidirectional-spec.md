@@ -31,6 +31,8 @@
 
 主会话仍是默认的整体沟通入口。任务中的协调者、执行者、复核者是可变角色，不能等同于线程的主从关系；接收一条协作消息也不自动取得额外权限。
 
+**会话组织关系与工作职责必须解耦。** 同一任务执行到一半，可以从“主会话判断、Mate 执行”切换为“Mate 协调判断、主会话执行”，也可共同讨论、分别执行或更换复核与整合负责人。线程的界面位置、所属会话组、所用模型和历史记录不因此改变。协调、执行、复核是可组合、可转移的任务职责，不是永久身份，也不要求预先写死阶段顺序。
+
 ## 2 代表性用户场景
 
 ### 2.1 边执行边讨论
@@ -148,7 +150,7 @@ flowchart LR
 
 ### 5.2 一个主会话管理多个 Mate
 
-多 Mate 是标准使用场景。主会话管理整体目标、分工、依赖、分歧与交付，各 Mate 管理各自的执行现场；技术状态由程序汇总，主会话按需要读取具体依据。
+多 Mate 是标准使用场景。主会话默认承担整体沟通，当前协调者管理目标、分工、依赖、分歧与交付，各执行者管理自己的现场。协调者可以是主会话或 Mate，并可在运行中转移；技术状态由程序汇总，用户在任一侧都能取得当前责任与依据。
 
 **同一整体任务**与**多个互不相关的任务**要分清。前者建立整体任务和关联子任务；后者分别维持任务版本和验收状态，不能因为都属于一个主会话就互相广播要求。两种情况下都使用现有双向协议。
 
@@ -171,7 +173,7 @@ flowchart LR
 
 可管理的 Mate 数与实际同时执行数分开显示。并发受所选成员和节点真实容量约束，任务排队有明确原因；为用户持续沟通保留前台通道。不能通过增加后台执行数把主会话占满，也不能为了回应用户悄悄取消其他 Mate 的正常工作。
 
-主会话默认看到整体进展、各任务状态、阻塞依赖、要求采用差异和需要处理的决定。普通变化按子任务合并，跨任务的共同阻塞按来源合并；所有活跃任务有可分页检索的索引，不能因为上下文只内联前若干个 Mate 就让其他任务失去观察。
+主会话默认保留整体进展、各任务状态、阻塞依赖、要求采用差异和需要处理的决定；当前协调者也取得相同的统筹视图。普通变化按子任务合并，跨任务的共同阻塞按来源合并；所有活跃任务有可分页检索的索引，不能因为上下文只内联前若干个 Mate 就让其他任务失去观察。
 
 ## 6 共同任务与变更权限
 
@@ -187,12 +189,10 @@ type TaskSpec = {
   acceptance: Array<{ id: string; condition: string; evidenceExpected: string }>;
   decisions: Array<{ id: string; choice: string; rationale: string; sourceRefs: string[] }>;
   unresolved: Array<{ id: string; question: string; blocking: boolean }>;
-  participants: Array<{ threadId: string; roles: Array<'coordinate'|'execute'|'review'> }>;
   parentRequirementRefs?: Array<{ requirementId: string; contentDigest: string }>;
   dependsOn?: Array<{
     taskId: string; requiredDeliverableIds: string[]; requireReview: boolean;
   }>;
-  integrationOwnerThreadId?: string;
 };
 ```
 
@@ -226,6 +226,39 @@ type TaskSpec = {
 
 要求提交与执行采用是两个时间点。原生 CLI 中已开始的工具或外部请求不能靠更新数据库立刻撤回；高影响变更需要通过驱动的可靠停止/接续能力处理。无法确认停止时保留受影响执行的阻塞和未知状态，不能声称已按新要求完成。最终验收的版本检查始终有效，不依赖能否观察每一步工具调用。
 
+### 6.4 运行中改变协调 执行与复核职责
+
+职责分配与 TaskSpec 分开保存、分别更新。`taskRevision` 表示目标与要求，`assignmentRevision` 表示当前分工；转交职责本身不增加要求版本，也不自动使已有交付和复核过期。只有目标、输入或验收条件实际变化，才按影响范围更新相关结果。
+
+```typescript
+type TaskAssignments = {
+  assignmentRevision: number;
+  coordinatorThreadId: string;
+  participants: Array<{
+    threadId: string;
+    roles: Array<'coordinate'|'execute'|'review'|'integrate'>;
+    responsibilityIds: string[];
+  }>;
+};
+```
+
+角色可以重叠，任一参与者都可提出判断和证据；协调者是当前负责推进共同决定、处理未决事项和组织交付的人，不因此拥有比其他会话更高的权限。数据中的单一协调联系人用于避免无人处理问题，不是对共同讨论的限制。界面上的主会话也不被强制设为最终复核者。
+
+研究、设计、编码等具体工种保存在任务说明中，不为每种工种建立一个职能不可改变的 Agent 类型。状态机管理投递、交接和验收的有效性，不预设“主会话必须先决策、Mate 必须后执行”的永久路径。
+
+职责变化可以由用户直接指定，也可以由参与者在已授权的任务分工范围内协商；一般调整无需让用户逐次批准。超出原有目标、参与者范围、费用或权限时，沿用既有授权规则。不能通过改称“协调者”覆盖用户已经确认的要求。
+
+运行中的交接按以下规则完成：
+
+1. 提交带 `baseAssignmentRevision` 的变更，明确转交哪些责任、原因与接手方。交接材料包含当前要求、已完成成果、重要取舍、失败尝试、未决事项、待处理消息与正在运行的操作。
+2. 接手方取得必要材料并确认接手。服务端用 CAS 提交生效分工与事件；接手前显示“交接中”，保留原责任或明确的等待状态，不能双方都以为已交出。
+3. 转交协调或复核职责不要求停止无关执行。转交同一修改对象的执行职责，则在安全边界等待旧工作结束或取得可靠停止确认，再开始新的写入；停止结果不明时保留该责任的阻塞，其他工作继续。
+4. 新分工生效时推进相应责任的分配版本。后续决定和业务写入提交需携带当前分工标识及执行身份，旧负责人不能用迟到消息覆盖新分配。已执行的外部操作不能靠版本检查撤销，仍按第 7.3 节对账。
+5. 已启动的独立复核可以按其固定证据完成；新复核任务发送给当前复核者。旧结论保留适用范围，不因对方已经换角色而改写来源或冒充新的复核结论。
+6. 重启或接手方离线后，按持久交接状态继续对账；明确谁仍负责、哪些已接手、哪些尚待处理，避免重新分派已完成的工作。
+
+同一任务可以多次交换职责，例如主会话先分析、Mate 执行，Mate 在执行中形成更充分认识后接过协调，主会话按新对齐的方案修改，另一 Mate 复核。无需重建任务、交换聊天历史或更换模型；用户仍能在原来的会话中沟通。职责变化作为可见的一条协作事实呈现，技术回执继续降噪。
+
 ## 7 消息 投递 与采用
 
 ### 7.1 统一消息格式
@@ -234,9 +267,11 @@ type TaskSpec = {
 type CollaborationEnvelope = {
   schemaVersion: 1;
   eventId: string; taskId: string; taskRevision: number;
+  assignmentRevision: number;
   fromThreadId: string; toThreadIds: string[];
   kind: 'note'|'question'|'finding'|'proposal'|'requirement_update'
-    |'checkpoint'|'result'|'review'|'adoption'|'blocked';
+    |'checkpoint'|'result'|'review'|'adoption'|'blocked'
+    |'assignment_change'|'assignment_ack';
   sourceRefs: string[];
   causedByEventId?: string;
   replyToEventId?: string;
@@ -336,7 +371,7 @@ finding 中保存主张、证据、影响和建议。双方可补充不同解释
 2. 交付 manifest 哈希、资料版本与复核读取的对象一致。
 3. 所有必需验收条件有证据支持的结果，未通过或无法核实的必需项不能显示通过。
 4. 没有尚未处理的阻塞提案、必需资料缺失或影响此交付的未知执行。
-5. 用户要求独立复核时，执行与复核由不同执行身份完成；明确标出相同模型的复核不代表完全独立。
+5. 用户要求独立复核时，根据实际贡献与证据来源检查独立性；一个参与者先执行、后改为复核者，不会让其对自己成果的检查自动成为独立复核。相同模型的不同执行也不代表完全独立；缺少独立性时明确记录并选择符合原授权的复核方。
 
 校验这些关系不代表自动判断所有业务内容正确。代码应检查实际运行行为；研究需核实来源与推断；文档需核对完整内容、版本和可用格式；外部业务需要真实读回。涉及人工体验的门禁以实际观察记录为准。
 
@@ -362,14 +397,16 @@ finding 中保存主张、证据、影响和建议。双方可补充不同解释
 
 | 表 | 核心字段与约束 |
 | --- | --- |
-| `v2_collab_tasks` | `id, family_main_thread_id, parent_collab_task_id?, title, current_revision, coordinator_thread_id, state, linked_task_id?, linked_delegation_id?, created_at, updated_at`；父子关系禁止成环，状态不替代原运行记录 |
+| `v2_collab_tasks` | `id, family_main_thread_id, parent_collab_task_id?, title, current_revision, assignment_revision, assignments_json, coordinator_thread_id, state, linked_task_id?, linked_delegation_id?, created_at, updated_at`；分工独立版本化，协调者列为当前分工的事务内投影；父子关系禁止成环，状态不替代原运行记录 |
 | `v2_collab_revisions` | `(task_id, revision)` 主键；`parent_revision, spec_json, diff_json, spec_digest, author_kind, author_ref, source_refs_json, created_at`；版本不可变 |
-| `v2_collab_participants` | `(task_id, thread_id, scope_key)` 主键；`roles_json, last_adopted_revision, last_adopted_epoch, last_seen_event_seq, session_epoch, active_attempt_id`；角色无隐式提权，旧 epoch 的采用记录仅作历史 |
+| `v2_collab_participants` | `(task_id, thread_id, scope_key)` 主键；`roles_json, assignment_revision, last_adopted_revision, last_adopted_epoch, last_seen_event_seq, session_epoch, active_attempt_id`；角色是当前分工的投影，无隐式提权，旧 epoch 的采用记录仅作历史 |
 | `v2_collab_events` | `seq INTEGER PRIMARY KEY AUTOINCREMENT, id UNIQUE, task_id, revision, kind, from_thread_id, recipients_json, caused_by_id, reply_to_id, payload_json, source_refs_json, created_at`；稳定生产者幂等键唯一 |
 | `v2_collab_deliverables` | `id, task_id, revision, attempt_id, manifest_json, manifest_digest, submitted_at`；提交后不可修改，修订生成新条目 |
 | `v2_collab_reviews` | `id, task_id, revision, deliverable_id, manifest_digest, reviewer_thread_id, reviewer_attempt_id, criteria_results_json, verdict, source_refs_json, created_at`；生效时再次比较版本 |
 
-扩展既有 `v2_workmate_flows`：增加 `collab_task_id, collab_event_id, task_revision, transport_state, adoption_state, recipient_attempt_id, session_epoch, spec_digest, ack_json, lease_owner, lease_until, retry_at, delivery_schema_version`。原字段保持可读，当前 pending flow 保持原逻辑。
+扩展既有 `v2_workmate_flows`：增加 `collab_task_id, collab_event_id, task_revision, assignment_revision, transport_state, adoption_state, recipient_attempt_id, session_epoch, spec_digest, ack_json, lease_owner, lease_until, retry_at, delivery_schema_version`。原字段保持可读，当前 pending flow 保持原逻辑。
+
+职责变更的提议、接手确认和生效记录保存在现有 `v2_collab_events`，包含分工版本与责任范围；同事务更新 task 与 participant 投影。复用这份持久记录恢复交接，不另外增加一套角色调度器。
 
 共同任务当前投影、事件和待投递 flow 同事务写入。复核是否有效可通过当前版本与 manifest 关系计算；旧结论的过期关系保留审计事件。为 `(task_id, seq)`、目标会话待投递、租约到期及当前复核建立索引。
 
@@ -387,6 +424,7 @@ finding 中保存主张、证据、影响和建议。双方可补充不同解释
 | `POST /api/v2/threads/:threadId/collaboration/tasks` | 创建共同任务，带客户端幂等键；关联原任务或 delegation，不重复派发 |
 | `GET /api/v2/collaboration/tasks/:id?revision=...` | 读取指定版本、来源及必读项 |
 | `POST /api/v2/collaboration/tasks/:id/revisions` | `baseRevision + patch + sourceRefs`；并发冲突 409，字段校验 400，来源或权限不符 403 |
+| `POST /api/v2/collaboration/tasks/:id/assignments` | 以 `baseAssignmentRevision` 提议或完成职责交接，核验责任范围、接手回执与执行安全边界；不修改任务要求版本 |
 | `GET /api/v2/collaboration/tasks/:id/events?afterSeq=...&limit=...` | 持久增量，limit 上限 100，返回 `nextSeq/hasMore`；不得只返回最近若干条后声称完整 |
 | `POST /api/v2/collaboration/tasks/:id/events` | 提问、发现、提案等；身份和收件范围由服务端校验 |
 | `POST /api/v2/collaboration/deliveries/:id/ack` | 采用/无法采用；校验接收者、attempt、epoch、版本、摘要和必读记录 |
@@ -399,12 +437,12 @@ finding 中保存主张、证据、影响和建议。双方可补充不同解释
 
 复用 `workmate_context / send / watch / checkpoint / file_read / material_read`，添加可选任务和事件游标，保持旧调用兼容。新增四个职责明确的工具：
 
-- `workmate_update`：提交已获授权的共同任务更新，或保存待决定提案；包含来源和 baseRevision。
-- `workmate_ack`：按当前执行身份声明采用或无法采用某个版本。
+- `workmate_update`：显式区分 `target=requirements/assignments`；提交已获授权的要求更新、职责交接或待决定提案，使用对应的版本字段并附来源。
+- `workmate_ack`：显式区分要求采用与职责接手，按当前执行身份声明采用/无法采用任务版本，或接受/无法接手分工；两类回执互不替代。
 - `workmate_submit_result`：提交固定交付项和验证证据。
 - `workmate_review`：按当前共同任务与固定交付提交复核结果。
 
-按执行职责暴露工具：隔离观察回合可以读任务、来源与证据、提交复核，但不能修改业务文件或自行发布新目标。普通协作回合可在原授权范围内交流和执行。业务动作不能借由 ACK 或 review 混入执行。
+工具由当前运行模式、职责范围和原有权限共同决定，不能根据“主会话/Mate”标签永久固定。隔离观察回合可以读任务、来源与证据、提交复核，但不能直接转换为有写权限的回合；需要执行时启动符合原授权的正常执行。普通协作回合可在原授权范围内交流和执行。职责变化可能使原生工具集变化时，沿用可靠接续机制，不能丢失上下文或沿用失效的执行身份。业务动作不能借由 ACK 或 review 混入执行。
 
 Codex 工具集变化会影响原生会话接续。沿用已有工具签名与 handoff 机制，验证原生会话重建时共同任务、未处理消息及已采用版本都能恢复；不能为了省事丢旧会话。Claude、ACP 和 remote-node 也要用同一业务语义通过测试。
 
@@ -421,6 +459,8 @@ Codex 工具集变化会影响原生会话接续。沿用已有工具签名与 h
 ## 11 用户界面与降噪
 
 沿用现有主会话、Mate 页签和协作面板。共同任务在两侧显示同一份概览：**正在做什么、最新进展、要求是否已采用、当前阻塞、交付与验收状态**。多任务可切换，不能将线程最新状态误认为所有任务状态。
+
+概览同时显示“当前由谁协调、谁执行、谁复核、谁整合”以及进行中的交接。职责切换不改变主会话和 Mate 的界面位置，不强制用户换窗口；角色重叠和多次交换也要准确显示。
 
 ### 11.1 默认展示与主动展开
 
@@ -471,8 +511,8 @@ Codex 工具集变化会影响原生会话接续。沿用已有工具签名与 h
 | 阶段 | 可交付结果 | 进入下一阶段前的出口 |
 | --- | --- | --- |
 | M0 契约与体积 | 冻结状态、Schema、角色权限及故障语义；锁定 XState；验证前台/执行独立并发；测量现有网页体积 | 状态迁移、版本冲突、权限与旧数据迁移回归通过；分工配置可持续沟通；留出至少 8 KiB core gzip 空间 |
-| M1 共同任务与双向记录 | 两侧都能创建/读取/更新共同任务，父子任务与依赖明确，事件与投递持久化 | 双向、并发、幂等、依赖无环、归档与重启用例通过；此时不宣称模型已采用 |
-| M2 原生投递与上下文 | 驱动适配、采用回执、任务简报、会话恢复 | 原生投递确认与语义采用分离；旧回执和未知结果测试通过 |
+| M1 共同任务与双向记录 | 两侧都能创建/读取/更新共同任务，分工独立版本化，父子任务与依赖明确，事件与投递持久化 | 双向、分工与要求版本隔离、并发、幂等、依赖无环、归档与重启用例通过；此时不宣称模型已采用 |
+| M2 原生投递与上下文 | 驱动适配、采用回执、任务简报、运行中职责交接与会话恢复 | 原生投递确认与语义采用分离；接手前后无重复执行或责任丢失，旧回执和未知结果测试通过 |
 | M3 发现与独立复核 | 双向问题、阶段证据、固定交付、过期结论、受限观察和多任务整合复核 | 主执行/Mate 复核与反向流程均通过；局部通过但组合错误、漏证据均不能显示整体验收通过 |
 | M4 降噪与持续沟通 | 两侧概览、变化依据、前台优先、桌面/手机草稿与滚动 | 真实浏览器输入、布局与通知测试通过；原网页体积门禁保持 |
 | M5 故障与业务验收 | 断线/重启/多 Mate/跨节点/真实原生会话验证与发布包 | 第 13 节必需项全通过，证据完整，再发布 |
@@ -526,6 +566,9 @@ Codex 工具集变化会影响原生会话接续。沿用已有工具签名与 h
 | AC-35 | 同对象写冲突与依赖循环 | 采用明确的隔离/所有权/串行发布，不能覆盖他人成果；依赖成环被拒绝，双方互等有可见原因，无假运行状态 |
 | AC-36 | 子任务都通过但组合后不成立 | 错误输入版本、接口不匹配、口径不一致分别注入；整体验收必须拒绝通过，并能定位相关子交付 |
 | AC-37 | 某 Mate 失败且消息集中到达 | 仅阻塞依赖方，独立任务继续；重复阻塞和技术回执不刷屏，未处理关键问题不丢失，前台可持续沟通 |
+| AC-38 | 同一任务做到一半主会话与 Mate 交换职责，再次交换 | 协调、执行、复核可分别或组合转移；保留任务、会话历史、模型、工作区与未决事项；不要求重新派发整个任务或固定阶段顺序 |
+| AC-39 | 职责交接期间双方同时行动或迟到消息到达 | 新分工 CAS 与接手回执有效；同一写责任无重复执行，旧身份无法覆盖新决定；停止不明时有明确阻塞，不假定已结束 |
+| AC-40 | 交接中断线重启，或执行者后来成为复核者 | 恢复正确责任与未完成交接；单纯换角色不改要求版本、不让无关成果失效，也不把自查冒充独立复核；无越权或逐次新增用户审批 |
 
 ### 13.2 数量 延迟 资源与消耗门禁
 
@@ -533,7 +576,7 @@ Codex 工具集变化会影响原生会话接续。沿用已有工具签名与 h
 
 | 门禁 | 方法与目标 |
 | --- | --- |
-| 双向覆盖 | AC-01～37 均有自动化或明确的真实场景证据；每条注明方向、执行端、任务版本、预期与结果，无关键功能跳过 |
+| 双向覆盖 | AC-01～40 均有自动化或明确的真实场景证据；每条注明方向、执行端、任务版本、预期与结果，无关键功能跳过 |
 | 可靠消息 | 同组 3 个 Mate、10,000 个混合事件，含重复、乱序和故障注入；已提交事实丢失数 0，错误版本被采用数 0，本地有效事件重复数 0 |
 | 多 Mate 协调 | 受控用例覆盖 1、3、6 个 Mate；每档验证按真实容量执行/排队、完整活跃任务索引和前台通道。真实业务至少 1 例为 3 个 Mate 的完整整合交付，不能仅用消息压测代替 |
 | 变更可见 | 本机受控环境从事务提交到双方界面显示更新 p95 ≤ 1 秒；通过 relay 的受控链路 p95 ≤ 3 秒。显示更新不等于模型已采用 |
@@ -553,6 +596,8 @@ Codex 工具集变化会影响原生会话接续。沿用已有工具签名与 h
 原生执行至少覆盖可用的 Codex、Claude 以及一个 ACP/remote-node 路径；分别验证“主协调 Mate 执行”和“主执行 Mate 复核”。上游缺少某项能力时，排队或停止接续的真实路径也必须验收，不能借缺少实时 steer 删除案例。
 
 上述 8 个案例中至少 1 个包含主会话和 3 个 Mate，在用户从任一侧补充要求后完成依赖更新、独立任务继续和最终整合验收；另有 1 个案例在同一主会话下管理互不相关的任务，确认信息与要求不串线。
+
+至少 1 个案例在同一任务运行中从“主会话判断、Mate 执行”反转为“Mate 协调判断、主会话执行”，并在后续节点再次调整职责。保留交接前后事实、当前责任、实际交付与复核证据；静态新建一个反向任务不能代替此项。
 
 先用相同任务、相同模型与验收口径比较 4.3.2 和候选版本，判断协作加固的效果；再测试不同模型组合。交接遗漏、需要重复解释、无依据完成、旧要求交付的案例必须为 0 才能通过这批试用。此小样本用于发布门禁，不据此宣称所有任务零错误或固定百分比提效。
 
