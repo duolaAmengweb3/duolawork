@@ -359,7 +359,7 @@ test('Playwright E2E verifies Twin Floating Widgets, One-Page HUD (0 tabs, no �
     assert.equal(await opacity(), '1');
     assert.deepEqual(await messageTime.boundingBox(), time, 'Hover should keep identity in place');
     await ownerMessage.getByRole('button', { name: '转发', exact: true }).click();
-    await ownerMessage.getByRole('menu').waitFor();
+    await page.getByTestId('forward-menu').waitFor();
     await ownerMessage.getByRole('button', { name: '转发', exact: true }).click();
     await page.mouse.move(0, 0);
     await ownerMessage.getByRole('button', { name: '记为待办' }).focus();

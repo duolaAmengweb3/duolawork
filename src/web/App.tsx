@@ -1808,6 +1808,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
 
       if (queued && stillViewingPending) {
         await submitMessageToThread(createdThread.id, queued.text, {
+          messageReferences: queued.savedRefs.filter(ref => ref.kind === 'message').map(ref => ({ threadId: ref.sourceThreadId || createdThread.id, messageId: ref.id })),
           restoreOnFail: () => {
             setInputDrafts((prev) => ({
               ...prev,
@@ -2376,6 +2377,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     opts?: {
       clarifyReply?: { messageId: string; summary: string };
       restoreOnFail?: () => void;
+      messageReferences?: Array<{ threadId: string; messageId: string }>;
     }
   ) => {
     if (!targetThreadId || !text.trim() || sendingByThread[targetThreadId]) return;
@@ -2394,7 +2396,8 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
         body: JSON.stringify({
           body: text,
           idempotencyKey,
-          ...(opts?.clarifyReply ? { clarifyReply: opts.clarifyReply } : {})
+          ...(opts?.clarifyReply ? { clarifyReply: opts.clarifyReply } : {}),
+          ...(opts?.messageReferences?.length ? { messageReferences: opts.messageReferences } : {})
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -2447,6 +2450,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     const isFileRef = (r: SpaceReferenceChip) => r.kind === 'file' && r.url?.startsWith('/api/v2/space/files/');
     const todoRefs = savedRefs.filter((r) => r.kind === 'todo');
     const messageRefs = savedRefs.filter((r) => r.kind === 'message');
+    const messageReferences = messageRefs.map(ref => ({ threadId: ref.sourceThreadId || targetThreadId, messageId: ref.id }));
     const attachedFileRefs = savedRefs.filter(isFileRef);
     const materialRefs = savedRefs.filter((r) => r.kind !== 'todo' && r.kind !== 'message' && !isFileRef(r));
     const todoPrefix = todoRefs.length > 0 ? todoRefs.map((r) => r.snippet).join('\n') : '';
@@ -2518,7 +2522,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       setSendingByThread(previous => ({ ...previous, [targetThreadId]: true }));
       try {
         await workMateRequest(threadUrl(targetThreadId) + '/queue', 'POST', {
-          body: text, clientRequestId: key, receiptMemberId: activeThread?.activeOwnerMemberId, autoDeliver: true
+          body: text, messageReferences, clientRequestId: key, receiptMemberId: activeThread?.activeOwnerMemberId, autoDeliver: true
         });
         delete pendingClientReqByThreadRef.current[targetThreadId];
         refreshConversationControls();
@@ -2531,7 +2535,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       return;
     }
     await submitMessageToThread(targetThreadId, text, {
-      restoreOnFail: restoreUnconfirmedDraft
+      restoreOnFail: restoreUnconfirmedDraft, messageReferences
     });
   };
 
@@ -2801,7 +2805,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     switchThread = false
   ) => {
     if (!targetId) return;
-    const clean = msg.text.trim().slice(0, 12_000);
+    const clean = msg.text.trim();
     const preview = clean.replace(/\s+/g, ' ').slice(0, 80);
     const cross = targetId !== msg.sourceThreadId;
     const srcLabel = msg.sourceTitle || L('原会话', 'Conversation');
@@ -4686,7 +4690,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     />
                   ) : (() => {
                     const fwdTargets = [{ id: mainThreadId, title: L('主会话', 'Main conversation') }, ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))];
-                    const fwdOthers = threads.filter(t => t.id !== mainThreadId && !familyMates.some(fm => fm.thread.id === t.id) && t.status === 'active').slice(0, 24).map(t => ({ id: t.id, title: t.title }));
+                    const fwdOthers = threads.filter(t => t.id !== mainThreadId && !familyMates.some(fm => fm.thread.id === t.id) && t.status === 'active').map(t => ({ id: t.id, title: t.title }));
                     const copyLbl = L('复制', 'Copy'), copiedLbl = L('已复制', 'Copied'), quoteLbl = L('引用', 'Quote');
                     return visibleMessages.map((m) => {
                       if (m.authorKind === 'switch_notice') {

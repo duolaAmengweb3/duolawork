@@ -55,7 +55,7 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
   const workspace = path.join(tmp, 'workspace');
   fs.mkdirSync(workspace);
   const root = app.threads.createThread({ title: '双唤醒测试', activeOwnerMemberId: '主流程成员', workspacePath: workspace });
-  app.workmates.create(root.id, { title: '我的复核 Mate', memberId: '复核成员' });
+  const reviewMate = app.workmates.create(root.id, { title: '我的复核 Mate', memberId: '复核成员' });
   const doc = app.space.createDocument({ threadId: root.id, title: '共享文档.md', content: '共享初稿' });
   app.workmates.workspaceWrite(root.id, 'report.md', null, '当前报告正文');
   const preserved = app.workmates.workspaceWrite(root.id, 'report.md', null, '冲突保留正文');
@@ -132,8 +132,13 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     const sourceMessage = page.locator('.chat-message').filter({ hasText: '第一条执行' });
     await sourceMessage.hover();
     await sourceMessage.getByRole('button', { name: '转发', exact: true }).click();
-    await sourceMessage.getByRole('button', { name: '直接投递给 我的复核 Mate', exact: true }).click();
-    await sourceMessage.locator('.workmate-forward [role="status"]').waitFor({ state: 'visible' });
+    const countBeforeQuote = app.threads.listMessages(reviewMate.thread.id).length;
+    await page.getByTestId('forward-menu').getByRole('menuitem', { name: '我的复核 Mate', exact: true }).click();
+    await page.locator('.composer-references .is-message-ref').waitFor();
+    assert.equal(app.threads.listMessages(reviewMate.thread.id).length, countBeforeQuote);
+    await page.locator('.chat-composer textarea').fill('请核对引用内容');
+    await page.locator('.chat-composer textarea').press('Enter');
+    await page.getByText('请核对引用内容', { exact: false }).first().waitFor();
     await mateTab.click();
     await page.locator('.comm-hud-overlay .hud-capsule, .comm-hud-overlay .hud-empty-trigger').click();
     if ((await results.count()) === 0) {
@@ -141,7 +146,7 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     }
     await page.waitForFunction(() => {
       const rows = Array.from(document.querySelectorAll('[aria-label="协作投递状态"] li'));
-      return rows.filter(row => row.textContent?.includes('已完成')).length >= 2;
+      return rows.filter(row => row.textContent?.includes('已完成')).length >= 1;
     });
     await panel.getByRole('button', { name: '关闭会话状态' }).click();
 

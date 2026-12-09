@@ -1,3 +1,4 @@
+import { hydrateMessageQuotes } from './message-quotes.js';
 import { WorkspaceAccess } from './workspace-access.js';
 import { isPathWithinRoot, validateWorkspaceRoots } from '../node-runner/workspace-policy.js';
 import { ThreadSearch } from './thread-search.js';
@@ -3052,7 +3053,8 @@ export class DuolaWorkApp {
         const queue = this.threads.queue;
         if (method === 'GET' && !itemId) return sendJson(res, 200, queue.snapshot(threadId));
         if (method === 'POST' && !itemId) {
-          const id = queue.enqueue(threadId, await readJsonBody(req));
+          const body = await readJsonBody(req);
+          const id = queue.enqueue(threadId, { ...body, body: hydrateMessageQuotes(this.db, this.space, threadId, body.body, body.messageReferences) });
           return sendJson(res, 202, { id, ...queue.snapshot(threadId) });
         }
         if (method === 'POST' && itemId === 'resume' && !queueMatch[3]) {
@@ -3392,6 +3394,7 @@ export class DuolaWorkApp {
         const threadId = decodeURIComponent(msgMatch[1]);
         const body = await readJsonBody(req);
         const requestKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim().slice(0,160) : '';
+        body.body = hydrateMessageQuotes(this.db, this.space, threadId, body.body, body.messageReferences);
         const queuedRequest = requestKey && this.db.sqlite.prepare('SELECT id FROM v2_thread_queue WHERE thread_id=? AND client_request_id=?').get(threadId,requestKey);
         if (queuedRequest || !body.clarifyReply && this.threads.activeTurnMessage(threadId) &&
           (!requestKey || !this.threads.getRequestMessage(threadId,requestKey))) {

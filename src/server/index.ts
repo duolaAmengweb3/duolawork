@@ -13,7 +13,7 @@ const cloudMode = ['1', 'true'].includes(process.env.DUOLAWORK_CLOUD_MODE ?? '')
 const autoImportAgentHub = process.env.DUOLAWORK_V2_AUTO_IMPORT !== undefined
   ? process.env.DUOLAWORK_V2_AUTO_IMPORT !== '0' : !cloudMode && !profile.dev && !profile.testing;
 const bridge = new DesktopHost(randomBytes(32).toString('base64url'));
-let buildInfo: BuildInfoMeta = { id: 'dev', version: '4.4.2' };
+let buildInfo: BuildInfoMeta = { id: 'dev', version: '4.4.3' };
 try { buildInfo = JSON.parse(fs.readFileSync(path.join(rootDir, 'dist/build-info.json'), 'utf8')); } catch { /* Source sandbox. */ }
 let stopping: Promise<void> | undefined;
 const stop = () => stopping ??= (async () => {
