@@ -85,10 +85,7 @@
   .dark .mobile-control button:last-child:enabled { color: #a9c5ff; }
   [data-testid="turn-approval"] button,
   [data-testid="turn-approval"] input,
-  .clarify-card button,
-  .notification-settings > div > label { min-height: 44px; }
-  .notification-settings > div > label { display: flex; align-items: center; gap: 5px; }
-  .notification-settings .notification-fields > label { display: block; }
+  .clarify-card button { min-height: 44px; }
 }
 
 @media (max-width: 768px) {

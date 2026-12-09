@@ -150,7 +150,7 @@ test('notifications settings API and test dispatch propagate sound preset & volu
 
     const soundPicker = page.getByTestId('notification-sound-picker');
     await soundPicker.waitFor();
-    assert.match((await soundPicker.innerText()).trim(), /轻柔木琴/);
+    assert.equal(await page.getByTestId('sound-tile-soft').getAttribute('aria-checked'), 'true');
 
     await page.getByRole('button', { name: '试听', exact: true }).waitFor();
     const volumeSlider = page.getByLabel(/^提示音量/);
@@ -160,8 +160,8 @@ test('notifications settings API and test dispatch propagate sound preset & volu
     const wavResp = await page.request.get(url + '/sounds/dw_drop.wav');
     assert.equal(wavResp.status(), 200);
 
-    await soundPicker.click();
-    await page.getByRole('menuitem', { name: '静谧水滴' }).click();
+    await page.getByTestId('sound-tile-drop').click();
+    assert.equal(await page.getByTestId('sound-tile-drop').getAttribute('aria-checked'), 'true');
     await volumeSlider.fill('0.25');
     await page.getByRole('button', { name: '保存通知设置' }).click();
     await page.getByText('已保存', { exact: true }).waitFor();
@@ -171,8 +171,8 @@ test('notifications settings API and test dispatch propagate sound preset & volu
     assert.equal(saved.soundVolume, 0.25);
 
     // Switching to silent hides volume slider & preview button
-    await soundPicker.click();
-    await page.getByRole('menuitem', { name: '仅弹窗静音' }).click();
+    await page.getByTestId('sound-tile-silent').click();
+    assert.equal(await page.getByTestId('sound-tile-silent').getAttribute('aria-checked'), 'true');
     assert.equal(await page.getByRole('button', { name: '试听', exact: true }).count(), 0);
     assert.equal(await page.getByLabel(/^提示音量/).count(), 0);
   } finally {
