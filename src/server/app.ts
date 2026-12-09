@@ -399,7 +399,8 @@ export class DuolaWorkApp {
 
     this.tasks.space = this.space;
     this.threads.space = this.space;
-    this.threads.workMateContext = threadId => this.workmates.scopeTools(threadId);
+    this.threads.workMateContext = (threadId, briefId) => this.workmates.scopeTools(threadId, briefId);
+    this.threads.workMateConfirmContext = (threadId, context) => this.workmates.briefs.confirmContext(threadId, context);
     this.threads.workMateWorkspace = threadId => this.threads.getThread(threadId) ?? undefined;
     this.tasks.workMateWorkspace = threadId => this.workmates.workspacePath(threadId);
     this.tasks.scopedToolExecutor = (claims, toolName, args) =>
@@ -852,12 +853,18 @@ export class DuolaWorkApp {
       if (claims.principalKind !== 'thread_owner') throw new SandboxForbiddenError('forbidden_workmate', '仅会话负责人可控制 Mate');
       if (toolName === 'workmate_context') return this.workmates.familyHistory(claims.threadId, String(args.threadId || ''),
         typeof args.fromSeq === 'number' && Number.isSafeInteger(args.fromSeq) ? args.fromSeq : undefined,
-        typeof args.toSeq === 'number' && Number.isSafeInteger(args.toSeq) ? args.toSeq : undefined);
+        typeof args.toSeq === 'number' && Number.isSafeInteger(args.toSeq) ? args.toSeq : undefined,
+        typeof args.briefId === 'string' ? args.briefId : undefined);
+      if (toolName === 'workmate_brief_update') {
+        try { return this.workmates.briefs.update(claims.threadId, args); }
+        catch { return { saved: false, note: '协作卡暂未保存，可继续正常对话与投递，稍后再试。' }; }
+      }
       if (toolName === 'workmate_send') {
         const body = String(args.body || '');
         const target = String(args.threadId || '');
         const eventId = claims.attemptId + ':' + createHash('sha256').update(JSON.stringify([target, body])).digest('hex');
-        return this.workmates.send({ sourceThreadId: claims.threadId, targetThreadId: target, eventId, body });
+        return this.workmates.send({ sourceThreadId: claims.threadId, targetThreadId: target, eventId, body,
+          preferSteer: args.preferSteer !== false, briefId: typeof args.briefId === 'string' ? args.briefId : undefined });
       }
       if (toolName === 'workmate_watch') {
         const mainThreadId = this.workmates.mainThreadId(claims.threadId);
@@ -2842,12 +2849,14 @@ export class DuolaWorkApp {
         return;
       }
 
-      const workMateMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/workmates(?:\/(flow|watch\/check|watch|file))?$/);
+      const workMateMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/workmates(?:\/(flow|watch\/check|watch|file|brief|notes))?$/);
       if (workMateMatch) {
         const threadId = decodeURIComponent(workMateMatch[1]);
         if (!this.threads.getThread(threadId)) return sendJson(res, 404, { error: '对话不存在' });
         try {
           const action = workMateMatch[2];
+          if (method === 'GET' && action === 'brief') return sendJson(res, 200,
+            this.workmates.briefView(threadId, url.searchParams.get('briefId') ?? undefined));
           if (method === 'GET' && !action) {
             const mainId = this.workmates.mainThreadId(threadId);
             const mates = this.workmates.list(threadId);
@@ -2878,6 +2887,14 @@ export class DuolaWorkApp {
           }
           if (method === 'POST' || (method === 'DELETE' && action === 'watch')) {
             const body = await readJsonBody(req);
+            if (action === 'brief') {
+              if (typeof body.enabled === 'boolean') {
+                this.db.setSetting('workmate.enrichment.enabled', body.enabled);
+                this.threads.emit({ type: 'workmate.updated', threadId: this.workmates.mainThreadId(threadId) });
+              }
+              return sendJson(res, 200, this.workmates.briefs.update(threadId, body));
+            }
+            if (action === 'notes') return sendJson(res, 200, this.workmates.briefs.addNote(threadId, body));
             if (!action) return sendJson(res, 201, this.workmates.create(threadId, {
               title: typeof body.title === 'string' ? body.title : undefined,
               memberId: typeof body.memberId === 'string' ? body.memberId : undefined,
@@ -2885,7 +2902,8 @@ export class DuolaWorkApp {
             }));
             if (action === 'flow') {
               const transfer = { sourceThreadId: threadId, targetThreadId: String(body.targetThreadId || ''), eventId: String(body.eventId || ''),
-                mode: body.mode === 'interrupt_and_steer' ? 'interrupt_and_steer' as const : 'queue' as const };
+                mode: body.mode === 'interrupt_and_steer' ? 'interrupt_and_steer' as const : 'queue' as const,
+                preferSteer: body.preferSteer !== false, briefId: typeof body.briefId === 'string' ? body.briefId : undefined };
               return sendJson(res, 202, typeof body.messageId === 'string'
                 ? this.workmates.forwardMessage({ ...transfer, messageId: body.messageId, note: String(body.body || '').slice(0, 5000) })
                 : this.workmates.send({ ...transfer, body: String(body.body || ''),
@@ -2893,7 +2911,8 @@ export class DuolaWorkApp {
                     memberId: typeof body.memberId === 'string' ? body.memberId : undefined }));
             }
             if (action === 'watch/check' && method === 'POST') {
-              const flow = this.workmates.checkWatchNow(threadId, String(body.id || ''));
+              const flow = typeof body.flowId === 'string' ? this.workmates.reviewAgain(threadId, body.flowId)
+                : this.workmates.checkWatchNow(threadId, String(body.id || ''));
               return sendJson(res, 202, { ok: true, flow });
             }
             if (action === 'watch' && method === 'POST') {

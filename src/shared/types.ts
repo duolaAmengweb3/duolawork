@@ -348,6 +348,54 @@ export interface WorkMateRecord {
 
 export type WorkMateFlowMode = 'queue' | 'interrupt_and_steer';
 
+export interface WorkMateBriefItem {
+  id: string;
+  text: string;
+  threadId?: string;
+  sourceMessageId?: string;
+}
+export interface WorkMateBriefAssignment {
+  threadId: string;
+  focus: string;
+  roleTag?: string;
+  dependsOn?: string[];
+  statusText?: string;
+}
+export interface WorkMateBrief {
+  id: string;
+  mainThreadId: string;
+  title: string;
+  goal: string;
+  constraints: WorkMateBriefItem[];
+  decisions: WorkMateBriefItem[];
+  assignments: WorkMateBriefAssignment[];
+  deliverables: WorkMateBriefItem[];
+  version: number;
+  status: string;
+  updatedAt: string;
+}
+export interface WorkMateNote {
+  id: string;
+  seq: number;
+  briefId: string;
+  threadId: string;
+  kind: 'change' | 'finding' | 'conflict' | 'review';
+  briefVersion: number;
+  summary: string;
+  details: Record<string, unknown>;
+  sourceMessageId: string | null;
+  createdAt: string;
+  stale?: boolean;
+}
+export interface WorkMateBriefView {
+  enabled: boolean;
+  briefs: WorkMateBrief[];
+  selectedId: string | null;
+  notes: WorkMateNote[];
+  seenByThread: Record<string, { version: number; noteSeq: number }>;
+  error?: string;
+}
+
 export interface WorkMateFlowRecord {
   id: string;
   sourceThreadId: string;
@@ -363,6 +411,11 @@ export interface WorkMateFlowRecord {
   targetShortId?: string | null;
   preview?: string;
   createdAt?: string;
+  briefId?: string | null;
+  briefVersion?: number | null;
+  currentBriefVersion?: number | null;
+  usedSteer?: boolean;
+  deliveryUnconfirmed?: boolean;
 }
 
 export interface WorkMateWatchRecord {

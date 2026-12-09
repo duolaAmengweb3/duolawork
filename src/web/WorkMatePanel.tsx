@@ -1,3 +1,4 @@
+import { workMateFlowText } from './WorkMateBrief.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Clock, Pencil, Plus, Timer, X } from 'lucide-react';
 import { acceptsRemoteObserver, type RemoteObserverConfig } from '../shared/types.js';
@@ -321,13 +322,8 @@ export function WorkMateControls({
     setMinutes(String((saved?.intervalSeconds ?? 600) / 60));
   }
 
-  const flowStatus: Record<WorkMateFlowRecord['status'], string> = {
-    queued: L('已排队', 'Queued'), stopping: L('等待旧回合退出', 'Waiting for previous turn'),
-    delivered: L('已投递', 'Delivered'), slot_queued: L('等待成员槽位', 'Waiting for an agent slot'),
-    applied: L('已开始执行', 'Started'), failed: L('未完成', 'Unfinished')
-  };
   const flowTone = (flow: WorkMateFlowRecord) =>
-    flow.completed ? 'is-done' : flow.status === 'failed' ? 'is-fail' : flow.status === 'applied' || flow.status === 'delivered' ? 'is-run' : 'is-queue';
+    flow.deliveryUnconfirmed || (flow.briefVersion && flow.currentBriefVersion && flow.briefVersion < flow.currentBriefVersion) ? 'is-queue' : flow.completed ? 'is-done' : flow.status === 'failed' ? 'is-fail' : flow.status === 'applied' || flow.status === 'delivered' ? 'is-run' : 'is-queue';
   const flowKindLabel = (kind: WorkMateFlowRecord['kind']) =>
     kind === 'review'
       ? L('完工验收', 'Review')
@@ -539,7 +535,7 @@ export function WorkMateControls({
                 <div className="flow-card-right">
                   {flow.createdAt && <time className="flow-time">{formatClock(Date.parse(flow.createdAt))}</time>}
                   <span className={`flow-status-pill ${flowTone(flow)}`} title={flow.error ?? undefined}>
-                    {flow.completed ? L('已完成', 'Completed') : flowStatus[flow.status]}
+                    {workMateFlowText(flow, L)}
                   </span>
                 </div>
               </li>

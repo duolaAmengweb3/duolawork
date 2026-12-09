@@ -49,6 +49,7 @@ export const CHAT_IDLE_MS = 15 * 60_000;
 export const CHAT_MAX_MS = 2 * 60 * 60_000;
 
 interface SlotWaiter {
+  background?: boolean;
   attemptId: string;
   grant: () => void;
   reject: (err: Error) => void;
@@ -178,7 +179,7 @@ export class DriverRegistry {
     return pref;
   }
 
-  private async acquireSlot(member: MemberRecord, attemptId: string, onEvent?: (ev: TurnStreamEvent) => void): Promise<void> {
+  private async acquireSlot(member: MemberRecord, attemptId: string, onEvent?: (ev: TurnStreamEvent) => void, background = false): Promise<void> {
     const maxSlots = Math.max(1, member.capabilities.maxConcurrentRuns || 1);
     let set = this.activeSlots.get(member.id);
     if (!set) {
@@ -192,7 +193,9 @@ export class DriverRegistry {
     onEvent?.({ kind: 'activity', phase: 'queued' });
     await new Promise<void>((resolve, reject) => {
       const q = this.waitQueues.get(member.id) ?? [];
-      q.push({ attemptId, grant: resolve, reject });
+      const waiter = { attemptId, grant: resolve, reject, background };
+      const firstBackground = background ? -1 : q.findIndex(item => item.background);
+      if (firstBackground < 0) q.push(waiter); else q.splice(firstBackground, 0, waiter);
       this.waitQueues.set(member.id, q);
     });
     onEvent?.({ kind: 'activity', phase: 'processing' });
@@ -371,6 +374,7 @@ export class DriverRegistry {
    * timeout slot release, and three-tier usage accounting.
    */
   public async dispatchTurn(input: {
+    background?: boolean;
     workspace?: TurnDispatchInput['workspace'];
     readOnly?: boolean;
     workspaceOnly?: boolean;
@@ -519,7 +523,7 @@ export class DriverRegistry {
         throw new Error('ATTEMPT_CANCELED');
       }
 
-      await Promise.race([this.acquireSlot(input.member, attemptId, input.onEvent), cancelRace]);
+      await Promise.race([this.acquireSlot(input.member, attemptId, input.onEvent, input.background), cancelRace]);
       if (cancelReason) throw new Error(cancelReason);
 
       const effectiveMcpServers = [...input.mcpServers ?? []];

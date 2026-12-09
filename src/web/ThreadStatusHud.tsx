@@ -1,3 +1,4 @@
+import { workMateFlowText } from './WorkMateBrief.js';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
@@ -453,15 +454,6 @@ export function ThreadStatusHud({
   const relevantFlows =
     view?.flows.filter(flow => flow.targetThreadId === activeThreadId || flow.sourceThreadId === activeThreadId).slice(0, 6) ?? [];
 
-  const flowStatusText: Record<WorkMateFlowRecord['status'], string> = {
-    queued: L('已排队', 'Queued'),
-    stopping: L('等待旧回合退出', 'Waiting'),
-    delivered: L('已投递', 'Delivered'),
-    slot_queued: L('等待成员槽位', 'Slot queued'),
-    applied: L('已开始', 'Started'),
-    failed: L('未完成', 'Failed')
-  };
-
   const primaryWatch = activeWatches.find(w => w.nextCheckAt) ?? activeWatches[0] ?? null;
   const capsuleCountdown = primaryWatch?.nextCheckAt ? formatHudCountdown(primaryWatch.nextCheckAt, nowMs, L) : '';
 
@@ -868,8 +860,8 @@ export function ThreadStatusHud({
                       >
                         {sourceTag} → {targetTag}
                       </button>
-                      <span className={`hud-flow-status ${flow.completed ? 'is-done' : flow.status === 'failed' ? 'is-fail' : ''}`}>
-                        {flow.completed ? L('已完成', 'Done') : flowStatusText[flow.status]}
+                      <span className={`hud-flow-status ${flow.deliveryUnconfirmed || (flow.briefVersion && flow.currentBriefVersion && flow.briefVersion < flow.currentBriefVersion) ? 'is-stale' : flow.completed ? 'is-done' : flow.status === 'failed' ? 'is-fail' : ''}`}>
+                        {workMateFlowText(flow, L)}
                       </span>
                     </li>
                   );

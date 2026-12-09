@@ -49,7 +49,7 @@ export function WorkMateForward({ message, targets }: { message: ThreadMessageRe
       <textarea className="dw-input" rows={2} placeholder={L('补充要求（可选）', 'Additional instructions (optional)')}
         value={note} onChange={event => setNote(event.target.value)} />
       <div className="workmate-tabs">
-        <button className="dw-btn dw-btn-primary dw-btn-sm" disabled={busy}>{L('排队投递', 'Queue delivery')}</button>
+        <button className="dw-btn dw-btn-primary dw-btn-sm" disabled={busy}>{L('发送', 'Send')}</button>
         <button type="button" className="dw-btn dw-btn-outline dw-btn-sm" disabled={busy}
           onClick={() => void send('interrupt_and_steer')}>{L('停止旧回合并转向', 'Stop previous turn and steer')}</button>
       </div>

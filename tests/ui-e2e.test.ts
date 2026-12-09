@@ -133,7 +133,7 @@ test('WorkMate manages two wake-ups independently and shows a completed review',
     await sourceMessage.hover();
     await sourceMessage.getByRole('button', { name: '转发', exact: true }).click();
     await page.getByRole('radio', { name: '我的复核 Mate', exact: true }).check();
-    await page.getByRole('button', { name: '排队投递' }).click();
+    await page.locator('.workmate-forward .workmate-form').getByRole('button', { name: '发送', exact: true }).click();
     await mateTab.click();
     await page.locator('.comm-hud-overlay .hud-capsule, .comm-hud-overlay .hud-empty-trigger').click();
     if ((await results.count()) === 0) {

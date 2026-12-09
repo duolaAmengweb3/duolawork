@@ -129,11 +129,20 @@ function stripReceiptTaskActions(text: string) {
 }
 
 const workMateTools: DynamicToolDefinition[] = [
-  { name: 'workmate_context', description: '读取主会话或同组 Mate 最近的对话与执行状态。', inputSchema: {
-    type: 'object', properties: { threadId: { type: 'string' }, fromSeq: { type: 'integer' }, toSeq: { type: 'integer' } }, required: ['threadId']
+  { name: 'workmate_brief_update', description: '可选：记录同组共享目标、约束、取舍、分工或发现。不调用也可正常协作；讨论中的想法不要自动当作已确认要求。', inputSchema: {
+    type: 'object', properties: { briefId: { type: 'string' }, create: { type: 'boolean' }, title: { type: 'string' }, goal: { type: 'string' },
+      constraints: { type: 'array', items: { type: 'string' } }, decisions: { type: 'array', items: { type: 'string' } },
+      deliverables: { type: 'array', items: { type: 'string' } }, baseVersion: { type: 'integer' }, sourceMessageId: { type: 'string' },
+      assignments: { type: 'array', items: { type: 'object', properties: { threadId: { type: 'string' }, focus: { type: 'string' },
+        roleTag: { type: 'string' }, statusText: { type: 'string' }, dependsOn: { type: 'array', items: { type: 'string' } } } } },
+      note: { type: 'object', properties: { summary: { type: 'string' }, kind: { type: 'string', enum: ['finding', 'conflict'] } } }
+    }
   } },
-  { name: 'workmate_send', description: '按用户要求把交接内容排队投递给同组的另一个会话。', inputSchema: {
-    type: 'object', properties: { threadId: { type: 'string' }, body: { type: 'string' } }, required: ['threadId', 'body']
+  { name: 'workmate_context', description: '读取主会话或同组 Mate 最近的对话与执行状态。', inputSchema: {
+    type: 'object', properties: { threadId: { type: 'string' }, briefId: { type: 'string' }, fromSeq: { type: 'integer' }, toSeq: { type: 'integer' } }, required: ['threadId']
+  } },
+  { name: 'workmate_send', description: '按用户要求投递给同组另一会话。优先原生补充，不能实时带入时自动排队，不停止当前工作。', inputSchema: {
+    type: 'object', properties: { threadId: { type: 'string' }, body: { type: 'string' }, briefId: { type: 'string' }, preferSteer: { type: 'boolean' } }, required: ['threadId', 'body']
   } },
   { name: 'workmate_watch', description: '按用户要求登记同组会话的定时检查、开发节点检查或完工验收。', inputSchema: {
     type: 'object', properties: {
@@ -198,7 +207,10 @@ export class ThreadEngine {
     }>
   >();
   public actionHandler?: StructuredActionHandler;
-  public workMateContext?: (threadId: string) => string;
+  public workMateContext?: (threadId: string, briefId?: string) => string;
+  private readonly activeWorkMateBriefs = new Map<string, string | null>();
+  public workMateBriefFor(messageId: string) { return this.activeWorkMateBriefs.get(messageId); }
+  public workMateConfirmContext?: (threadId: string, context: string) => void;
   public workMateWorkspace?: (threadId: string) => Pick<ThreadRecord, 'workspacePath' | 'workspaceNodeId'> | undefined;
 
   constructor(
@@ -979,7 +991,7 @@ export class ThreadEngine {
     return row ? mapMessageRow(row) : null;
   }
 
-  public async steerActiveTurn(message: ThreadMessageRecord, body: string, key: string) {
+  public async steerActiveTurn(message: ThreadMessageRecord, body: string, key: string, recordMessage = true) {
     const attempt = message.attemptId ? this.registry.getAttempt(message.attemptId) : null;
     const member = attempt && this.db.getMember(attempt.memberId);
     if (!attempt || !member) return 'queued';
@@ -988,7 +1000,7 @@ export class ThreadEngine {
     const driver = this.registry.getDriver(member.driverKind);
     if (!driver.steerTurn) return 'stop_and_send';
     const result = await driver.steerTurn(member, attempt, body, key);
-    if (result === 'steered') {
+    if (result === 'steered' && recordMessage) {
       const now = new Date().toISOString();
       const id = 'msg_' + randomUUID();
       this.db.sqlite.prepare(`
@@ -1116,6 +1128,7 @@ export class ThreadEngine {
     continuationContext?: string;
     clarifyReply?: { messageId: string; summary: string };
     workMate?: 'message' | 'observe' | 'rework';
+    workMateBriefId?: string;
     unattended?: boolean;
   }): Promise<{
     userMessage: ThreadMessageRecord;
@@ -1170,6 +1183,7 @@ export class ThreadEngine {
       continuationContext?: string;
       clarifyReply?: { messageId: string; summary: string };
       workMate?: 'message' | 'observe' | 'rework';
+    workMateBriefId?: string;
       unattended?: boolean;
     },
     cleanClientKey: string | null
@@ -1457,8 +1471,9 @@ export class ThreadEngine {
         space: !observing && !revising ? (this.actionHandler?.getSpaceMaterialsSummaryForThread?.(thread.id, {
           includeLocalPaths: targetMember.location === 'local' || targetMember.location === 'local-node'
         }) ?? '') : '',
-        workmates: !observing && !revising ? (this.workMateContext?.(thread.id) ?? '') : ''
+        workmates: !revising ? (() => { try { return this.workMateContext?.(thread.id, input.workMateBriefId) ?? ''; } catch { return ''; } })() : ''
       };
+      try { if (this.activeWorkMateBriefs.size > 256) this.activeWorkMateBriefs.delete(this.activeWorkMateBriefs.keys().next().value!); this.activeWorkMateBriefs.set(placeholderAgentMsg.id, JSON.parse(stateBlocks.workmates || '{}').briefContext?.delivered?.briefId ?? null); } catch { /* Optional context. */ }
       const stateSignatures = {
         members: createHash('sha256').update(stateBlocks.members).digest('hex'),
         space: createHash('sha256').update(stateBlocks.space).digest('hex'),
@@ -1513,7 +1528,7 @@ export class ThreadEngine {
       ].join('\n');
 
       const formatPromptForDriver = (packet: BuiltHandoffPacket | null, full = false): string => {
-        if (observing) return cleanBody;
+        if (observing) return (stateBlocks.workmates ? '[WorkMate 背景资料，仅供只读核对]\n' + stateBlocks.workmates + '\n\n' : '') + cleanBody;
         if (remoteRevision) return cleanBody + '\n\n若修订现有共享文本，分别输出 <duolawork_edit>{"path":"原稿相对路径","content":"修订后的完整正文"}</duolawork_edit>。若原稿证据不全，说明缺失内容。';
         if (revising) return cleanBody + '\n\n请在当前工作目录下使用相对路径直接修订。';
         const parts: string[] = [];
@@ -1560,7 +1575,7 @@ export class ThreadEngine {
       const userCanEnterSecret = interactive && !readOnly &&
         ['codex-app-server', 'acp-stdio', 'claude-cli'].includes(effectiveDriverKind);
       const dynamicTools = readOnly ? planning ? [SUBMIT_PLAN_TOOL] : [] : observing || revising
-        ? workMateTools.filter(tool => tool.name === 'workmate_file_read' || tool.name === 'workmate_material_read')
+        ? workMateTools.filter(tool => ['workmate_file_read', 'workmate_material_read', 'workmate_context'].includes(tool.name))
         : this.buildThreadOwnerTools(thread).filter(tool => !input.isTaskReceipt || !THREAD_TASK_TOOL_NAMES.has(tool.name));
       if (userCanEnterSecret) dynamicTools.push(SECRET_REQUEST_TOOL);
       const previewTools = interactive && !readOnly ? this.preview?.tools(thread.id) ?? [] : [];
@@ -1636,6 +1651,7 @@ export class ThreadEngine {
       const activeClaims = claims;
       const { attempt, result } = await this.registry.dispatchTurn({
         attemptId,
+        background: observing,
         idempotencyKey: dispatchIdempotencyKey,
         targetKind: 'thread_message',
         targetId: placeholderAgentMsg.id,
@@ -1850,6 +1866,9 @@ export class ThreadEngine {
         );
 
       let finalMsg = this.getMessage(placeholderAgentMsg.id)!;
+      if (finalMsg.turnStatus !== 'canceled' && stateBlocks.workmates) {
+        try { this.workMateConfirmContext?.(thread.id, stateBlocks.workmates); } catch { /* Enrichment must never fail a completed turn. */ }
+      }
       if (finalMsg.turnStatus !== 'canceled' && effectivePacket) {
         const deliveredRevisionsPatch: Record<string, string> = {
           ...effectivePacket.coveredMessageRevisions,
@@ -1983,6 +2002,7 @@ export class ThreadEngine {
       }
       throw err;
     } finally {
+      this.activeWorkMateBriefs.delete(placeholderAgentMsg.id);
       if (live && this.liveTurns.get(placeholderAgentMsg.id) === live) this.liveTurns.delete(placeholderAgentMsg.id);
       if (claims) this.sandbox.revokeToken(claims.token);
     }

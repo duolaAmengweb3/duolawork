@@ -301,6 +301,24 @@ export class DuolaWorkDatabase {
         UNIQUE(source_thread_id, event_id)
       );
       CREATE INDEX IF NOT EXISTS idx_workmate_flows_target ON v2_workmate_flows(target_thread_id, status);
+      CREATE TABLE IF NOT EXISTS v2_workmate_briefs (
+        id TEXT PRIMARY KEY, main_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        title TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '', constraints_json TEXT NOT NULL DEFAULT '[]',
+        decisions_json TEXT NOT NULL DEFAULT '[]', assignments_json TEXT NOT NULL DEFAULT '[]',
+        deliverables_json TEXT NOT NULL DEFAULT '[]', seen_by_thread_json TEXT NOT NULL DEFAULT '{}',
+        version INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_workmate_briefs_main ON v2_workmate_briefs(main_thread_id, status);
+      CREATE TABLE IF NOT EXISTS v2_workmate_notes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+        brief_id TEXT NOT NULL REFERENCES v2_workmate_briefs(id) ON DELETE CASCADE,
+        main_thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE,
+        thread_id TEXT NOT NULL REFERENCES v2_threads(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+        brief_version INTEGER NOT NULL, summary TEXT NOT NULL, details_json TEXT NOT NULL DEFAULT '{}',
+        source_message_id TEXT, snapshot_digest TEXT, created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_workmate_notes_brief ON v2_workmate_notes(brief_id, seq);
       CREATE TABLE IF NOT EXISTS v2_workmate_flow_members (
         flow_id TEXT PRIMARY KEY REFERENCES v2_workmate_flows(id) ON DELETE CASCADE,
         member_id TEXT NOT NULL
@@ -630,6 +648,11 @@ export class DuolaWorkDatabase {
     `);
 
     this.migrateWorkMateWatches();
+
+    const flowCols = this.sqlite.prepare('PRAGMA table_info(v2_workmate_flows)').all() as Array<{ name: string }>;
+    for (const [name, type] of [['brief_id', 'TEXT'], ['brief_version', 'INTEGER'], ['used_steer', 'INTEGER']]) {
+      if (!flowCols.some(column => column.name === name)) this.sqlite.exec(`ALTER TABLE v2_workmate_flows ADD COLUMN ${name} ${type}`);
+    }
 
     this.sqlite.prepare(`
       UPDATE v2_threads SET title = ?

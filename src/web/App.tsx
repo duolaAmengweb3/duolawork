@@ -10,6 +10,7 @@ import { ComposerSettings, NativeWorkspaceAction, type ComposerMode } from './Na
 import { WorkMateTaskCard, workMateRequest } from './WorkMatePanel.js';
 import type { DelegationView } from './DelegationPanel.js';
 import { ThreadStatusHud, MobileHudStrip } from './ThreadStatusHud.js';
+import { WorkMateBriefBar, WorkMateRemember } from './WorkMateBrief.js';
 import { WorkMateForward } from './WorkMateForward.js';
 import type { WorkMateConflict } from './WorkMateConflicts.js';
 import type { MessageRelayMeta, WorkMateFlowRecord, WorkMateRecord, WorkMateWatchRecord } from '../shared/types.js';
@@ -1498,7 +1499,10 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           void cur.loadBootstrap(true);
           return;
         }
-        if (parsed.type === 'workmate.list_updated' || parsed.type === 'workmate.updated') void cur.loadBootstrap(true);
+        if (parsed.type === 'workmate.list_updated' || parsed.type === 'workmate.updated') {
+          void cur.loadBootstrap(true);
+          window.dispatchEvent(new Event('workmate-brief-changed'));
+        }
         if (parsed.type?.startsWith('workmate.') || parsed.type?.startsWith('thread.') || parsed.type?.startsWith('task.')) {
           window.dispatchEvent(new CustomEvent('duolawork:mate', { detail: { type: parsed.type, threadId: parsed.threadId } }));
           if (parsed.type === 'workmate.updated' && parsed.threadId === cur.spaceThreadId) void cur.loadSpace(cur.spaceThreadId);
@@ -4274,6 +4278,13 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                 )}
 
               <section className="conversation-column">
+                {!isPendingThreadId(activeThread.id) && <WorkMateBriefBar key={activeThread.id} threadId={activeThread.id}
+                  conversations={[{ id: mainThreadId, title: L('主会话', 'Main conversation') }, ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))]}
+                  onSource={(id, messageId) => {
+                    if (id !== activeThread.id) { pendingScrollMsgRef.current = { threadId: id, messageId }; handleSelectExistingThread(id, mainThreadId); }
+                    else flashMessageHighlight(messageId);
+                  }} />}
+
                 {!__DW_NATIVE_SHELL__ && !isWideTwinLayout && !isPendingThreadId(activeThread.id) && (
                   <div className="comm-hud-overlay">
                     <ThreadStatusHud
@@ -4800,6 +4811,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                 {m.completionState && <span role="status" className="text-muted-foreground">{m.completionState === 'needs_user'
                                   ? L('等你处理', 'Needs your input') : L('尚未完成', 'Not finished')}</span>}
                                 <div className="message-header-actions">
+                                  <WorkMateRemember message={m} />
                                   <WorkMateForward message={m} targets={[
                                     { id: mainThreadId, title: L('主会话', 'Main conversation') },
                                     ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))
