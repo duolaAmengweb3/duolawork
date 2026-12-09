@@ -4,6 +4,7 @@ import {DEBUG_TOOL_NAMES,type DebugTools} from './debug-tools.js';
 import { actionBlocks } from './action-blocks.js';
 import { outcomeSchema } from './task-outcomes.js';
 import { chatTimeoutMessage } from '../shared/turn-timeout.js';
+import { withReplyOrder } from '../shared/conversation-order.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -593,7 +594,7 @@ export class ThreadEngine {
          FROM v2_thread_messages m WHERE ${clauses.join(' AND ')} ORDER BY seq ASC`
       )
       .all(...args) as Record<string, unknown>[];
-    return rows.flatMap((row) => {
+    const messages = rows.flatMap((row) => {
       const msg = mapMessageRow(row);
       const relayMeta = this.resolveRelayMeta(row);
       if (relayMeta) msg.relayMeta = relayMeta;
@@ -616,6 +617,7 @@ export class ThreadEngine {
       }
       return [msg];
     });
+    return withReplyOrder(messages);
   }
 
   public appendSystemMessage(input: {
@@ -3358,6 +3360,7 @@ function mapMessageRow(row: Record<string, unknown>): ThreadMessageRecord {
     authorId: String(row.author_id),
     targetMemberId: row.target_member_id ? String(row.target_member_id) : null,
     attemptId: row.attempt_id ? String(row.attempt_id) : null,
+    ...(row.author_kind === 'user' && row.paired_message_id ? { replyMessageId: String(row.paired_message_id) } : {}),
     body: String(row.body),
     plan: row.plan_json ? JSON.parse(String(row.plan_json)) as PlanProposal : null,
     artifactRefs: JSON.parse(String(row.artifact_refs_json || '[]')) as string[],

@@ -427,7 +427,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [archives, setArchives] = useState<Array<{ id: string; name: string }>>([]);
   const [cloudMode, setCloudMode] = useState(false);
   const [buildId, setBuildId] = useState<string>('dev');
-  const [buildVersion, setBuildVersion] = useState<string>('4.3.1');
+  const [buildVersion, setBuildVersion] = useState<string>('4.3.2');
   const [hasDesktopDialog, setHasDesktopDialog] = useState<boolean>(() => Boolean(getDesktopBridge()));
   const [refreshingMembers, setRefreshingMembers] = useState<boolean>(false);
 
@@ -503,6 +503,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
   const [showScrollToBottom, setShowScrollToBottom] = useState<boolean>(false);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const pendingScrollMsgRef = useRef<{ threadId: string; messageId: string } | null>(null);
+  const followConversationRef = useRef(true);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const commBodyRef = useRef<HTMLDivElement>(null);
   const [commBodyWidth, setCommBodyWidth] = useState<number>(() =>
@@ -1122,7 +1123,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
           timeline[index]={...anchor,taskCard:card,artifactRefs:message.artifactRefs,body:message.body};
         }
       }
-      return timeline;
+      return timeline.sort((a, b) => (a.displayOrder ?? a.seq) - (b.displayOrder ?? b.seq));
     },
     [messagesThreadId, activeThreadId, messages, tasks]
   );
@@ -1167,31 +1168,23 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
 
   const updateScrollToBottomState = useCallback(() => {
     const el = messagesScrollRef.current;
-    if (!el) {
-      setShowScrollToBottom(false);
-      return;
-    }
-    setShowScrollToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 120);
+    if (!el) return;
+    followConversationRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 120;
+    setShowScrollToBottom(!followConversationRef.current);
   }, []);
 
-  useEffect(() => {
-    if (viewMode !== 'thread' || !messagesScrollRef.current) return;
-    const el = messagesScrollRef.current;
-    el.scrollTop = el.scrollHeight;
-    setShowScrollToBottom(false);
-  }, [viewMode, activeThreadId, visibleMessages.length]);
+  useLayoutEffect(() => {
+    followConversationRef.current = true;
+  }, [viewMode, activeThreadId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (viewMode !== 'thread' || !messagesScrollRef.current) return;
     const el = messagesScrollRef.current;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-    if (nearBottom) {
+    if (followConversationRef.current) {
       el.scrollTop = el.scrollHeight;
-      setShowScrollToBottom(false);
-    } else {
-      setShowScrollToBottom(true);
     }
-  }, [viewMode, streamingDeltas]);
+    setShowScrollToBottom(!followConversationRef.current);
+  }, [viewMode, streamingDeltas, visibleMessages]);
 
   useEffect(() => {
     if (viewMode !== 'thread') {
@@ -2483,6 +2476,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
       }));
     };
 
+    followConversationRef.current = true;
     setInputDrafts((prev) => ({ ...prev, [targetThreadId]: '' }));
     setDraftRefsByThread((prev) => ({ ...prev, [targetThreadId]: [] }));
     setDraftImagesByThread((prev) => ({ ...prev, [targetThreadId]: [] }));
@@ -4799,7 +4793,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                     <span className="turn-activity-label" title={statusText}>{statusText}</span>
                                   </span>
                                 ) : (
-                                  <time>{m.turnStatus === 'canceled' ? L('已停止', 'Stopped') : new Date(m.createdAt).toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', {
+                                  <time>{m.turnStatus === 'canceled' ? L('已停止', 'Stopped') : new Date(isUser ? m.createdAt : m.updatedAt).toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', {
                                     hour: '2-digit', minute: '2-digit'
                                   })}</time>
                                 )}
@@ -5054,6 +5048,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                       onClick={() => {
                         const el = messagesScrollRef.current;
                         if (!el) return;
+                        followConversationRef.current = true;
                         el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
                       }}
                     >

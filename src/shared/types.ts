@@ -477,6 +477,9 @@ export interface ThreadMessageRecord {
   authorId: string;
   targetMemberId: string | null;
   attemptId: string | null;
+  replyMessageId?: string;
+  // Presentation only; seq remains the immutable audit/history cursor.
+  displayOrder?: number;
   body: string;
   artifactRefs: string[];
   toolTrace?: ToolTraceItem[];
