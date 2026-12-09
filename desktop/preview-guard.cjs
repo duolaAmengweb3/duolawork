@@ -105,7 +105,27 @@ async function initialize(entry) {
 // Use Playwright's selector engine: it pierces open Shadow DOM and routes cross-origin frames.
 async function contexts(entry, page) {
   await initialize(entry);
-  return page.frames().filter(frame => !isInvisibleRecaptchaUrl(frame.url()))
+  for (const owner of await page.locator('iframe').all()) {
+    if (!await owner.isVisible() || isInvisibleRecaptchaUrl(await owner.getAttribute('src'))) continue;
+    await owner.contentFrame().locator('html').waitFor({ state: 'attached', timeout: 8000, signal: entry.operationSignal });
+  }
+  const visible = new Set([page.mainFrame()]);
+  // A parent's DOM can be ready while a child still shows its initial about:blank.
+  // Let Playwright follow that child's real navigation before inspecting or capturing it.
+  for (const frame of page.frames()) {
+    if (!frame.parentFrame() || !visible.has(frame.parentFrame()) || isInvisibleRecaptchaUrl(frame.url())) continue;
+    const owner = await frame.frameElement();
+    let source, shown;
+    try { shown = await owner.isVisible(); source = await owner.getAttribute('src'); } finally { await owner.dispose(); }
+    if (!shown || isInvisibleRecaptchaUrl(source)) continue;
+    if (source && !/^(?:about:blank|javascript:)/i.test(source)) {
+      const ready = await frame.waitForFunction(() => location.href !== 'about:blank' && document.readyState !== 'loading', undefined,
+        { timeout: 8000, polling: 50, signal: entry.operationSignal });
+      await ready.dispose();
+    }
+    visible.add(frame);
+  }
+  return [...visible].filter(frame => !frame.isDetached())
     .map(frame => ({ frame, isMainFrame: frame === page.mainFrame() }));
 }
 

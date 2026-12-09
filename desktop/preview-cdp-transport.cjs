@@ -9,13 +9,18 @@ class WebContentsCDPTransport {
     this.getTheme = typeof options.getTheme === 'function' ? options.getTheme : () => 'system';
     this.getChildSessions = typeof options.getChildSessions === 'function' ? options.getChildSessions : () => null;
     this.closed = false;
+    this.childSessionsSent = new Set();
+    this.ignoredSessionsResumed = new Set();
     this.onmessage = undefined;
     this.onclose = undefined;
     if (!this.debugger.isAttached()) this.debugger.attach('1.3');
     this._onMessage = (_event, method, params, childSessionId) => {
       if (this.closed || !this.onmessage) return;
-      if (!childSessionId && method === 'Target.attachedToTarget' && isInvisibleRecaptchaUrl(params?.targetInfo?.url)) {
-        return;
+      if (method === 'Target.attachedToTarget') {
+        if (!this.announceChild(params)) return;
+      } else if (method === 'Target.detachedFromTarget') {
+        this.childSessionsSent.delete(params.sessionId);
+        this.ignoredSessionsResumed.delete(params.sessionId);
       }
       this.onmessage({ method, params, sessionId: childSessionId || this.pageSessionId });
     };
@@ -24,6 +29,21 @@ class WebContentsCDPTransport {
     };
     this.debugger.on('message', this._onMessage);
     this.debugger.on('detach', this._onDetach);
+  }
+
+  announceChild(params) {
+    const id = params.sessionId;
+    if (isInvisibleRecaptchaUrl(params.targetInfo?.url)) {
+      if (!this.ignoredSessionsResumed.has(id)) {
+        this.ignoredSessionsResumed.add(id);
+        // Auto-attach may pause a target. Filtering it must not freeze the site's own script.
+        void this.debugger.sendCommand('Runtime.runIfWaitingForDebugger', {}, id).catch(() => {});
+      }
+      return false;
+    }
+    if (this.childSessionsSent.has(id)) return false;
+    this.childSessionsSent.add(id);
+    return true;
   }
 
   _reply(id, result, sessionId) {
@@ -92,6 +112,8 @@ class WebContentsCDPTransport {
     }
 
     let forwardParams = params;
+    // These are existing Electron targets. Attaching automation must not pause the site's frames.
+    if (method === 'Target.setAutoAttach') forwardParams = { ...params, waitForDebuggerOnStart: false };
     // Playwright sends Emulation.setEmulatedMedia with empty features on attach;
     // preserve explicit user light/dark appearance unless theme was reset to system.
     if (method === 'Emulation.setEmulatedMedia' && (!params.features || params.features.length === 0) && !params.media) {
@@ -111,7 +133,7 @@ class WebContentsCDPTransport {
           const existing = this.getChildSessions();
           if (existing) {
             for (const [sid, targetInfo] of existing.entries()) {
-              if (isInvisibleRecaptchaUrl(targetInfo?.url)) continue;
+              if (!this.announceChild({ sessionId: sid, targetInfo })) continue;
               this.onmessage?.({
                 method: 'Target.attachedToTarget',
                 params: { sessionId: sid, targetInfo, waitingForDebugger: false },
@@ -129,6 +151,8 @@ class WebContentsCDPTransport {
   close(reason) {
     if (this.closed) return;
     this.closed = true;
+    this.childSessionsSent.clear();
+    this.ignoredSessionsResumed.clear();
     if (!this.wc.isDestroyed()) {
       this.debugger.off('message', this._onMessage);
       this.debugger.off('detach', this._onDetach);

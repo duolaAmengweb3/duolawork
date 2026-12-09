@@ -23,6 +23,8 @@ test('embedded browser bounds stalled scripts, protects private shadow fields, s
   const fixture = http.createServer((req, res) => {
     res.setHeader('content-type', 'text/html; charset=utf-8');
     const url = new URL(req.url!, 'http://fixture');
+    if (url.pathname === '/never-finish') { res.writeHead(200, { 'content-type': 'image/png' }); res.write(Buffer.from([137, 80, 78, 71])); return; }
+    if (url.pathname === '/slow-resource') return res.end('<title>Interactive page</title><img src="/never-finish"><button onclick="this.textContent=\'Saved\'">Save</button>');
     if (url.pathname === '/shadow') {
       const mode = url.searchParams.get('mode') === 'closed' ? 'closed' : 'open';
       const field = url.searchParams.has('editor') ? '<div contenteditable aria-label="One time code">fixture-only</div>' : '<input type="password" value="fixture-only">';
@@ -55,10 +57,25 @@ test('embedded browser bounds stalled scripts, protects private shadow fields, s
     };
     const close = (tabId: string) => page.evaluate(async ({ id, tabId }) => (window as any).duolaworkDesktop.previewCommand(id, 'close-tab', { tabId }), { id: thread.id, tabId });
 
+    const slowBegan = Date.now();
+    await call('open', { url: base + '/slow-resource', tabId: 'slow-resource' });
+    assert.ok(Date.now() - slowBegan < 4000, 'Navigation must finish at DOM readiness while an image keeps loading');
+    const interactive = await call('snapshot', { tabId: 'slow-resource' });
+    await call('act', { tabId: 'slow-resource', action: 'click', targetId: interactive.targets.find((target: any) => target.name === 'Save').id });
+    assert.match((await call('snapshot', { tabId: 'slow-resource' })).snapshot, /Saved/);
+    await close('slow-resource');
+
     // Both open and closed roots, rich editors and cross-origin frames must enforce the same policy.
     for (const [index, pathname] of ['/shadow', '/shadow?mode=closed', '/shadow?editor', '/shadow?mode=closed&editor', '/private-frame'].entries()) {
       const tabId = 'private-' + index;
       await call('open', { url: base + pathname, tabId });
+      if (pathname === '/private-frame') {
+        const until = Date.now() + 8000;
+        let ready = false;
+        while (!(ready = await app.evaluate(({ webContents }, url) => webContents.getAllWebContents()
+          .some(contents => contents.getURL() === url && !contents.isLoadingMainFrame()), base + pathname)) && Date.now() < until) await delay(20);
+        assert.ok(ready, 'The private iframe fixture must finish loading before testing its privacy policy');
+      }
       const snapshot = await call('snapshot', { tabId, screenshot: true });
       assert.equal(snapshot.sensitive, true, pathname);
       assert.equal(snapshot.image, undefined);

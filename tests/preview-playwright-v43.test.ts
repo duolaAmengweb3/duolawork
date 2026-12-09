@@ -140,7 +140,10 @@ test('v4.3 Playwright engine supports AI YAML snapshots, Shadow DOM, OOPIF, OAut
     };
 
     // 1. Open page and verify AC-1: compact YAML snapshot, Shadow DOM, local iframe, cross-origin OOPIF, trusted click, rich editor
+    const fixtureReady = () => eventually(() => app.evaluate(({ webContents }, url) =>
+      webContents.getAllWebContents().some(contents => contents.getURL() === url && !contents.isLoadingMainFrame()), url1 + '/'));
     await call('open', { url: url1 });
+    await fixtureReady();
     let snap = await call('snapshot');
     assert.equal(typeof snap.snapshot, 'string');
     assert.ok(snap.snapshot.includes('[ref='), 'Snapshot must carry Playwright refs');
@@ -240,6 +243,7 @@ test('v4.3 Playwright engine supports AI YAML snapshots, Shadow DOM, OOPIF, OAut
     });
     await delay(100);
     await call('navigate', { tabId: 'default', url: url1 });
+    await fixtureReady();
     const recoveredSnap = await call('snapshot', { tabId: 'default' });
     await call('act', { tabId: 'default', action: 'click', targetId: findTarget(recoveredSnap, 'New project') });
     assert.equal(JSON.parse((await call('evaluate', { tabId: 'default', expression: 'document.getElementById("trusted").dataset.trust' })).text), 'true');

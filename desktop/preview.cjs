@@ -1,5 +1,6 @@
 const { BaseWindow, WebContentsView, session, app } = require('electron');
 const { randomUUID, createHash } = require('node:crypto');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -182,7 +183,7 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
       tabId: entry.tabId,
       profileId: entry.profileId,
       url: shareablePreviewUrl(wc(entry).getURL()) || shareablePreviewUrl(entry.pendingUrl) || '',
-      loading: wc(entry).isLoadingMainFrame(),
+      loading: wc(entry).isLoadingMainFrame() && !entry.domReady,
       errorCount: entry.errors.length,
       detached: Boolean(entry.popout),
       canGoBack: wc(entry).navigationHistory.canGoBack(),
@@ -215,7 +216,8 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
       host = hidden();
       const size = entry.viewportSpec ?? { width: 1280, height: 800 };
       bounds = { x: 0, y: 0, width: size.width, height: size.height };
-      visible = false;
+      // UI geometry updates must not hide an offscreen view while Playwright is using it.
+      visible = Boolean(entry.operationSignal && !entry.operationSignal.aborted);
     }
     if (entry.host !== host) {
       if (entry.host && !entry.host.isDestroyed()) entry.host.contentView.removeChildView(entry.view);
@@ -224,7 +226,7 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
     }
     if (host && bounds) entry.view.setBounds(bounds);
     entry.view.setVisible(Boolean(host && visible));
-    if (!host || !wc(entry).getURL() || wc(entry).isCrashed() || wc(entry).isLoadingMainFrame()) return;
+    if (!host || !wc(entry).getURL() || wc(entry).isCrashed() || wc(entry).isLoadingMainFrame() && !entry.domReady) return;
     const spec = entry.viewportSpec ?? (entry.viewport === 'mobile' ? { width: 390, height: 844 } : entry.viewport === 'desktop' ? { width: 1280, height: 800 } : null);
     const key = [bounds.width, bounds.height, entry.viewport, JSON.stringify(spec)].join(':');
     if (entry.emulation === key) return;
@@ -309,6 +311,7 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
       revision: 0,
       errors: [],
       pendingUrl: '',
+      domReady: false,
       error: '',
       theme: 'system'
     };
@@ -375,12 +378,18 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
         entry.revision++;
         entry.snapshotRefs?.clear();
         if (!details.isSameDocument) {
+          entry.domReady = false;
           entry.errors = [];
           entry.error = '';
           entry.pendingUrl = details.url;
         }
         publish(entry);
       }
+    });
+    contents.on('dom-ready', () => {
+      entry.domReady = true;
+      entry.error = '';
+      publish(entry);
     });
     contents.on('did-stop-loading', () => {
       entry.pendingUrl = '';
@@ -421,12 +430,17 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
     publish(entry);
     const hiddenBefore = !entry.view.getVisible();
     if (hiddenBefore) entry.view.setVisible(true);
+    const readiness = new AbortController();
     try {
       await ensureProxy(entry.profileId);
+      const ready = once(wc(entry), 'dom-ready', { signal: readiness.signal });
+      ready.catch(() => {});
       const loading = wc(entry).loadURL(entry.pendingUrl);
       loading.catch(() => {});
       await Engine.prepare(entry);
-      await Engine.raceDialog(entry, 'navigate', () => loading);
+      // DOM-ready matches Playwright's domcontentloaded navigation contract.
+      // A slow image, video or analytics request must not block an interactive page.
+      await Engine.raceDialog(entry, 'navigate', () => Promise.race([loading, ready]));
       signal?.throwIfAborted();
       entry.unresponsive = false;
     } catch (error) {
@@ -437,6 +451,7 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
         throw new Error(entry.error);
       }
     } finally {
+      readiness.abort();
       if (hiddenBefore && !wc(entry).isDestroyed()) entry.view.setVisible(false);
     }
     return state(entry);
@@ -544,7 +559,7 @@ function createPreviewRuntime({ getWindow, getAppUrl, normalizePreviewUrl, previ
     const entry = args.tabId ? entries.get(threadId + ':' + args.tabId) : current(threadId);
     if (!entry) throw new Error('请先打开预览地址');
     const contents = wc(entry);
-    if (operation !== 'navigate' && (!allow(contents.getURL()) || (operation !== 'dialog' && contents.isLoadingMainFrame()))) {
+    if (operation !== 'navigate' && (!allow(contents.getURL()) || (operation !== 'dialog' && contents.isLoadingMainFrame() && !entry.domReady))) {
       throw new Error('预览页尚未就绪');
     }
     if (args.revision !== undefined && args.revision !== entry.revision) {
