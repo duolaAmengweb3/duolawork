@@ -2446,12 +2446,17 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
 
     const isFileRef = (r: SpaceReferenceChip) => r.kind === 'file' && r.url?.startsWith('/api/v2/space/files/');
     const todoRefs = savedRefs.filter((r) => r.kind === 'todo');
+    const messageRefs = savedRefs.filter((r) => r.kind === 'message');
     const attachedFileRefs = savedRefs.filter(isFileRef);
-    const materialRefs = savedRefs.filter((r) => r.kind !== 'todo' && !isFileRef(r));
+    const materialRefs = savedRefs.filter((r) => r.kind !== 'todo' && r.kind !== 'message' && !isFileRef(r));
     const todoPrefix = todoRefs.length > 0 ? todoRefs.map((r) => r.snippet).join('\n') : '';
     const refPrefix =
       materialRefs.length > 0
         ? `${L('[引用资料]', '[Referenced Materials]')} ${materialRefs.map((r) => r.snippet).join(locale === 'en' ? '; ' : '；')}`
+        : '';
+    const messageQuoteBlock =
+      messageRefs.length > 0
+        ? messageRefs.map((r) => r.snippet.split('\n').map((line) => `> ${line}`).join('\n')).join('\n\n')
         : '';
     const attachedFileBlock = attachedFileRefs.map((r) => r.snippet).join('\n');
     const imageBlock =
@@ -2461,6 +2466,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     const text = [
       todoPrefix,
       refPrefix,
+      messageQuoteBlock,
       rawText,
       attachedFileBlock,
       imageBlock
@@ -2789,15 +2795,48 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
     setTimeout(() => setCopiedMsgId((cur) => (cur === id ? null : cur)), 1500);
   };
 
+  const quoteMessageToThread = (
+    targetId: string,
+    msg: { id: string; text: string; author: string; sourceThreadId: string; sourceTitle?: string },
+    switchThread = false
+  ) => {
+    if (!targetId) return;
+    const clean = msg.text.trim().slice(0, 12_000);
+    const preview = clean.replace(/\s+/g, ' ').slice(0, 80);
+    const cross = targetId !== msg.sourceThreadId;
+    const srcLabel = msg.sourceTitle || L('原会话', 'Conversation');
+    const title = cross
+      ? (preview.slice(0, 42) || L('转发消息', 'Forwarded message'))
+      : `${msg.author}: ${preview.slice(0, 38)}`;
+    const subLabel = cross ? `${L('来自', 'From')} ${srcLabel}` : undefined;
+    const snippet = cross
+      ? `${L('转发自', 'Forwarded from')}「${srcLabel}」· ${msg.author}:\n${clean}`
+      : `${msg.author}:\n${clean}`;
+    addDraftRefs(targetId, [{
+      kind: 'message',
+      id: msg.id,
+      title,
+      subLabel,
+      snippet,
+      sourceThreadId: msg.sourceThreadId,
+      sourceTitle: msg.sourceTitle
+    }]);
+    if (switchThread && targetId !== activeThreadIdRef.current) {
+      handleSelectExistingThread(targetId);
+      requestAnimationFrame(() => inputRef.current?.focus());
+      setTimeout(() => inputRef.current?.focus(), 80);
+    } else {
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  };
+
   const quoteMessageToComposer = (id: string, text: string, author: string) => {
     if (!activeThreadId) return;
-    const preview = text.replace(/\s+/g, ' ').trim().slice(0, 120);
-    addDraftRefs(activeThreadId, [{
-      kind: 'message',
-      id,
-      title: `${author}: ${preview.slice(0, 36)}`,
-      snippet: `「${author}」：${preview}`
-    }]);
+    quoteMessageToThread(
+      activeThreadId,
+      { id, text, author, sourceThreadId: activeThreadId, sourceTitle: activeThread?.title },
+      false
+    );
   };
 
   const handleQuoteToChat = (ref: SpaceReferenceChip) => {
@@ -4647,7 +4686,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                     />
                   ) : (() => {
                     const fwdTargets = [{ id: mainThreadId, title: L('主会话', 'Main conversation') }, ...familyMates.map(item => ({ id: item.thread.id, title: item.thread.title }))];
-                    const fwdOthers = threads.filter(t => t.id !== mainThreadId && !familyMates.some(fm => fm.thread.id === t.id) && t.status === 'active').slice(0, 8).map(t => ({ id: t.id, title: t.title }));
+                    const fwdOthers = threads.filter(t => t.id !== mainThreadId && !familyMates.some(fm => fm.thread.id === t.id) && t.status === 'active').slice(0, 24).map(t => ({ id: t.id, title: t.title }));
                     const copyLbl = L('复制', 'Copy'), copiedLbl = L('已复制', 'Copied'), quoteLbl = L('引用', 'Quote');
                     return visibleMessages.map((m) => {
                       if (m.authorKind === 'switch_notice') {
@@ -5154,7 +5193,18 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                   aria-label={quoteLbl} title={quoteLbl} onClick={() => quoteMessageToComposer(m.id, displayBody || m.body, senderName)}>
                                   <ReplyIcon />
                                 </button>
-                                <WorkMateForward message={m} sourceTitle={activeThread.title} targets={fwdTargets} otherThreads={fwdOthers} />
+                                <WorkMateForward
+                                  message={m}
+                                  targets={fwdTargets}
+                                  otherThreads={fwdOthers}
+                                  onQuoteToThread={(targetId) =>
+                                    quoteMessageToThread(
+                                      targetId,
+                                      { id: m.id, text: displayBody || m.body, author: senderName, sourceThreadId: activeThread.id, sourceTitle: activeThread.title },
+                                      true
+                                    )
+                                  }
+                                />
                               </div>
                               );
                             })()}
@@ -5254,15 +5304,16 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                         const RefIcon =
                           ref.kind === 'todo'
                             ? CheckCircle2
-                            : ref.kind === 'link' || ref.kind === 'message'
+                            : ref.kind === 'link'
                               ? Link2
                               : ref.kind === 'document'
                                 ? FileText
                                 : FolderOpen;
                         return (
-                          <span key={`${ref.kind}:${ref.id}`} className={`space-reference ${ref.kind === 'todo' ? 'is-todo-ref' : ''}`}>
+                          <span key={`${ref.kind}:${ref.id}`} className={`space-reference ${ref.kind === 'todo' ? 'is-todo-ref' : ref.kind === 'message' ? 'is-message-ref' : ''}`}>
                             <button
                               type="button"
+                              title={ref.kind === 'message' ? ref.snippet.slice(0, 240) : undefined}
                               onClick={() => {
                                 if (ref.kind === 'todo') {
                                   if (isWideTwinLayout) {
@@ -5272,7 +5323,12 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                     setHudPopoverOpen(true);
                                   }
                                 } else if (ref.kind === 'message') {
-                                  flashMessageHighlight(ref.id);
+                                  if (ref.sourceThreadId && ref.sourceThreadId !== activeThread.id) {
+                                    pendingScrollMsgRef.current = { threadId: ref.sourceThreadId, messageId: ref.id };
+                                    handleSelectExistingThread(ref.sourceThreadId);
+                                  } else {
+                                    flashMessageHighlight(ref.id);
+                                  }
                                 } else if (ref.kind === 'file') {
                                   void openMaterialPopout({ kind: 'file', id: ref.id, threadId: activeThread.id, title: ref.title });
                                 } else {
@@ -5280,7 +5336,7 @@ function Workbench(props: { resetSession: () => void; mobileSidebarFooter?: Reac
                                 }
                               }}
                             >
-                              <RefIcon size={11} />
+                              {ref.kind === 'message' ? <ReplyIcon /> : <RefIcon size={11} />}
                               <span>{ref.title}</span>
                               {ref.subLabel && <small>{ref.subLabel}</small>}
                             </button>

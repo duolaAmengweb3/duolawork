@@ -93,6 +93,8 @@ export interface SpaceReferenceChip {
   subLabel?: string;
   version?: number;
   url?: string;
+  sourceThreadId?: string;
+  sourceTitle?: string;
 }
 
 export type WorkbenchNavPage = 'connectors' | 'vault' | 'members' | 'schedules';
