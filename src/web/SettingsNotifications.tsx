@@ -1,9 +1,17 @@
-import { useEffect, useState } from 'react';
-import { noticeKinds, type NotificationSettings } from '../shared/notification-types.js';
+import { useEffect, useRef, useState } from 'react';
+import { noticeKinds, notificationSoundFile, type NoticeSound, type NotificationSettings } from '../shared/notification-types.js';
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from './components/ui/menu.js';
 import { useI18n } from './lib/i18n.js';
 import { workMateRequest } from './WorkMatePanel.js';
 
 const endpoint = '/api/v2/settings/notifications';
+const soundOptions: Array<[NoticeSound, string, string]> = [
+  ['soft', '轻柔木琴（轻打扰）', 'Soft marimba (gentle)'],
+  ['drop', '静谧水滴', 'Quiet waterdrop'],
+  ['breeze', '微风轻铃', 'Gentle breeze'],
+  ['system', '跟随系统', 'System default'],
+  ['silent', '仅弹窗静音', 'Silent (banner only)']
+];
 const labels = [['权限与私密输入', 'Approvals and private input'], ['定时任务和长对话完成', 'Scheduled and long runs completed'],
   ['运行失败和节点离线', 'Failures and offline nodes'], ['额度降至 20%', 'Quota at 20%']];
 
@@ -19,9 +27,15 @@ export default function SettingsNotifications() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [nativeGranted, setNativeGranted] = useState<boolean | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const nativeNotifier = (typeof window !== 'undefined'
     ? (window as unknown as { duolaworkMobileNotifier?: NativeNotifierBridge }).duolaworkMobileNotifier
     : undefined);
+
+  useEffect(() => () => {
+    previewAudioRef.current?.pause();
+    previewAudioRef.current = null;
+  }, []);
 
   useEffect(() => {
     void workMateRequest<NotificationSettings>(endpoint, 'GET').then(value => {
@@ -36,11 +50,28 @@ export default function SettingsNotifications() {
   if (!settings) return <p role="status">{message}</p>;
   const update = (patch: Partial<NotificationSettings>) => setSettings({ ...settings, ...patch });
 
+  const playPreview = (sound?: NoticeSound, volume?: number) => {
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current = null;
+    }
+    const file = notificationSoundFile(sound, 'completion');
+    if (!file || typeof Audio === 'undefined') return;
+    const audio = new Audio('/sounds/' + file);
+    const rawVol = Number(volume);
+    audio.volume = Number.isFinite(rawVol) ? Math.min(1, Math.max(0.1, rawVol)) : 0.4;
+    previewAudioRef.current = audio;
+    void audio.play().catch(() => {});
+  };
+
   const handleSendTest = async () => {
     setTesting(true);
     setMessage('');
     try {
-      await workMateRequest(endpoint + '/test', 'POST', {});
+      await workMateRequest(endpoint + '/test', 'POST', {
+        sound: settings.sound ?? 'soft',
+        soundVolume: settings.soundVolume ?? 0.4
+      });
       setMessage(L('测试通知已发送', 'Test alert sent'));
     } catch {
       setMessage(L('测试通知发送失败', 'Failed to send test alert'));
@@ -63,6 +94,67 @@ export default function SettingsNotifications() {
       <label><input type="checkbox" checked={settings.mobileAlerts !== false} onChange={e => update({ mobileAlerts: e.target.checked })} /> {L('手机端系统通知', 'Mobile system alerts')}</label>
       <label><input type="checkbox" checked={settings.alertOnApproval !== false} onChange={e => update({ alertOnApproval: e.target.checked })} /> {L('待审批 / 待确认提醒', 'Alert on approvals')}</label>
       <label><input type="checkbox" checked={settings.alertOnCompletion !== false} onChange={e => update({ alertOnCompletion: e.target.checked })} /> {L('对话 / 任务完成提醒', 'Alert on completions')}</label>
+    </div>
+
+    <div className="flex flex-wrap items-end gap-3">
+      <div className="flex flex-col gap-1">
+        <span>{L('提示音', 'Alert sound')}</span>
+        <Menu>
+          <MenuTrigger
+            render={
+              <button
+                type="button"
+                aria-label={L('提示音', 'Alert sound')}
+                data-testid="notification-sound-picker"
+                className="dw-btn dw-btn-outline justify-between min-w-[168px]"
+              >
+                {(() => {
+                  const active = soundOptions.find(([v]) => v === (settings.sound ?? 'soft')) ?? soundOptions[0];
+                  return L(active[1], active[2]);
+                })()}
+              </button>
+            }
+          />
+          <MenuPopup align="start">
+            {soundOptions.map(([val, zh, en]) => (
+              <MenuItem
+                key={val}
+                aria-current={(settings.sound ?? 'soft') === val ? 'true' : undefined}
+                onClick={() => {
+                  update({ sound: val });
+                  playPreview(val, settings.soundVolume);
+                }}
+              >
+                {L(zh, en)}
+              </MenuItem>
+            ))}
+          </MenuPopup>
+        </Menu>
+      </div>
+      {['soft', 'drop', 'breeze'].includes(settings.sound ?? 'soft') && (
+        <div className="flex items-end gap-2 flex-1 min-w-[180px] max-w-sm">
+          <label className="flex-1 min-w-0">
+            {L('提示音量', 'Volume')} ({Math.round((settings.soundVolume ?? 0.4) * 100)}%)
+            <input
+              aria-label={L('提示音量', 'Volume')}
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.05}
+              value={settings.soundVolume ?? 0.4}
+              onChange={e => update({ soundVolume: Number(e.target.value) })}
+              className="w-full"
+            />
+          </label>
+          <button
+            type="button"
+            className="dw-btn dw-btn-outline dw-btn-sm shrink-0"
+            onClick={() => playPreview(settings.sound, settings.soundVolume)}
+          >
+            {L('试听', 'Preview')}
+          </button>
+        </div>
+      )}
     </div>
 
     {nativeNotifier && nativeGranted === false && (

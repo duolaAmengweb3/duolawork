@@ -873,6 +873,7 @@ function MobileShell() {
       void NativeNotifier.notify({
         id: notice.id,
         kind: notice.kind ?? 'completion',
+        sound: notice.sound ?? 'soft',
         title: notice.title,
         body: notice.body,
         threadId: notice.threadId,

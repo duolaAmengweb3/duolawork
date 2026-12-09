@@ -1,3 +1,4 @@
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -49,6 +50,50 @@ let powerBlockerId = null;
 let previewRuntime = null;
 let activeDesktopThreadId = '';
 let pendingNoticeTarget = null;
+let activeSoundProc = null;
+
+function clampSoundVolume(raw) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 0.4;
+  return Math.round(Math.min(1, Math.max(0.1, num)) * 100) / 100;
+}
+
+function playDesktopNotificationSound(sound, kind, volume) {
+  const hiddenForTest = process.env.DUOLAWORK_V2_HEADLESS === '1';
+  if (testMode || hiddenForTest || process.platform !== 'darwin') return;
+  if (sound !== 'soft' && sound !== 'drop' && sound !== 'breeze') return;
+  const fileName = kind === 'approval' ? `dw_${sound}_approval.wav` : `dw_${sound}.wav`;
+  const soundPath = [
+    path.join(rootDir, 'dist', 'web', 'sounds', fileName),
+    path.join(rootDir, 'src', 'web', 'public', 'sounds', fileName)
+  ].find((candidate) => fs.existsSync(candidate));
+  if (!soundPath) return;
+  const vol = clampSoundVolume(volume);
+  if (activeSoundProc) {
+    try {
+      activeSoundProc.kill();
+    } catch {
+      // ignore
+    }
+    activeSoundProc = null;
+  }
+  try {
+    const proc = spawn('/usr/bin/afplay', ['-v', String(vol), soundPath], {
+      stdio: 'ignore',
+      detached: true
+    });
+    activeSoundProc = proc;
+    proc.once('exit', () => {
+      if (activeSoundProc === proc) activeSoundProc = null;
+    });
+    proc.once('error', () => {
+      if (activeSoundProc === proc) activeSoundProc = null;
+    });
+    proc.unref();
+  } catch {
+    activeSoundProc = null;
+  }
+}
 
 function showDesktopNotification(notice) {
   const hiddenForTest = process.env.DUOLAWORK_V2_HEADLESS === '1';
@@ -62,10 +107,12 @@ function showDesktopNotification(notice) {
   if (!isTestNotice && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && threadId && threadId === activeDesktopThreadId) {
     return { ok: true, suppressed: true };
   }
+  const sound = ['soft', 'drop', 'breeze', 'system', 'silent'].includes(notice?.sound) ? notice.sound : 'soft';
+  const volume = clampSoundVolume(notice?.soundVolume);
   const notification = new Notification({
     title: typeof notice?.title === 'string' && notice.title.trim() ? notice.title.trim().slice(0, 120) : 'DuolaWork',
     body: typeof notice?.body === 'string' ? notice.body.trim().slice(0, 180) : '',
-    silent: false
+    silent: sound !== 'system'
   });
   notification.on('click', () => {
     const target = threadId ? { threadId, ...(cardId ? { cardId } : {}) } : null;
@@ -82,6 +129,7 @@ function showDesktopNotification(notice) {
     }
   });
   notification.show();
+  playDesktopNotificationSound(sound, notice?.kind, volume);
   return { ok: true, shown: true };
 }
 
@@ -342,6 +390,14 @@ function createMainWindow(url, buildInfo, initialTheme = 'light') {
 async function shutdownCleanly() {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (activeSoundProc) {
+    try {
+      activeSoundProc.kill();
+    } catch {
+      // ignore
+    }
+    activeSoundProc = null;
+  }
   syncPowerSaveBlocker({ active: false, preventSleep: false });
   previewRuntime?.close();
   if (duolaApp) {

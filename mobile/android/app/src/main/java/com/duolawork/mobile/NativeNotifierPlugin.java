@@ -5,8 +5,11 @@ import android.annotation.SuppressLint;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -59,7 +62,8 @@ public final class NativeNotifierPlugin extends Plugin {
     @Override
     public void load() {
         activeInstance = this;
-        ensureChannels();
+        ensureChannel("approval", "soft");
+        ensureChannel("completion", "soft");
     }
 
     @Override
@@ -70,26 +74,53 @@ public final class NativeNotifierPlugin extends Plugin {
         super.handleOnDestroy();
     }
 
-    private void ensureChannels() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        NotificationManager manager = getContext().getSystemService(NotificationManager.class);
-        if (manager == null) return;
-        NotificationChannel approval = new NotificationChannel(
-            CHANNEL_APPROVAL,
-            "待审批与确认提醒",
-            NotificationManager.IMPORTANCE_HIGH
-        );
-        approval.setDescription("智能体请求执行命令、审批或方案确认时即时提醒");
-        approval.enableVibration(true);
-        manager.createNotificationChannel(approval);
+    private String normalizeSound(String raw) {
+        if ("drop".equals(raw) || "breeze".equals(raw) || "system".equals(raw) || "silent".equals(raw)) {
+            return raw;
+        }
+        return "soft";
+    }
 
-        NotificationChannel completion = new NotificationChannel(
-            CHANNEL_COMPLETION,
-            "对话与任务完成提醒",
-            NotificationManager.IMPORTANCE_DEFAULT
-        );
-        completion.setDescription("后台对话、Mate 或定时任务完成后提醒");
-        manager.createNotificationChannel(completion);
+    private String ensureChannel(String kind, String rawSound) {
+        boolean isApproval = "approval".equals(kind);
+        String sound = normalizeSound(rawSound);
+        String baseId = isApproval ? CHANNEL_APPROVAL : CHANNEL_COMPLETION;
+        String channelId = "system".equals(sound) ? baseId : baseId + "_" + sound;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return channelId;
+
+        Context context = getContext();
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return channelId;
+        if (manager.getNotificationChannel(channelId) != null) return channelId;
+
+        int importance = isApproval ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT;
+        String baseName = isApproval ? "待审批与确认提醒" : "对话与任务完成提醒";
+        String suffix = "soft".equals(sound) ? "（轻柔木琴）"
+            : "drop".equals(sound) ? "（静谧水滴）"
+            : "breeze".equals(sound) ? "（微风轻铃）"
+            : "silent".equals(sound) ? "（静音）" : "";
+        NotificationChannel channel = new NotificationChannel(channelId, baseName + suffix, importance);
+        channel.setDescription(isApproval
+            ? "智能体请求执行命令、审批或方案确认时即时提醒"
+            : "后台对话、Mate 或定时任务完成后提醒");
+        channel.enableVibration(isApproval);
+
+        if ("silent".equals(sound)) {
+            channel.setSound(null, null);
+        } else if (!"system".equals(sound)) {
+            String resName = isApproval ? ("dw_" + sound + "_approval") : ("dw_" + sound);
+            int resId = context.getResources().getIdentifier(resName, "raw", context.getPackageName());
+            if (resId != 0) {
+                Uri soundUri = Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + context.getPackageName() + "/" + resId);
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+                channel.setSound(soundUri, attrs);
+            }
+        }
+        manager.createNotificationChannel(channel);
+        return channelId;
     }
 
     private boolean hasNotifyPermission() {
@@ -138,16 +169,16 @@ public final class NativeNotifierPlugin extends Plugin {
             call.resolve(skipped);
             return;
         }
-        ensureChannels();
         Context context = getContext();
         String id = call.getString("id", String.valueOf(System.currentTimeMillis()));
         String kind = call.getString("kind", "completion");
+        String sound = normalizeSound(call.getString("sound", "soft"));
         String title = call.getString("title", "DuolaWork");
         String body = call.getString("body", "");
         String threadId = call.getString("threadId", "");
         String cardId = call.getString("cardId", "");
 
-        String channelId = "approval".equals(kind) ? CHANNEL_APPROVAL : CHANNEL_COMPLETION;
+        String channelId = ensureChannel(kind, sound);
         int priority = "approval".equals(kind) ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_DEFAULT;
 
         Intent launchIntent = new Intent(context, MainActivity.class);
@@ -170,6 +201,9 @@ public final class NativeNotifierPlugin extends Plugin {
             .setPriority(priority)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent);
+        if ("silent".equals(sound)) {
+            builder.setSilent(true);
+        }
         if (body != null && body.length() > 36) {
             builder.setStyle(new NotificationCompat.BigTextStyle().bigText(body));
         }

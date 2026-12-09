@@ -12,6 +12,7 @@ type NativeNotifierPlugin = {
   notify(options: {
     id: string;
     kind?: 'approval' | 'completion' | 'failure' | 'quota';
+    sound?: 'soft' | 'drop' | 'breeze' | 'system' | 'silent';
     title: string;
     body?: string;
     threadId?: string;
@@ -47,6 +48,7 @@ export const NativeNotifier = {
   async notify(notice: {
     id: string;
     kind?: 'approval' | 'completion' | 'failure' | 'quota';
+    sound?: 'soft' | 'drop' | 'breeze' | 'system' | 'silent';
     title: string;
     body?: string;
     threadId?: string;

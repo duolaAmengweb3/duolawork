@@ -16,7 +16,7 @@ import { DesktopHost, bridgeAuthorized } from './desktop-host.js';
 export { connectDesktopHost } from './desktop-host.js';
 export { runtimeProfile } from './runtime-profile.js';
 import { isQuietHours, Notifications } from './notifications.js';
-import type { MobileStatus, WorkbenchNotice } from '../shared/notification-types.js';
+import { noticeSounds, type MobileStatus, type NoticeSound, type WorkbenchNotice } from '../shared/notification-types.js';
 import { getWorkMateStage } from './workmate-workspace.js';
 import { parseRemoteObserver } from './drivers/remote-observation.js';
 import { acceptsRemoteObserver, type ThreadLiveStatus, type ThreadMessageRecord, type TurnApproval } from '../shared/types.js';
@@ -1572,7 +1572,9 @@ export class DuolaWorkApp {
     const safeNotice: WorkbenchNotice = {
       ...notice,
       title: redactSecrets(notice.title, 120),
-      ...(notice.body ? { body: redactSecrets(notice.body, 180) } : {})
+      ...(notice.body ? { body: redactSecrets(notice.body, 180) } : {}),
+      sound: notice.sound ?? settings.sound ?? 'soft',
+      soundVolume: notice.soundVolume ?? settings.soundVolume ?? 0.4
     };
     let desktop = false;
     if ((settings.desktopAlerts !== false || opts?.forceTest) && this.desktopHost?.connected) {
@@ -2116,13 +2118,21 @@ export class DuolaWorkApp {
         return sendJson(res, 200, this.notifications.settings);
       }
       if (pathname === '/api/v2/settings/notifications/test' && method === 'POST') {
+        const body = await readJsonBody(req).catch(() => ({})) as Record<string, unknown>;
+        const rawVol = Number(body?.soundVolume);
+        const testSound = typeof body?.sound === 'string' && (noticeSounds as readonly string[]).includes(body.sound)
+          ? (body.sound as NoticeSound) : undefined;
+        const testVolume = Number.isFinite(rawVol) ? Math.round(Math.min(1, Math.max(0.1, rawVol)) * 100) / 100 : undefined;
+        const testKind: WorkbenchNotice['kind'] = body?.kind === 'completion' ? 'completion' : 'approval';
         const result = this.dispatchDeviceAlert({
           id: 'device:test:' + Date.now(),
-          kind: 'approval',
+          kind: testKind,
           title: 'DuolaWork · 测试通知',
           body: '电脑端与手机端通知通道工作正常',
           href: '/',
-          createdAt: Date.now()
+          createdAt: Date.now(),
+          ...(testSound ? { sound: testSound } : {}),
+          ...(testVolume !== undefined ? { soundVolume: testVolume } : {})
         }, { forceTest: true });
         return sendJson(res, 200, { ok: true, ...result });
       }

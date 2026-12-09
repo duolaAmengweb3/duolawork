@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useI18n } from './lib/i18n.js';
-import type { MobileStatus, MobileTarget, WorkbenchNotice } from '../shared/notification-types.js';
+import { notificationSoundFile, type MobileStatus, type MobileTarget, type WorkbenchNotice } from '../shared/notification-types.js';
 
 export default function MobileControl({ open, hidden = false }: { open: (target: MobileTarget) => void; hidden?: boolean }) {
   const { L } = useI18n();
@@ -34,6 +34,8 @@ export default function MobileControl({ open, hidden = false }: { open: (target:
       const seen = 'dw-notice:' + notice.id;
       if (sessionStorage.getItem(seen)) return;
       sessionStorage.setItem(seen, '1');
+      const sound = notice.sound ?? 'soft';
+      const silent = sound !== 'system';
       try {
         const worker = await navigator.serviceWorker?.register('/workbench-notifications.js').catch(() => undefined);
         if (worker) {
@@ -41,14 +43,22 @@ export default function MobileControl({ open, hidden = false }: { open: (target:
           await active.showNotification(notice.title, {
             ...(notice.body ? { body: notice.body } : {}),
             tag: notice.id,
-            data: notice.href
+            data: notice.href,
+            silent
           });
         } else {
           const notification = new Notification(notice.title, {
             ...(notice.body ? { body: notice.body } : {}),
-            tag: notice.id
+            tag: notice.id,
+            silent
           });
           notification.onclick = () => { window.focus(); location.assign(notice.href); };
+        }
+        const file = notificationSoundFile(sound, notice.kind);
+        if (file) {
+          const audio = new Audio('/sounds/' + file);
+          audio.volume = Math.min(1, Math.max(0.1, Number(notice.soundVolume ?? 0.4)));
+          void audio.play().catch(() => {});
         }
       } catch { /* A revoked system permission is handled on the next settings visit. */ }
     };

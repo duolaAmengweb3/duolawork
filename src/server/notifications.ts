@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { noticeKinds, type NoticeKind, type NotificationSettings, type WorkbenchNotice } from '../shared/notification-types.js';
+import { noticeKinds, noticeSounds, type NoticeKind, type NoticeSound, type NotificationSettings, type WorkbenchNotice } from '../shared/notification-types.js';
 import type { ExecutionNodeRecord, MemberQuotaSnapshot, ThreadMessageRecord, TurnApproval } from '../shared/types.js';
 import type { DuolaWorkDatabase } from './db.js';
 import { redactSecrets } from './drivers/types.js';
@@ -24,6 +24,7 @@ export function normalizeNotifications(input: Partial<NotificationSettings> | nu
   const value = input ?? {};
   let timezone = textValue(value.timezone) || 'UTC';
   try { new Intl.DateTimeFormat('en', { timeZone: timezone }); } catch { timezone = 'UTC'; }
+  const rawVol = Number(value.soundVolume);
   return {
     enabled: value.enabled === true, browser: value.browser === true,
     events: Object.fromEntries(noticeKinds.map(kind => [kind, value.events?.[kind] !== false])) as NotificationSettings['events'],
@@ -34,7 +35,9 @@ export function normalizeNotifications(input: Partial<NotificationSettings> | nu
     desktopAlerts: value.desktopAlerts !== false,
     mobileAlerts: value.mobileAlerts !== false,
     alertOnApproval: value.alertOnApproval !== false,
-    alertOnCompletion: value.alertOnCompletion !== false
+    alertOnCompletion: value.alertOnCompletion !== false,
+    sound: (noticeSounds as readonly string[]).includes(value.sound ?? '') ? (value.sound as NoticeSound) : 'soft',
+    soundVolume: Number.isFinite(rawVol) ? Math.round(Math.min(1, Math.max(0.1, rawVol)) * 100) / 100 : 0.4
   };
 }
 
@@ -137,7 +140,14 @@ export class Notifications {
     // Templates deliberately contain no excerpts, paths, connector credentials or names.
     const href = '/?' + target.toString();
     const title = redactSecrets(titles[label]);
-    if (settings.browser) this.browser({ id, title, href, createdAt: now });
+    if (settings.browser) {
+      this.browser({
+        id, title, href, createdAt: now,
+        kind: kind === 'confirmation' ? 'approval' : kind,
+        sound: settings.sound,
+        soundVolume: settings.soundVolume
+      });
+    }
     if (!external) return;
     const text = this.cloudOrigin ? title + '\n' + this.cloudOrigin + redactSecrets(href) : title;
     const args = settings.connectorFormat === 'feishu' ? { msg_type: 'text', content: { text } }
