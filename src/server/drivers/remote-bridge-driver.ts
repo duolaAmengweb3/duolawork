@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { bridgeInstructions, bridgeMaterials, bridgeOutputFiles } from './bridge-materials.js';
 import { RemoteObservation, remoteObservationConfig } from './remote-observation.js';
 import {
   isExcludedClaudeVps,
@@ -406,10 +407,18 @@ export class RemoteBridgeDriver implements AgentDriver {
       throw new Error('缺少远端隔离桥接通道标识 bridgeChannelId');
     }
     const remoteMode = input.member.config.remoteMode === 'hub-channel' ? 'hub-channel' : 'native-runtime';
+    const request = (route: string, body?: Record<string, unknown>) => this.hubRequest(creds, route, body);
+    const preparing = () => {
+      if (this.abortedAttempts.delete(input.attemptId)) throw new Error('远端等待已取消');
+      onEvent?.({kind: 'activity', phase: 'processing'});
+    };
+    const materialContext = remoteMode === 'hub-channel' ? await bridgeMaterials(input, bridgeChannelId, request, preparing) : '';
+    preparing();
+    const prompt = input.prompt + materialContext + (remoteMode === 'hub-channel' ? bridgeInstructions(bridgeChannelId) : '');
     const postBody =
       remoteMode === 'hub-channel' && !input.member.capabilities.supportsIsolatedSessions
-        ? `[独立任务单元 · 请勿引用此前无关对话 | attempt=${input.attemptId} | scope=${input.scopeKey}]\n${input.prompt}`
-        : input.prompt;
+        ? `[独立任务单元 · 请勿引用此前无关对话 | attempt=${input.attemptId} | scope=${input.scopeKey}]\n${prompt}`
+        : prompt;
 
     const postRes = await this.hubRequest<any>(creds, '/v2/commands', {
       type: 'channel.post',
@@ -480,6 +489,7 @@ export class RemoteBridgeDriver implements AgentDriver {
           nativeSessionId: rec.nativeSessionId || input.nativeSessionId,
           nativeTurnId: rec.nativeTurnId || null,
           bridgeMeta: updatedBridgeMeta,
+          completionState: rec.completionState,
           providerUsage: rec.providerUsage ?? emptyUnobservableUsage()
         };
       }
@@ -548,9 +558,21 @@ export class RemoteBridgeDriver implements AgentDriver {
 
     if (reply) {
       const replyTurn = matchingTurns.find((t) => t.id === reply.usageTurnId) ?? doneTurn;
+      let text = String(reply.body || '').trim();
+      let completionState: ReconcileResult['completionState'];
+      try {
+        text = await bridgeOutputFiles(text, bridgeChannelId, memberId,
+          (route, body) => this.hubRequest(creds, route, body));
+      } catch (error) {
+        // Keep the real text receipt, but never report unverified file delivery as complete.
+        completionState = 'incomplete';
+        text = text.replace(/<duolawork_bridge_file\b[^>]*\/>/g, '[成果文件尚未回传]') +
+          `\n\n文件回传未完成：${redactSecrets((error as Error).message)}`;
+      }
       return {
         state: 'completed',
-        text: String(reply.body || '').trim(),
+        text,
+        completionState,
         nativeSessionId: replyTurn?.nativeSessionId ? String(replyTurn.nativeSessionId) : null,
         nativeTurnId: String(reply.usageTurnId || replyTurn?.id || reply.id),
         providerUsage: parseBridgeTokenUsage(reply.tokenUsage)
