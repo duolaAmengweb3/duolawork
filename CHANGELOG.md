@@ -7,7 +7,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Changed
-- Refreshed bilingual screenshots, architecture diagrams, social preview, and a standalone product website. A public demo records a real CSV task in a single thread and with Main + WorkMate; its inputs and measurement limits are documented in [demo evidence](docs/launch/demo-evidence.md).
+- Refreshed external materials (`README.md`, `README.zh-CN.md`, `docs/site/`, `docs/positioning-and-messaging.md`, `docs/launch/social-posts.md`, architecture/workflow diagrams, and social preview) to align with `v4.4.6`, fixed the Chinese website source-start anchor, and removed 11 unreferenced legacy v2/v3 asset files.
+
+## [4.4.6] - 2026-12-09
+
+### Added & Changed
+- **Inbox Signal Preset Mate dashboard**: Polished result cards (`source / title / summary / action` layout, responsive light/dark & mobile parity) and consolidated read/auth/rate-limit problems into a single top-right `!` attention disclosure while preserving loaded results on partial failures.
+- **Saved mail connectors & rotation (`v4.4.5`–`v4.4.6`)**: Reuses saved Gmail and 163 mail connections from the credential store, rotating mailbox scans with persisted scan sequences and clearer datasource capability notices. See [4.4.6 inbox dashboard acceptance](docs/duolawork-v4.4.6-inbox-dashboard-acceptance.md).
+
+## [4.4.4] - 2026-12-09
+
+### Added & Fixed
+- **Live ACP progress narration**: Streams real-time ACP commentary and interleaves live process updates instead of buffering progress until turn completion.
+- **Message actions & forwarding (`v4.4.1`–`v4.4.3`)**: Default-visible compact copy, quote, and forward icon actions below every message; Floating UI portal forward menu covering all target threads without truncation, staging complete long quotes (> 12,000 chars) and copied cross-thread image attachments into the composer without auto-dispatch. See [4.4.3 message quotes acceptance](docs/duolawork-v4.4.3-message-quotes-acceptance.md).
+
+## [4.4.0] - 2026-12-09
+
+### Added
+- **Official Preset Mates platform**: Separates personal global assistants (`inbox-signal`, `kb-file-hygiene`) from project-scoped assistants (`code-guard`), backed by permission sandboxes, read-only guards, and structured dashboards.
+- **Chat local file chips**: Renders clickable local file chips directly inside chat messages.
+
+## [4.3.6] - 2026-12-09
+
+### Added & Fixed
+- **Zero-blocking WorkMate Collaboration Briefs (`v4.3.5`–`v4.3.6`)**: Shared goals, constraints, tradeoffs, assignments, deliverables, and change cursors across Main and Mates; reversible role swaps, read-only Git diff/fingerprint reviews with stale-review alerts, and toggleable brief injection. See [WorkMate enrichment acceptance](docs/duolawork-workmate-enrichment-acceptance.md).
+- **Redesigned Settings & notification sounds (`v4.3.3`–`v4.3.4`)**: Layered settings cards, switches, responsive layout, and gentle low-disturbance notification sound presets with volume controls.
+
+## [4.3.0] - 2026-12-09
+
+### Added & Fixed
+- **In-process Playwright built-in browser**: Replaced hand-rolled CDP automation inside Electron `WebContentsView` with an in-process `playwright-core` engine over a zero-TCP-port transport, providing AI ARIA snapshots, controlled OAuth popup tabs, self-healing action queues, and human handoff boundaries for visible CAPTCHAs/logins.
+- **Browser & steered-chat fixes (`v4.3.1`–`v4.3.2`)**: Hardened embedded Playwright recovery/privacy, interactive document navigation completion, and continuous replies after steered follow-ups.
+
+## [4.2.3 - 4.2.6] - 2026-12-08
+
+### Added & Fixed
+- **Direct workspace execution (`v4.2.3`–`v4.2.4`)**: Shared and bound local workspaces execute directly in the bound project directory without automatic directory-copy staging.
+- **Inline chat media & attachments (`v4.2.5`)**: Supports inline video/audio playback, workspace file links, and composer file attachments.
+- **Reliability fixes (`v4.2.6`)**: Auto-steer startup retry, preview flicker elimination, `full_access` browser approvals, and preview stability improvements.
 
 ## [4.2.2] - 2026-12-08
 

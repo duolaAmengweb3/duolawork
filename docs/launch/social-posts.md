@@ -37,6 +37,33 @@ Use this as one long post only if the account supports it; otherwise split after
 
 配 30 秒 MP4，保留片尾官网地址；封面使用新版分享图。
 
+## v4.4.6 升级版社媒短帖包（未发送草稿）
+
+### 即刻 / 小红书 / 朋友圈 · 中文短帖
+
+多 AI 干活最怕两件事：过程日志把主线炸满，换个模型或隔天回来又得翻聊天找现场。
+
+最近把 **DuolaWork** 一口气迭代到了 `v4.4.6`（源码主干）：
+- **零阻塞 WorkMate 协作卡**：主线和副驾实时共享目标、约束与文件差异复核，谁主谁副随时互换，不锁死也不打断长任务；
+- **官方预设管家（Preset Mates）**：邮箱信号、知识库卫生、代码卫士在后台低打扰巡检，异常收口进右上角一个「！」，只推需要你拍板的结果；
+- **零端口进程内 Playwright 浏览器**：直接嵌在右侧栏，AI 快照 + OAuth 弹窗 + 验证码人工交接，不抢你的日常 Chrome；
+- **安全转发与 ACP 实时进度流**：每条消息自带复制/引用/转发，超长正文和跨会话图片直接放进目标输入框由你确认后再发。
+
+自带你已经付费的 Codex / Claude Code / Gemini 订阅，零积分税，本机 + VPS 都能接。
+源码与官网：https://duolaamengweb3.github.io/duolawork/
+
+### X · English Draft
+
+We kept pushing DuolaWork forward from `v4.2.1` to `v4.4.6` on `main`. Four upgrades that made multi-agent work feel calm day-to-day:
+
+1. **Zero-blocking WorkMate Collaboration Briefs** — shared goals, constraints, reversible roles & read-only diff/fingerprint checks.
+2. **Official Preset Mates** — quiet background assistants (`Inbox Signal`, `KB Hygiene`, `Code Guard`) with one clean `!` panel instead of silent failures.
+3. **Zero-port in-process Playwright browser** — ARIA snapshots, OAuth popups & explicit human handoff inside the sidecar preview pane.
+4. **Live ACP progress + safe forward-as-quote** — full long messages and cross-thread images staged in the composer for your final send.
+
+Bring your own Codex / Claude Code / Gemini subscriptions. No credit markup.
+https://duolaamengweb3.github.io/duolawork/?lang=en
+
 ## 发布状态
 
 按用户最新要求，不发布 X。本文件保留为可选文案和素材包；没有提交 X 发帖，也没有向即刻、小红书、B 站发送内容。GitHub Release、README、官网及 Social Preview 的实际状态见 [交付记录](delivery.md)。

@@ -12,7 +12,7 @@
     const image = document.querySelector('#hero-image');
     image.src = `assets/workbench-${locale}.png`;
     image.alt = en ? 'Actual DuolaWork interface: Main, side-by-side WorkMate and Collaboration Space' : 'DuolaWork 真实工作台：主线、并排 WorkMate 与协作空间';
-    source.href = en ? 'https://github.com/duolaAmengweb3/duolawork#getting-started' : 'https://github.com/duolaAmengweb3/duolawork/blob/main/README.zh-CN.md#快速开始';
+    source.href = en ? 'https://github.com/duolaAmengweb3/duolawork#getting-started' : 'https://github.com/duolaAmengweb3/duolawork/blob/main/README.zh-CN.md#开始使用';
     try { localStorage.setItem('duolawork-site-locale', locale); } catch {}
     history.replaceState(null, '', `${location.pathname}${en ? '?lang=en' : ''}${location.hash}`);
   }
