@@ -19,10 +19,10 @@
 
 | 场景 | 中文标准表达 | English Standard Copy |
 | :--- | :--- | :--- |
-| **一句话产品定义** | **有状态的多 AI 项目工作台**（项目全状态底座 × 动态主副驾 × 官方预设管家 × 自带订阅跨机算力） | **The Stateful Multi-Agent Workspace** (Full Project State × Main/WorkMate Co-Pilot × Preset Mates × Cross-Host BYOS) |
+| **一句话产品定义** | **The Stateful Multi-Agent Workspace**（对外统一使用英文定位，不附带中文 Slogan） | **The Stateful Multi-Agent Workspace** (Full Project State × Main/WorkMate Co-Pilot × Preset Mates × Cross-Host BYOS) |
 | **首屏主标题** | 把多 AI 干真活，从「乱成一团的聊天记录」变成「接得住、不刷屏的项目工作台」。 | Turn chaotic multi-AI chat logs into one stateful project desk. |
 | **首屏副标题** | 接入你已有的 Codex、Claude Code、Gemini 等官方订阅（本机与远端 VPS），把资料版本、任务状态、目录现场、预设管家看板、内置 Playwright 浏览器与零明文 Vault 凭证收进同一个项目空间；执行过程交给副驾（WorkMate），主线只留进度、结论和拍板。 | Bring your existing Codex, Claude Code, and Gemini subscriptions across your Mac and remote VPS—keep specs, file versions, task states, host-bound folders, Preset Mate dashboards, in-process Playwright browser, and zero-plaintext Vault secrets in one project space, while WorkMate absorbs execution noise so your main thread stays clear for decisions. |
-| **GitHub About 简介** | DuolaWork — 有状态的多 AI 项目工作台：自带 Codex、Claude 与 Gemini 订阅打通本机与 VPS，把资料、任务、预设管家与 Vault 凭证收进同一项目现场，用 WorkMate 隔离过程噪音、保持主线清晰。 | `DuolaWork — Stateful Multi-Agent Workspace. Bring your Codex, Claude & Gemini subscriptions across Mac & VPS: full project state (docs, tasks, Vault), Preset Mates & Playwright browser, with WorkMate keeping your main thread clear.` |
+| **GitHub About 简介** | DuolaWork — The Stateful Multi-Agent Workspace：自带 Codex、Claude 与 Gemini 订阅打通本机与 VPS，把资料、任务、预设管家与 Vault 凭证收进同一项目现场，用 WorkMate 隔离过程噪音、保持主线清晰。 | `DuolaWork — Stateful Multi-Agent Workspace. Bring your Codex, Claude & Gemini subscriptions across Mac & VPS: full project state (docs, tasks, Vault), Preset Mates & Playwright browser, with WorkMate keeping your main thread clear.` |
 
 ### 3. 三条结构性差异（为什么与 2026 主流竞品不在同一平面竞争）
 

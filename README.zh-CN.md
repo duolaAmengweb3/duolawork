@@ -7,7 +7,7 @@
   </picture>
 </p>
 
-<h3 align="center">DuolaWork —— 有状态的多 AI 项目工作台（Stateful Multi-Agent Workspace）</h3>
+<h3 align="center">DuolaWork — The Stateful Multi-Agent Workspace</h3>
 
 <p align="center">把多 AI 干真活，从「乱成一团的聊天记录」变成「接得住、不刷屏的项目工作台」。接入你已有的 Codex、Claude Code、Gemini 等官方订阅（本机与远端 VPS），把资料版本、任务状态、目录现场、连接器与零明文 Vault 凭证收进同一个项目空间；执行过程交给副驾（WorkMate），主线只留进度、结论和拍板。</p>
 
