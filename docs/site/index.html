@@ -1,54 +1,336 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#06194a">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#08090a">
   <title>DuolaWork · 让多 AI 项目持续向前</title>
   <meta name="description" content="DuolaWork — The Stateful Multi-Agent Workspace。把 Codex、Claude Code、Gemini 带进同一个项目：主线做决定，WorkMate 推进执行，文档、任务和交付留在项目里。">
   <link rel="canonical" href="https://duolaamengweb3.github.io/duolawork/">
-  <meta property="og:type" content="website"><meta property="og:site_name" content="DuolaWork">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DuolaWork">
   <meta property="og:title" content="DuolaWork · 主线做决定，WorkMate 推进执行">
   <meta property="og:description" content="The Stateful Multi-Agent Workspace。带上已有的 AI 订阅，从 Mac 到 VPS，把项目接着做下去。">
   <meta property="og:url" content="https://duolaamengweb3.github.io/duolawork/">
   <meta property="og:image" content="https://duolaamengweb3.github.io/duolawork/assets/social-preview.png">
-  <meta property="og:image:width" content="1280"><meta property="og:image:height" content="640">
-  <meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://duolaamengweb3.github.io/duolawork/assets/social-preview.png">
-  <link rel="icon" href="assets/app.svg" type="image/svg+xml"><link rel="stylesheet" href="site.css">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://duolaamengweb3.github.io/duolawork/assets/social-preview.png">
+  <link rel="icon" href="assets/app.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
 </head>
 <body>
   <a class="skip" href="#main" data-zh="跳到内容" data-en="Skip to content">跳到内容</a>
-  <header class="topbar wrap">
-    <a class="wordmark" href="./" aria-label="DuolaWork home"><img src="assets/app.svg" width="34" height="34" alt=""><span>DuolaWork<span class="wordmark-dot">.</span></span></a>
-    <nav aria-label="Main"><a href="#how" data-zh="工作方式" data-en="How it works">工作方式</a><a href="#demo" data-zh="看演示" data-en="Watch the demo">看演示</a><button type="button" class="locale" id="locale" aria-label="Switch to English">EN</button><a class="github" href="https://github.com/duolaAmengweb3/duolawork">GitHub <span aria-hidden="true">↗</span></a></nav>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="wordmark" href="./" aria-label="DuolaWork home">
+        <img src="assets/app.svg" width="30" height="30" alt="">
+        <span>DuolaWork<span class="wordmark-dot">.</span></span>
+      </a>
+      <nav class="nav-links" aria-label="Main">
+        <a href="#stage" data-zh="3D 工作台" data-en="Workbench">3D 工作台</a>
+        <a href="#bento" data-zh="核心能力" data-en="Capabilities">核心能力</a>
+        <a href="#demo" data-zh="看演示" data-en="Watch demo">看演示</a>
+        <a href="#start" data-zh="下载" data-en="Download">下载</a>
+      </nav>
+      <div class="nav-actions">
+        <button type="button" class="pill-btn" id="locale" aria-label="Switch to English">EN</button>
+        <a class="github-link" href="https://github.com/duolaAmengweb3/duolawork">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
   </header>
+
   <main id="main">
-    <section class="hero wrap">
-      <p class="eyebrow"><span class="mini-line"></span><span>THE STATEFUL MULTI-AGENT WORKSPACE</span></p>
-      <h1><span data-zh="让 AI 忙起来。" data-en="Keep work moving.">让 AI 忙起来。</span><br><span class="highlight" data-zh="让主线清楚下来。" data-en="Keep your main thread clear.">让主线清楚下来。</span></h1>
-      <div class="hero-bottom"><p class="intro" data-zh="主线定目标、做决定，WorkMate 推进执行，预设管家在后台低打扰巡检。文档、任务和交付都留在项目里，换个模型、换台机器，接着做。" data-en="Set direction in the main thread, let WorkMate execute, and keep Preset Mates watching the background. Documents, tasks, and deliverables stay anchored to your project across models and machines.">主线定目标、做决定，WorkMate 推进执行，预设管家在后台低打扰巡检。文档、任务和交付都留在项目里，换个模型、换台机器，接着做。</p><div class="hero-actions"><a class="button primary" href="https://github.com/duolaAmengweb3/duolawork/releases" data-zh="下载 macOS 版" data-en="Download for macOS">下载 macOS 版</a><a class="text-link" href="#demo" data-zh="先看 30 秒演示" data-en="See it in 30 seconds">先看 30 秒演示</a></div></div>
+    <section class="hero-head">
+      <div class="hero-badge">
+        <span class="badge-dot" aria-hidden="true"></span>
+        <span>THE STATEFUL MULTI-AGENT WORKSPACE · v4.4.6</span>
+      </div>
+      <h1>
+        <span data-zh="让 AI 忙起来。" data-en="Keep work moving.">让 AI 忙起来。</span><br>
+        <span data-zh="让主线清楚下来。" data-en="Keep your main thread clear.">让主线清楚下来。</span>
+      </h1>
+      <p class="hero-intro" data-zh="主线定目标、做决定，WorkMate 推进执行，预设管家在后台低打扰巡检。文档、任务和交付都留在项目里，换个模型、换台机器，接着做。" data-en="Set direction in the main thread, let WorkMate execute, and keep Preset Mates watching the background. Documents, tasks, and deliverables stay anchored to your project across models and machines.">主线定目标、做决定，WorkMate 推进执行，预设管家在后台低打扰巡检。文档、任务和交付都留在项目里，换个模型、换台机器，接着做。</p>
+      <div class="hero-actions">
+        <a class="button primary" href="https://github.com/duolaAmengweb3/duolawork/releases" data-zh="下载 macOS 版" data-en="Download for macOS">下载 macOS 版</a>
+        <a class="button secondary" href="#demo" data-zh="先看 30 秒演示" data-en="See it in 30 seconds">先看 30 秒演示</a>
+      </div>
       <p class="compat" data-zh="带上已有的 Codex / Claude Code / Gemini 订阅 · macOS + 自托管 VPS" data-en="Bring your Codex / Claude Code / Gemini subscriptions · macOS + self-hosted VPS">带上已有的 Codex / Claude Code / Gemini 订阅 · macOS + 自托管 VPS</p>
-      <figure class="hero-screen"><div class="screen-label"><span><span class="window-dot"></span>DuolaWork / <span data-zh="公开演示项目" data-en="Public demo project">公开演示项目</span></span><span data-zh="主线 + WorkMate + 协作空间" data-en="Main + WorkMate + Collaboration Space">主线 + WorkMate + 协作空间</span></div><img id="hero-image" src="assets/workbench-zh.png" width="1680" height="1000" alt="DuolaWork 真实工作台：主线、并排 WorkMate 与协作空间" fetchpriority="high"><figcaption data-zh="真实界面 · 独立演示项目 · 虚构业务数据" data-en="Actual interface · isolated demo project · synthetic business data">真实界面 · 独立演示项目 · 虚构业务数据</figcaption></figure>
     </section>
-    <section id="how" class="work-section wrap">
-      <div class="section-heading"><p class="eyebrow" data-zh="把工作推进，把现场留下" data-en="MOVE THE WORK. KEEP THE CONTEXT.">把工作推进，把现场留下</p><h2 data-zh="多个 AI，围绕同一个项目。" data-en="Multiple agents. One ongoing project.">多个 AI，围绕同一个项目。</h2></div>
-      <div class="principles">
-        <article><span class="principle-icon" aria-hidden="true">↔</span><h3 data-zh="主线与执行，各有位置" data-en="A place for decisions. A place for execution.">主线与执行，各有位置</h3><p data-zh="通过零阻塞协作卡共享目标与约束，把试错、迭代和实时 ACP 进度留在 WorkMate；再启用收件箱信号、代码卫士等预设管家在后台巡检，主线只留结论和拍板。" data-en="Sync goals and constraints via zero-blocking Collaboration Briefs while WorkMate carries trials and live ACP progress. Enable Preset Mates like Inbox Signal and Code Guard for quiet background checks, keeping Main clear for decisions.">通过零阻塞协作卡共享目标与约束，把试错、迭代和实时 ACP 进度留在 WorkMate；再启用收件箱信号、代码卫士等预设管家在后台巡检，主线只留结论和拍板。</p></article>
-        <article><span class="principle-icon" aria-hidden="true">▤</span><h3 data-zh="回来时，找得到工作现场" data-en="Come back to the project, ready to continue.">回来时，找得到工作现场</h3><p data-zh="版本文档、音视频/文件芯片、任务状态与预设管家看板集中保存；一键复制、引用与完整附件安全转发，明确区分已交付、未完成和等你处理。" data-en="Versioned documents, inline media/file chips, task states, and Preset Mate cards stay together—with one-click copy, quote, and non-destructive forwarding that clearly separate delivered, unfinished, and needs-user items.">版本文档、音视频/文件芯片、任务状态与预设管家看板集中保存；一键复制、引用与完整附件安全转发，明确区分已交付、未完成和等你处理。</p></article>
-        <article><span class="principle-icon" aria-hidden="true">⌘</span><h3 data-zh="用已有的 AI，连接不同机器" data-en="Your existing agents, across machines.">用已有的 AI，连接不同机器</h3><p data-zh="从本机 CLI 到自托管 VPS，按宿主各自记住工作目录和原生会话；绑定目录直接执行，配合 Git Worktree 与 SHA-256 冲突分支保护并发改动，不丢任一方版本。" data-en="Connect local CLIs and a self-hosted VPS with separate host folders and native sessions. Work runs directly in bound project directories, backed by Git worktrees and SHA-256 conflict preservation.">从本机 CLI 到自托管 VPS，按宿主各自记住工作目录和原生会话；绑定目录直接执行，配合 Git Worktree 与 SHA-256 冲突分支保护并发改动，不丢任一方版本。</p></article>
+
+    <!-- Act I: Scroll-Pinned 3D Unfolding Workbench & 3-Column Spotlight Tour -->
+    <section id="stage" class="stage-track" aria-label="DuolaWork 3D Workbench Stage">
+      <div class="stage-sticky">
+        <div class="perspective-wrap">
+          <div id="bezel" class="workbench-bezel">
+            <div class="bezel-beam" aria-hidden="true"></div>
+            <div id="wbPan" class="workbench-pan">
+              <img
+                id="hero-image"
+                src="assets/workbench-zh.png"
+                width="1680"
+                height="1000"
+                alt="DuolaWork 真实工作台：主线、并排 WorkMate 与协作空间"
+                class="workbench-img"
+                fetchpriority="high"
+              >
+              <div id="spotlightBox" class="spotlight-box"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stage-hud">
+          <div class="beat-tabs" role="tablist" aria-label="Workbench Focus Views">
+            <button type="button" class="beat-tab" role="tab" data-beat="0" aria-selected="true" data-zh="总览视角" data-en="Overview">总览视角</button>
+            <button type="button" class="beat-tab" role="tab" data-beat="1" aria-selected="false" data-zh="01 · 项目与分组" data-en="01 · Projects">01 · 项目与分组</button>
+            <button type="button" class="beat-tab" role="tab" data-beat="2" aria-selected="false" data-zh="02 · 副驾分流" data-en="02 · WorkMate">02 · 副驾分流</button>
+            <button type="button" class="beat-tab" role="tab" data-beat="3" aria-selected="false" data-zh="03 · 文档版本" data-en="03 · Collaboration Space">03 · 文档版本</button>
+          </div>
+          <div class="hud-caption">
+            <span id="hudTag" class="hud-tag">00 / 03</span>
+            <span id="hudDesc" class="hud-desc" data-zh="向下滚动或点选标签，逐栏拆解 DuolaWork 真实多模型协作工作台。" data-en="Scroll or click a tab to inspect how Main, WorkMate, and Collaboration Space stay synced.">向下滚动或点选标签，逐栏拆解 DuolaWork 真实多模型协作工作台。</span>
+          </div>
+        </div>
+        <p class="stage-note" data-zh="真实界面 · 独立演示项目 · 虚构业务数据" data-en="Actual interface · isolated demo project · synthetic business data">真实界面 · 独立演示项目 · 虚构业务数据</p>
       </div>
     </section>
-    <section id="demo" class="demo-band"><div class="wrap">
-      <div class="demo-heading"><div><p class="eyebrow" data-zh="看一次真实执行" data-en="WATCH A REAL RUN">看一次真实执行</p><h2 data-zh="执行细节，放在该在的地方。" data-en="Put execution detail where it belongs.">执行细节，放在该在的地方。</h2></div><p data-zh="同一份 CSV、同一原生模型配置。分别在单会话和主线 + WorkMate 中完成渠道预算复盘。" data-en="The same CSV and native model configuration. A channel-budget review, once in a single thread and once with Main + WorkMate.">同一份 CSV、同一原生模型配置。分别在单会话和主线 + WorkMate 中完成渠道预算复盘。</p></div>
-      <video controls playsinline preload="metadata" poster="assets/demo-poster.png" width="1680" height="1000"><source src="assets/main-workmate-demo.mp4" type="video/mp4"><p><a href="assets/main-workmate-demo.mp4" data-zh="下载演示视频" data-en="Download the demo video">下载演示视频</a></p></video>
-      <p class="demo-note" data-zh="真实会话记录回看，压缩剪辑。数据为虚构示例；这一次演示不代表普遍的效率、费用或准确率提升。" data-en="A condensed replay of real conversation records. Synthetic input data. This run is not a general benchmark for speed, cost or accuracy.">真实会话记录回看，压缩剪辑。数据为虚构示例；这一次演示不代表普遍的效率、费用或准确率提升。</p>
-      <a class="on-dark" href="https://github.com/duolaAmengweb3/duolawork/blob/main/docs/launch/demo-evidence.md" data-zh="查看输入、统计口径与结果" data-en="See the inputs, counting method and results">查看输入、统计口径与结果</a>
-    </div></section>
-    <section class="details wrap">
-      <div class="detail-row"><div><p class="eyebrow">WORKMATE &amp; PRESET MATES</p><h2 data-zh="随时换个角度，也有后台管家守着。" data-en="Keep another perspective close, with Preset Mates on watch.">随时换个角度，也有后台管家守着。</h2><p data-zh="主线和副驾支持不同成员与角色互换，安全转发会把完整长引用和图片放进目标输入框由你把关发送；收件箱信号与知识库管家等预设助手持续低打扰巡检，只把需要你拍板的结果推到台前。" data-en="Main and WorkMate support different agents, reversible roles, and safe forward-as-quote preserving complete text and images in the composer. Preset Mates like Inbox Signal and KB Hygiene watch quietly in the background and surface only what needs your call.">主线和副驾支持不同成员与角色互换，安全转发会把完整长引用和图片放进目标输入框由你把关发送；收件箱信号与知识库管家等预设助手持续低打扰巡检，只把需要你拍板的结果推到台前。</p></div><figure><img src="assets/workmate.gif" width="1008" height="600" alt="在主线与 WorkMate 之间切换的真实界面录屏" loading="lazy"></figure></div>
-      <div class="detail-row reverse"><div><p class="eyebrow" data-zh="协作空间与内建工具" data-en="COLLABORATION SPACE &amp; SURFACES">协作空间与内建工具</p><h2 data-zh="交付之后，还能接着用。" data-en="Deliverables that stay useful.">交付之后，还能接着用。</h2><p data-zh="文档版本、表格、图片和文件集中查看。内置零端口进程内 Playwright 浏览器（AI 快照、OAuth 弹窗与人机验证边界）、真实 PTY 终端与 Git / PR / CI，需要外部服务时按需连接 DuolaBase。" data-en="Read document versions, tables, images, and files together. Use the zero-port in-process Playwright browser (AI ARIA snapshots, OAuth popups, and CAPTCHA boundaries), built-in PTY terminal, and Git / PR / CI—plus DuolaBase for external services when needed.">文档版本、表格、图片和文件集中查看。内置零端口进程内 Playwright 浏览器（AI 快照、OAuth 弹窗与人机验证边界）、真实 PTY 终端与 Git / PR / CI，需要外部服务时按需连接 DuolaBase。</p></div><figure><img src="assets/space.gif" width="1008" height="600" alt="打开协作空间中的真实交付文档" loading="lazy"></figure></div>
+
+    <!-- Act II: Cursor-Tracking 1px Spotlight Bento Grid -->
+    <section id="bento" class="bento-section wrap" aria-label="DuolaWork Core Architecture">
+      <div class="section-head">
+        <div>
+          <span class="section-kicker" data-zh="MOVE THE WORK · KEEP THE CONTEXT" data-en="MOVE THE WORK · KEEP THE CONTEXT">MOVE THE WORK · KEEP THE CONTEXT</span>
+          <h2 data-zh="多个 AI，围绕同一个项目持续向前。" data-en="Multiple agents. One ongoing project.">多个 AI，围绕同一个项目持续向前。</h2>
+        </div>
+        <span class="section-note" data-zh="移动鼠标体验跨卡片 1px 连续聚光边框 · 点击控件试玩核心机制" data-en="Sweep pointer across tiles for 1px spotlight borders · Click controls to test core workflows">移动鼠标体验跨卡片 1px 连续聚光边框 · 点击控件试玩核心机制</span>
+      </div>
+
+      <div id="bentoGrid" class="bento-grid">
+        <!-- Tile 1 (4 cols): BYOS Native Subscription Router -->
+        <article class="bento-card span-4" data-tile="0">
+          <div class="bento-inner">
+            <div class="tile-meta">
+              <span class="tile-num">01 · BYOS ROUTING</span>
+              <span class="tile-badge" data-zh="0% 积分抽税" data-en="ZERO MARKUP">0% 积分抽税</span>
+            </div>
+            <div class="tile-copy">
+              <h3 class="tile-title" data-zh="自带官方订阅直连，换人接棒不交第二份钱" data-en="Bring your Codex, Claude &amp; Gemini subscriptions">自带官方订阅直连，换人接棒不交第二份钱</h3>
+              <p class="tile-desc" data-zh="按宿主各自记住本地 CLI 与远端 VPS 工作目录及原生会话；单个订阅撞限流时，带增量上下文无缝换另一个模型接着跑。" data-en="Connect local CLIs and self-hosted VPS with separate host folders and native sessions; swap owners with delta context when one quota hits a wall.">按宿主各自记住本地 CLI 与远端 VPS 工作目录及原生会话；单个订阅撞限流时，带增量上下文无缝换另一个模型接着跑。</p>
+            </div>
+            <div class="tile-wide-split">
+              <div class="tile-demo">
+                <div class="model-chips">
+                  <button type="button" class="model-chip" data-model="codex" aria-pressed="true">Codex</button>
+                  <button type="button" class="model-chip" data-model="claude" aria-pressed="false">Claude Code</button>
+                  <button type="button" class="model-chip" data-model="gemini" aria-pressed="false">Gemini</button>
+                  <button type="button" class="model-chip" data-model="grok" aria-pressed="false">Grok</button>
+                </div>
+                <div class="route-status">
+                  <span id="routeTarget">LOCAL CLI · OPENAI SUBSCRIPTION</span>
+                  <span class="route-live" id="routeLatency">18 ms · 0.00 MARKUP</span>
+                </div>
+                <svg class="signal-bar" viewBox="0 0 420 24" aria-hidden="true">
+                  <line x1="8" y1="12" x2="412" y2="12" stroke="rgba(255,255,255,0.09)" stroke-width="1.5" stroke-linecap="round" />
+                  <line x1="8" y1="12" x2="412" y2="12" stroke="url(#beamGrad)" stroke-width="2" stroke-linecap="round" class="signal-pulse" />
+                  <circle cx="8" cy="12" r="3" fill="#e4b86a" />
+                  <circle cx="210" cy="12" r="3.5" fill="#ffffff" />
+                  <circle cx="412" cy="12" r="3" fill="#3dd68c" />
+                  <defs>
+                    <linearGradient id="beamGrad" x1="0" y1="0" x2="420" y2="0" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#e4b86a" />
+                      <stop offset="50%" stop-color="#ffffff" />
+                      <stop offset="100%" stop-color="#3dd68c" />
+                    </linearGradient>
+                  </defs>
+                </svg>
+              </div>
+              <div class="tile-wide-art">
+                <img src="assets/bento-router.jpg" alt="" class="tile-art-img">
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Tile 2 (2 cols): Vault Proxy -->
+        <article class="bento-card span-2" data-tile="1">
+          <div class="bento-inner">
+            <div class="tile-meta">
+              <span class="tile-num">02 · ZERO-PLAINTEXT</span>
+              <span class="tile-badge">VAULT PROXY</span>
+            </div>
+            <div class="tile-copy">
+              <h3 class="tile-title" data-zh="零明文密钥代理注入" data-en="Zero-plaintext Vault proxy">零明文密钥代理注入</h3>
+              <p class="tile-desc" data-zh="Agent 永远拿不到真实 Key，需要访问外部服务时由 DuolaBase Vault 网关代签发。" data-en="Agents never hold raw secrets; outbound requests sign inside the DuolaBase Vault boundary.">Agent 永远拿不到真实 Key，需要访问外部服务时由 DuolaBase Vault 网关代签发。</p>
+            </div>
+            <div class="tile-art-wrap">
+              <img src="assets/bento-vault.jpg" alt="" class="tile-art-img">
+            </div>
+            <div class="tile-demo">
+              <div id="vaultCode" class="code-line">Authorization: <span class="code-hl">db-proxy://duolabase-prod</span></div>
+              <div class="mini-switch">
+                <button id="vaultProxyBtn" type="button" aria-pressed="true" data-zh="代理网关态" data-en="Proxy Active">代理网关态</button>
+                <button id="vaultRawBtn" type="button" aria-pressed="false" data-zh="禁止读取明文" data-en="Secret Sealed">禁止读取明文</button>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Tile 3 (2 cols): WorkMate Noise Compressor -->
+        <article class="bento-card span-2" data-tile="2">
+          <div class="bento-inner">
+            <div class="tile-meta">
+              <span class="tile-num">03 · WORKMATE</span>
+              <span class="tile-badge" id="noiseBadge">-97.9%</span>
+            </div>
+            <div class="tile-copy">
+              <h3 class="tile-title" data-zh="副驾吃掉执行刷屏" data-en="WorkMate absorbs tool noise">副驾吃掉执行刷屏</h3>
+              <p class="tile-desc" data-zh="试错与实时 ACP 进度留在 WorkMate，主线只留进度、结论和需要你拍板的卡点。" data-en="Keep trials and live ACP progress in WorkMate so the main thread stays clear for decisions.">试错与实时 ACP 进度留在 WorkMate，主线只留进度、结论和需要你拍板的卡点。</p>
+            </div>
+            <div class="tile-art-wrap">
+              <img src="assets/bento-workmate.jpg" alt="" class="tile-art-img">
+            </div>
+            <div class="tile-demo">
+              <div class="noise-row">
+                <span id="noiseCount" class="noise-big">3</span>
+                <span id="noiseDelta" class="noise-delta" data-zh="条核心汇报" data-en="decision summaries">条核心汇报</span>
+              </div>
+              <div class="mini-switch">
+                <button id="noiseCleanBtn" type="button" aria-pressed="true" data-zh="WorkMate 模式" data-en="WorkMate Split">WorkMate 模式</button>
+                <button id="noiseRawBtn" type="button" aria-pressed="false" data-zh="单窗口混跑" data-en="Single Thread">单窗口混跑</button>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Tile 4 (2 cols): SHA-256 Concurrent Versioning -->
+        <article class="bento-card span-2" data-tile="3">
+          <div class="bento-inner">
+            <div class="tile-meta">
+              <span class="tile-num">04 · ARTIFACT LOCK</span>
+              <span class="tile-badge" id="shaBadge">baseSha256 OK</span>
+            </div>
+            <div class="tile-copy">
+              <h3 class="tile-title" data-zh="Git Worktree 与 SHA-256 防撞" data-en="Git Worktrees &amp; SHA-256 safety">Git Worktree 与 SHA-256 防撞</h3>
+              <p class="tile-desc" data-zh="绑定目录直接执行并按 Git Worktree 隔离代码；文档并发改稿触发哈希冲突时保留完整双方版本。" data-en="Execute directly in bound folders with Git worktrees, and preserve full versions under SHA-256 conflict checks.">绑定目录直接执行并按 Git Worktree 隔离代码；文档并发改稿触发哈希冲突时保留完整双方版本。</p>
+            </div>
+            <div class="tile-demo">
+              <div class="ver-pills">
+                <button type="button" data-ver="v1" aria-pressed="true">v1</button>
+                <button type="button" data-ver="v2" aria-pressed="false">v2</button>
+                <button type="button" data-ver="v3" aria-pressed="false">v3</button>
+              </div>
+              <div id="verMeta" class="code-line">sha256: <span class="code-hl">a8f31c...902d · baseline</span></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Tile 5 (2 cols): Preset Mates & Dispatch -->
+        <article class="bento-card span-2" data-tile="4">
+          <div class="bento-inner">
+            <div class="tile-meta">
+              <span class="tile-num">05 · PRESET MATES</span>
+              <span class="tile-badge" id="watchBadge">BACKGROUND</span>
+            </div>
+            <div class="tile-copy">
+              <h3 class="tile-title" data-zh="预设管家低打扰巡检" data-en="Quiet Preset Mates on watch">预设管家低打扰巡检</h3>
+              <p class="tile-desc" data-zh="收件箱信号与代码卫士后台常驻巡检，只把可拍板的线索推上看板；支持一键引用与无损安全转发。" data-en="Inbox Signal and Code Guard run quietly in the background, surfacing blockers and safe full-quote forwards.">收件箱信号与代码卫士后台常驻巡检，只把可拍板的线索推上看板；支持一键引用与无损安全转发。</p>
+            </div>
+            <div class="tile-demo">
+              <div class="cmd-list">
+                <button type="button" class="cmd-item" data-cmd="0" aria-pressed="true">
+                  <span data-zh="Inbox Signal · 重要线索看板" data-en="Inbox Signal · Triage board">Inbox Signal · 重要线索看板</span>
+                  <span class="cmd-kbd">LIVE</span>
+                </button>
+                <button type="button" class="cmd-item" data-cmd="1" aria-pressed="false">
+                  <span data-zh="WorkMate · 自动盯盘验收" data-en="WorkMate · Interval review">WorkMate · 自动盯盘验收</span>
+                  <span class="cmd-kbd">WATCH</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
     </section>
-    <section id="start" class="get-started wrap"><div><p class="eyebrow" data-zh="从一个项目开始" data-en="START WITH ONE PROJECT">从一个项目开始</p><h2 data-zh="把你的 AI，带进工作现场。" data-en="Bring your agents to the work.">把你的 AI，带进工作现场。</h2><p data-zh="macOS 桌面端可直接使用本机已登录的 CLI。源码主干已迭代至 v4.4.6，公开安装包请见 Releases；远程节点与 Android 伴生端需连接自己的服务，iOS 暂未提供签名安装包。" data-en="Use your signed-in local CLIs from the macOS app. Source on main is at v4.4.6 while public release installers are listed under Releases; remote nodes and the Android companion require your own server, and a signed iOS download is not available.">macOS 桌面端可直接使用本机已登录的 CLI。源码主干已迭代至 v4.4.6，公开安装包请见 Releases；远程节点与 Android 伴生端需连接自己的服务，iOS 暂未提供签名安装包。</p><p class="small" data-zh="macOS 安装包使用临时签名，未经过 Apple 公证。首次打开方式见安装说明。" data-en="The macOS package is ad-hoc signed and not Apple-notarized. See the installation instructions before first launch.">macOS 安装包使用临时签名，未经过 Apple 公证。首次打开方式见安装说明。</p></div><div class="download-group"><a class="button primary" href="https://github.com/duolaAmengweb3/duolawork/releases" data-zh="下载与安装说明" data-en="Downloads & installation">下载与安装说明</a><a class="text-link" href="https://github.com/duolaAmengweb3/duolawork#getting-started" id="source-link" data-zh="从源码运行" data-en="Run from source">从源码运行</a></div></section>
+
+    <!-- Act III: Watch a Real Run -->
+    <section id="demo" class="demo-section wrap" aria-label="Real Run Demo">
+      <div class="demo-panel">
+        <div class="section-head">
+          <div>
+            <span class="section-kicker" data-zh="WATCH A REAL RUN" data-en="WATCH A REAL RUN">WATCH A REAL RUN</span>
+            <h2 data-zh="执行细节，放在该在的地方。" data-en="Put execution detail where it belongs.">执行细节，放在该在的地方。</h2>
+          </div>
+          <p class="section-note" data-zh="同一份 CSV、同一原生模型配置。分别在单会话和主线 + WorkMate 中完成渠道预算复盘。" data-en="The same CSV and native model configuration. A channel-budget review, once in a single thread and once with Main + WorkMate.">同一份 CSV、同一原生模型配置。分别在单会话和主线 + WorkMate 中完成渠道预算复盘。</p>
+        </div>
+
+        <div class="demo-video-frame">
+          <video controls playsinline preload="metadata" poster="assets/demo-poster.png" width="1680" height="1000">
+            <source src="assets/main-workmate-demo.mp4" type="video/mp4">
+            <p><a href="assets/main-workmate-demo.mp4" data-zh="下载演示视频" data-en="Download the demo video">下载演示视频</a></p>
+          </video>
+        </div>
+
+        <div class="demo-footer">
+          <p class="demo-note" data-zh="真实会话记录回看，压缩剪辑。数据为虚构示例；这一次演示不代表普遍的效率、费用或准确率提升。" data-en="A condensed replay of real conversation records. Synthetic input data. This run is not a general benchmark for speed, cost or accuracy.">真实会话记录回看，压缩剪辑。数据为虚构示例；这一次演示不代表普遍的效率、费用或准确率提升。</p>
+          <a class="accent-link" href="https://github.com/duolaAmengweb3/duolawork/blob/main/docs/launch/demo-evidence.md" data-zh="查看输入、统计口径与结果 ↗" data-en="See the inputs, counting method and results ↗">查看输入、统计口径与结果 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act IV: Deep-Dive Details -->
+    <section class="details-section wrap" aria-label="Product Workflow Deep Dive">
+      <div class="detail-card">
+        <div class="detail-copy">
+          <span class="section-kicker">WORKMATE &amp; PRESET MATES</span>
+          <h2 data-zh="随时换个角度，也有后台管家守着。" data-en="Keep another perspective close, with Preset Mates on watch.">随时换个角度，也有后台管家守着。</h2>
+          <p data-zh="主线和副驾支持不同成员与角色互换，安全转发会把完整长引用和图片放进目标输入框由你把关发送；收件箱信号与知识库管家等预设助手持续低打扰巡检，只把需要你拍板的结果推到台前。" data-en="Main and WorkMate support different agents, reversible roles, and safe forward-as-quote preserving complete text and images in the composer. Preset Mates like Inbox Signal and KB Hygiene watch quietly in the background and surface only what needs your call.">主线和副驾支持不同成员与角色互换，安全转发会把完整长引用和图片放进目标输入框由你把关发送；收件箱信号与知识库管家等预设助手持续低打扰巡检，只把需要你拍板的结果推到台前。</p>
+        </div>
+        <figure class="detail-media">
+          <img src="assets/workmate.gif" width="1008" height="600" alt="在主线与 WorkMate 之间切换的真实界面录屏" loading="lazy">
+        </figure>
+      </div>
+
+      <div class="detail-card reverse">
+        <div class="detail-copy">
+          <span class="section-kicker" data-zh="COLLABORATION SPACE &amp; SURFACES" data-en="COLLABORATION SPACE &amp; SURFACES">COLLABORATION SPACE &amp; SURFACES</span>
+          <h2 data-zh="交付之后，还能接着用。" data-en="Deliverables that stay useful.">交付之后，还能接着用。</h2>
+          <p data-zh="文档版本、表格、图片和文件集中查看。内置零端口进程内 Playwright 浏览器（AI 快照、OAuth 弹窗与人机验证边界）、真实 PTY 终端与 Git / PR / CI，需要外部服务时按需连接 DuolaBase。" data-en="Read document versions, tables, images, and files together. Use the zero-port in-process Playwright browser (AI ARIA snapshots, OAuth popups, and CAPTCHA boundaries), built-in PTY terminal, and Git / PR / CI—plus DuolaBase for external services when needed.">文档版本、表格、图片和文件集中查看。内置零端口进程内 Playwright 浏览器（AI 快照、OAuth 弹窗与人机验证边界）、真实 PTY 终端与 Git / PR / CI，需要外部服务时按需连接 DuolaBase。</p>
+        </div>
+        <figure class="detail-media">
+          <img src="assets/space.gif" width="1008" height="600" alt="打开协作空间中的真实交付文档" loading="lazy">
+        </figure>
+      </div>
+    </section>
+
+    <!-- Act V: Get Started -->
+    <section id="start" class="start-section wrap" aria-label="Download and Setup">
+      <div class="start-panel">
+        <div class="start-copy">
+          <span class="section-kicker" data-zh="START WITH ONE PROJECT" data-en="START WITH ONE PROJECT">START WITH ONE PROJECT</span>
+          <h2 data-zh="把你的 AI，带进工作现场。" data-en="Bring your agents to the work.">把你的 AI，带进工作现场。</h2>
+          <p data-zh="macOS 桌面端可直接使用本机已登录的 CLI。源码主干已迭代至 v4.4.6，公开安装包请见 Releases；远程节点与 Android 伴生端需连接自己的服务，iOS 暂未提供签名安装包。" data-en="Use your signed-in local CLIs from the macOS app. Source on main is at v4.4.6 while public release installers are listed under Releases; remote nodes and the Android companion require your own server, and a signed iOS download is not available.">macOS 桌面端可直接使用本机已登录的 CLI。源码主干已迭代至 v4.4.6，公开安装包请见 Releases；远程节点与 Android 伴生端需连接自己的服务，iOS 暂未提供签名安装包。</p>
+          <p class="small" data-zh="macOS 安装包使用临时签名，未经过 Apple 公证。首次打开方式见安装说明。" data-en="The macOS package is ad-hoc signed and not Apple-notarized. See the installation instructions before first launch.">macOS 安装包使用临时签名，未经过 Apple 公证。首次打开方式见安装说明。</p>
+        </div>
+        <div class="download-group">
+          <a class="button primary" href="https://github.com/duolaAmengweb3/duolawork/releases" data-zh="下载与安装说明" data-en="Downloads &amp; installation">下载与安装说明</a>
+          <a class="button secondary" href="https://github.com/duolaAmengweb3/duolawork#getting-started" id="source-link" data-zh="从源码运行" data-en="Run from source">从源码运行</a>
+        </div>
+      </div>
+    </section>
   </main>
-  <footer class="wrap"><span>© 2026 DuolaWork</span><div><a href="https://github.com/duolaAmengweb3/duolawork/blob/main/LICENSE">Source-Available License</a><a href="https://github.com/duolaAmengweb3/duolawork/issues" data-zh="问题反馈" data-en="Report an issue">问题反馈</a><a href="https://github.com/duolaAmengweb3/duolawork/blob/main/CHANGELOG.md" data-zh="更新日志 · v4.4.6" data-en="Changelog · v4.4.6">更新日志 · v4.4.6</a></div></footer>
-</body></html>
+
+  <footer class="site-footer wrap">
+    <div class="footer-inner">
+      <span>© 2026 DuolaWork · THE STATEFUL MULTI-AGENT WORKSPACE</span>
+      <div class="footer-links">
+        <a href="https://github.com/duolaAmengweb3/duolawork/blob/main/LICENSE">Source-Available License</a>
+        <a href="https://github.com/duolaAmengweb3/duolawork/issues" data-zh="问题反馈" data-en="Report an issue">问题反馈</a>
+        <a href="https://github.com/duolaAmengweb3/duolawork/blob/main/CHANGELOG.md" data-zh="更新日志 · v4.4.6" data-en="Changelog · v4.4.6">更新日志 · v4.4.6</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

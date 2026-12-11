@@ -15,7 +15,10 @@ const files={
   'demo/workmate.gif':'workmate.gif',
   'demo/workmate-poster.png':'workmate-poster.png',
   'demo/space-poster.png':'space-poster.png',
-  'demo/space.gif':'space.gif'
+  'demo/space.gif':'space.gif',
+  'site-art/bento-router.jpg':'bento-router.jpg',
+  'site-art/bento-vault.jpg':'bento-vault.jpg',
+  'site-art/bento-workmate.jpg':'bento-workmate.jpg'
 };
 for(const [source,target]of Object.entries(files))fs.copyFileSync(path.join(root,'docs/assets',source),path.join(output,'assets',target));
 fs.writeFileSync(path.join(output,'.nojekyll'),'');
