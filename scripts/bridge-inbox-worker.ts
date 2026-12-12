@@ -36,6 +36,15 @@ try {
     }
     const delivered = await inbox.tick();
     const state = inbox.list(values.thread!)[0];
+    // Older daemons have no inbox endpoint, but their normal no-op thread PATCH
+    // emits thread.updated so open clients immediately reload the new messages.
+    const refreshKey = 'bridge-inbox-ui-notify:'+values.thread;
+    if (state?.lastDeliveredAt && db.getSetting<string|null>(refreshKey,null) !== state.lastDeliveredAt) {
+      const refreshed = await fetch(values.server+'/api/v2/threads/'+encodeURIComponent(values.thread!), {
+        method:'PATCH',headers:{'content-type':'application/json'},body:'{}',signal:AbortSignal.timeout(2500)
+      }).catch(()=>null);
+      if (refreshed?.ok) db.setSetting(refreshKey,state.lastDeliveredAt);
+    }
     console.log(JSON.stringify({checkedAt:state?.lastCheckedAt,delivered,afterNumber:state?.afterNumber,error:state?.lastError}));
     if (values.once || stopping) break;
     await new Promise(resolve=>setTimeout(resolve,15000));

@@ -100,8 +100,9 @@ test('compatibility worker imports the full real HTTP payload without restoring 
   const methods: string[] = [];
   const server = http.createServer((req,res)=>{
     methods.push(req.method!);
-    assert.equal(req.headers.authorization,'Bearer fixture-private');
     res.setHeader('content-type','application/json');
+    if (req.method === 'PATCH') { res.end(JSON.stringify({thread:{id:f.thread.id}})); return; }
+    assert.equal(req.headers.authorization,'Bearer fixture-private');
     res.end(JSON.stringify({channel:{id:'native'},messages:[f.message(1,{body})],before:null}));
   });
   try {
@@ -116,7 +117,7 @@ test('compatibility worker imports the full real HTTP payload without restoring 
     const attempts = f.app.registry.listAttempts();
     const run = promisify(execFile);
     const args = ['--import','tsx','scripts/bridge-inbox-worker.ts','--db',f.app.db.dbPath,'--thread',f.thread.id,
-      '--member','grok','--channel','native','--since','2026-12-12T00:00:00Z','--once'];
+      '--member','grok','--channel','native','--since','2026-12-12T00:00:00Z','--server','http://127.0.0.1:'+port,'--once'];
     const first = await run(process.execPath,args,{cwd:process.cwd()});
     assert.match(first.stdout,/"delivered":1/);
     assert.equal(f.bodies().at(-1),body);
@@ -124,6 +125,6 @@ test('compatibility worker imports the full real HTTP payload without restoring 
     assert.deepEqual(f.app.registry.listAttempts(),attempts);
     const second = await run(process.execPath,args,{cwd:process.cwd()});
     assert.match(second.stdout,/"delivered":0/);
-    assert.deepEqual(methods,['GET','GET']);
+    assert.deepEqual(methods,['GET','PATCH','GET']);
   } finally { server.close(); await f.cleanup(); }
 });
