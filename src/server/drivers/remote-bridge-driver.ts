@@ -521,6 +521,13 @@ export class RemoteBridgeDriver implements AgentDriver {
     }
   }
 
+  /** Read an already-bound native channel without waking a model or creating a turn. */
+  public async readChannelInbox(member: Pick<MemberRecord, 'config'>, channelId: string, before?: number): Promise<any> {
+    const route = `/v2/channel?id=${encodeURIComponent(channelId)}&view=chat` +
+      (before === undefined ? '' : `&before=${before}`);
+    return this.hubRequest(this.loadHubCredentials(member), route);
+  }
+
   private async pollBridgeReply(
     creds: HubConfigFile,
     memberId: string,

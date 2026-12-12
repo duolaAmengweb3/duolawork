@@ -54,6 +54,7 @@ import { TaskScheduler } from './scheduler.js';
 import { SpaceStore, guessMimeByExt } from './space.js';
 import { TaskEngine } from './tasks-fsm.js';
 import { ThreadEngine } from './threads.js';
+import { BridgeInbox } from './bridge-inbox.js';
 import { WorktreeManager } from './worktrees.js';
 import { PullRequests } from './pull-requests.js';
 import { Issues } from './issues.js';
@@ -194,6 +195,7 @@ export class DuolaWorkApp {
   private httpServer: http.Server | null = null;
   private reconcileTimer: NodeJS.Timeout | null = null;
   private reconcileInProgress = false;
+  public readonly bridgeInbox: BridgeInbox;
   private readonly bootId = randomUUID().slice(0, 8);
   private eventSeq = 0;
   private readonly sentDeviceAlerts = new Set<string>();
@@ -236,6 +238,7 @@ export class DuolaWorkApp {
     this.search = new ThreadSearch(this.db);
     this.delegations = new Delegations(this.db,this.threads,this.registry);
     this.threadTools = new ThreadTools(this.db,this.threads,this.search,this.delegations);
+    this.bridgeInbox = new BridgeInbox(this.db, this.threads, this.registry);
     this.threads.threadTools = this.threadTools;
     this.threads.probeWorkspace = (member,directory) => this.workspaceAccess.probe(member,directory);
     this.preview = new PreviewWorkspace(this.db, options.previewNative, threadId =>
@@ -1399,6 +1402,8 @@ export class DuolaWorkApp {
       this.presets.start();
     }
     const runBackgroundReconcile = () => {
+      // Native scheduled replies can arrive when there are no live DuolaWork attempts.
+      if (!this.draining) void this.bridgeInbox.tick().catch(() => {});
       if (this.reconcileInProgress) return;
       this.workmates.kick();
       this.tasks.dispatchPendingReturns();
@@ -1444,6 +1449,7 @@ export class DuolaWorkApp {
   }
 
   public async close(): Promise<void> {
+    this.bridgeInbox.stop();
     if (this.legacyHealthTimer) clearInterval(this.legacyHealthTimer);
     await this.legacySyncInFlight;
     if (this.reconcileTimer) {
@@ -3301,6 +3307,22 @@ export class DuolaWorkApp {
         return sendJson(res,200,result);
       }
 
+      const bridgeInboxMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)\/bridge-inbox$/);
+      if (bridgeInboxMatch && method === 'GET') {
+        return sendJson(res, 200, {inboxes: this.bridgeInbox.list(decodeURIComponent(bridgeInboxMatch[1]))});
+      }
+      if (bridgeInboxMatch && method === 'PUT') {
+        const body = await readJsonBody(req);
+        if (typeof body.enabled !== 'boolean') return sendJson(res, 400, {message: '请指定是否启用原生回传'});
+        try {
+          const inbox = this.bridgeInbox.configure(decodeURIComponent(bridgeInboxMatch[1]), {
+            memberId: String(body.memberId ?? ''), channelId: String(body.channelId ?? ''), enabled: body.enabled,
+            since: typeof body.since === 'string' ? body.since : undefined
+          });
+          void this.bridgeInbox.tick().catch(() => {});
+          return sendJson(res, 200, {inbox});
+        } catch (error) { return sendJson(res, 400, {message: (error as Error).message}); }
+      }
       const threadMatch = pathname.match(/^\/api\/v2\/threads\/([^/]+)$/);
       if (threadMatch && method === 'GET') {
         const threadId = decodeURIComponent(threadMatch[1]);
